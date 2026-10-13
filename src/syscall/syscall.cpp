@@ -361,39 +361,51 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
     case Nr_clone: {
         /* clone(flags, stack, ptid, tls, ctid) —— v1 只接受 `clone(SIGCHLD, 0)`：
-         * `flags` 一律忽略（无线程、无命名空间、无 `CLONE_VFORK`）。 */
+         * `flags` 一律忽略（无线程、无命名空间、无 `CLONE_VFORK`）。
+         *
+         * ★ **fork 语义**：子进程从**同一个 `ecall` 之后**继续跑，但 `a0 = 0`。
+         *   所以复制的是**当前陷入帧**，只把 `x[10]` 改 0 ——
+         *   不能指向 ELF 入口（那会让子进程从程序开头重跑）。 */
         const auto me = proc::current();
         auto ms = proc::get(me);
-        if (!ms.has_value()) { f.x[10] = static_cast<u64>(-11); break; }         // -EAGAIN
+        if (!ms.has_value()) {
+            f.x[10] = static_cast<u64>(-11); break;                          // -EAGAIN
+        }
+        auto s0 = ms.value();
 
-        /* 复制用户页 ⇒ 父子各有**独立**地址空间 */
-        auto s0 = ms.value();                       // 按值复制：Snapshot 是值类型
+        /* 复制用户页（**含栈**）⇒ 子进程的栈已经是副本了，
+         * 不能再 `map_user_stack`：那会往同一个 `USER_STACK_BASE` 再映射一次，必然失败。 */
         auto as = proc::copy_user_pages(s0.as);
-        if (!as.has_value()) { f.x[10] = static_cast<u64>(-12); break; }         // -ENOMEM
+        if (!as.has_value()) {
+            f.x[10] = static_cast<u64>(-12); break;                          // -ENOMEM
+        }
 
-        const auto stop = vm::map_user_stack(as.value());
-        if (!stop.has_value()) { f.x[10] = static_cast<u64>(-12); break; }
-
-        /* trap 栈：帧放在**栈顶之下 272 字节**（`arch_enter_user` 据此设 `sscratch`） */
+        /* 子进程的 trap 栈：帧放在**栈顶之下 272 字节** */
         const auto tstack = vm::alloc_frame();
-        if (!tstack.has_value()) { f.x[10] = static_cast<u64>(-12); break; }
+        if (!tstack.has_value()) {
+            f.x[10] = static_cast<u64>(-12); break;
+        }
         const u64 ttop     = vm::direct_kva(tstack.value().raw) + vm::PAGE_SIZE;
         const u64 frame_va = ttop - 272;
 
-        /* SPP=0（回 U 态）、SPIE=1 —— 从当前帧的 sstatus 构造 */
-        const u64 sstatus_user = (f.sstatus & ~(1ull << 8)) | (1ull << 5);
-        arch::store_u64(frame_va + 16,  stop.value());
-        arch::store_u64(frame_va + 256, ms.value().entry);
-        arch::store_u64(frame_va + 264, sstatus_user);
+        /* 把**当前帧**整份抄到子进程的 trap 栈上，再把 `a0` 改成 0 */
+        for (lib::u64 k = 0; k < 34; ++k) {
+            arch::store_u64(frame_va + k * 8, arch::load_u64(s0.frame_va + k * 8));
+        }
+        arch::store_u64(frame_va + 80, 0);              // a0 = 0 ⇒ 子进程从 clone 返回 0
 
-        const auto cpid = proc::create_child(me, as.value(), ms.value().entry, stop.value(),
+        const auto cpid = proc::create_child(me, as.value(), s0.entry, s0.stack_top,
                                              frame_va, tstack.value().raw);
-        if (cpid == proc::No_pid) { f.x[10] = static_cast<u64>(-11); break; }
+        if (cpid == proc::No_pid) {
+            f.x[10] = static_cast<u64>(-11); break;
+        }
 
         proc::inherit_caps(me, cpid);
 
         const auto ent = sched::spawn(&user_entry_fn, "user");
-        if (!ent.has_value()) { f.x[10] = static_cast<u64>(-11); break; }
+        if (!ent.has_value()) {
+            f.x[10] = static_cast<u64>(-11); break;
+        }
         proc::bind(ent.value(), cpid);
 
         /* ★ **fd 表随 fork 一起过去**（POSIX 语义）。
@@ -405,9 +417,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             if (d.has_value() && d.value().used) { proc::fd_set(cpid, k, d.value()); }
         }
 
-        f.x[10] = cpid;                             // 父进程拿到子进程 pid
+        f.x[10] = cpid;                                 // 父进程拿到子进程 pid
         break;
     }
+
 
     case Nr_openat: {
         /* a0 = dirfd（v1 忽略）、a1 = 路径、a2 = flags、a3 = mode */
