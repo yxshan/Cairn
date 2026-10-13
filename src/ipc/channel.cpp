@@ -77,7 +77,9 @@ lib::Optional<Endpoints> create(kernel::cap::Space& sp) noexcept
 lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Message msg) noexcept
 {
     const auto idx = channel_of(sp, ch);
-    if (!idx.has_value()) { return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::Bad_handle) }; }
+    if (!idx.has_value()) {
+        return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::Bad_handle) };
+    }
 
     auto& q = g_queues[idx.value()];
     if (q.count >= Queue_len && q.mode == 0) {

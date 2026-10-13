@@ -639,6 +639,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
 
         const auto r = ipc::send_at(proc::space_of(me), d.value().cap, msg);
+        if (!r.has_value()) {
+        }
         f.x[10] = r.has_value() ? msg.w0 : static_cast<u64>(-11);            // -EAGAIN
         break;
     }
