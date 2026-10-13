@@ -423,10 +423,6 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             if (d.has_value() && d.value().used) { proc::fd_set(cpid, k, d.value()); }
         }
 
-        lib::kprintf("[dbg] clone->pid=%u returns a0=%u (f.x10 now %u)\n",
-                     static_cast<unsigned long>(me),
-                     static_cast<unsigned long>(cpid),
-                     static_cast<unsigned long>(f.x[10]));
         f.x[10] = cpid;                                 // 父进程拿到子进程 pid
         break;
     }

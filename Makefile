@@ -124,6 +124,16 @@ $(BUILD)/user_%.o: user/%.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(USERFLAGS) -c $< -o $@
 
+# ★ **FAST 变化时强制重建 `memtest`。**
+# 否则 `.o` 会被当成"最新"，`make`（FAST=0）沿用上次 FAST=1 编出来的二进制 ——
+# 于是 `make test` 会静默地用一个跳过 128 MiB 的 memtest 并报错（实测踩到）。
+$(BUILD)/.fast$(FAST):
+	@rm -f $(BUILD)/.fast*
+	@mkdir -p $(BUILD)
+	@touch $@
+
+$(BUILD)/user_memtest.o: $(BUILD)/.fast$(FAST)
+
 $(BUILD)/user_rt.o: user/rt.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(USERFLAGS) -c $< -o $@
