@@ -167,7 +167,10 @@ $(BIN): $(ELF)
 	@printf "  ✓ 裸镜像：%s（%s 字节）\n" "$@" "$$(wc -c < $@ | tr -d ' ')"
 
 ## 启动并显示输出（QEMU 会一直跑，故限时后杀掉）
-run: $(BIN)
+# ★ `run` 必须依赖 `$(DISK)`：它是 virtio-blk 的持久盘，`make clean` 会删掉它。
+# 不依赖的话，`make clean && make run` 会让 QEMU 直接起不来（实测踩到），
+# 而手敲 qemu 命令时更容易踩 —— 表现为"运行了但什么都没有"。
+run: $(BIN) $(DISK)
 	@$(QEMU) $(QEMUFLAGS) > $(BUILD)/run.log 2>&1 & \
 	pid=$$!; sleep $(RUNSECS); kill $$pid 2>/dev/null || true; wait $$pid 2>/dev/null || true; \
 	cat $(BUILD)/run.log
