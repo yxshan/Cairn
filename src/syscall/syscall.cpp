@@ -393,6 +393,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             arch::store_u64(frame_va + k * 8, arch::load_u64(s0.frame_va + k * 8));
         }
         arch::store_u64(frame_va + 80, 0);              // a0 = 0 ⇒ 子进程从 clone 返回 0
+        /* ★★ **子进程必须从 `ecall` 的**下一条**指令恢复。**
+         * 陷入时硬件把 `sepc` 设成 `ecall` 自己的地址；收尾的 `f.sepc += 4` 发生在
+         * 这次复制**之后**，所以父帧里的 `sepc` 还指向 `ecall`。
+         * 照抄的话子进程会**把 `clone` 再执行一遍** —— 症状就是"每个进程都在 fork"、
+         * 进程表被占满、所有进程都在同一个通道上发消息（M0-20 实测踩到）。 */
+        arch::store_u64(frame_va + 256, f.sepc + 4);
 
         const auto cpid = proc::create_child(me, as.value(), s0.entry, s0.stack_top,
                                              frame_va, tstack.value().raw);
