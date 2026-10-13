@@ -41,7 +41,12 @@ extern "C" void _start(long argc, char** argv) noexcept
     usr::write_str("hello from U-mode\n");
 
     /* ① 依次 1 / 16 / 128 MiB —— S6.4 的 V9 判据 */
+#if DSH_MEMTEST_FAST
+    /* 迭代模式：跳过 128 MiB（最慢的一段）。`make test` 用默认的完整模式。 */
+    const u64 sizes[3] = { 1, 16, 16 };
+#else
     const u64 sizes[3] = { 1, 16, 128 };
+#endif
     for (unsigned k = 0; k < 3; ++k) {
         write_mib(sizes[k]);
         if (!test_mib(sizes[k])) {

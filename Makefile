@@ -42,9 +42,14 @@ HOSTTESTFLAGS := -std=c++20 -Iinclude -Wall -Wextra -Werror -DDSH_RAM_MB=$(RAM_M
 # 用户程序（V9）：**独立的编译与链接**，产出 raw binary 供 `src/user/blob.S` 内嵌。
 # 它不在 `src/` 下 —— 因为 `tools/gates.py` 扫 `src/`，
 # 而用户态做 `reinterpret_cast` 是正常的（ADR-0015 的禁令管的是内核代码）。
+# `make FAST=1` ⇒ 跳过 `memtest` 的 128 MiB 逐字节测试（那是整个启动最慢的一段）。
+# **只影响迭代速度**：默认 0 = 完整，所以 `make test` 的判据不变。
+FAST     ?= 0
+
 USERFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
              -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror \
-             -O2 -ffunction-sections -fdata-sections -MMD -MP
+             -O2 -ffunction-sections -fdata-sections -MMD -MP \
+             -DDSH_MEMTEST_FAST=$(FAST)
 
 BUILD    := build
 DISK     := $(BUILD)/disk.img
