@@ -46,6 +46,13 @@ HOSTTESTFLAGS := -std=c++20 -Iinclude -Wall -Wextra -Werror -DDSH_RAM_MB=$(RAM_M
 # **只影响迭代速度**：默认 0 = 完整，所以 `make test` 的判据不变。
 FAST     ?= 0
 
+# ★ 护栏：`FAST=1` 编出来的 `memtest` 会跳过 128 MiB，**不能满足 V9 的判据**。
+# 而 `.o` 会被当成"最新"、不重建 —— 于是 `make test` 会静默地用一个不合格的二进制。
+# 所以 `test` 在 FAST 非 0 时直接拒绝，避免"看起来绿了其实没测"。
+ifneq ($(FAST),0)
+$(error `make test` 需要完整构建：请先 `make clean` 再用默认的 FAST=0)
+endif
+
 USERFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
              -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror \
              -O2 -ffunction-sections -fdata-sections -MMD -MP \
