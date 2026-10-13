@@ -287,6 +287,12 @@ struct User_run {
     arch::store_u64(frame_va + 16,  stop.value());
     arch::store_u64(frame_va + 256, loaded.value().entry);
     arch::store_u64(frame_va + 264, sstatus_user);
+    /* ★ 入口寄存器要**明确置 0**，不能靠物理帧"碰巧是干净的"。
+     *   `a0 = 0`（不传参数）、`a1`/`a2` = 0、`x[0]` 恒 0。 */
+    arch::store_u64(frame_va + 0,  0);
+    arch::store_u64(frame_va + 80, 0);
+    arch::store_u64(frame_va + 88, 0);
+    arch::store_u64(frame_va + 96, 0);
 
     /* 登记成**进程**（能力空间以引导空间为种子） */
     const auto pid = proc::create_root(as.value(), loaded.value().entry, stop.value(),
