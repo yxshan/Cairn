@@ -1,5 +1,4 @@
 #include <kernel/ipc/channel.hpp>
-#include <kernel/lib/console.hpp>
 
 namespace kernel::ipc {
 
