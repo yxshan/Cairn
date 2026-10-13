@@ -8,6 +8,7 @@
 /* ★ B1：打印**自己的参数** —— 这就是 B1 的判据。 */
 extern "C" void _start(long argc, char** argv) noexcept
 {
+
     usr::write_str("echo: hello from exec\n");
 
     /* ★ B1：打印**自己的参数**。
