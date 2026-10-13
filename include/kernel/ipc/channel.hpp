@@ -108,6 +108,14 @@ pipe_read(lib::usize channel, void* dst, lib::usize n) noexcept;
  * `pipe2` 要把两个 fd 指向同一个通道，而它手上只有 `Slot_id`。 */
 [[nodiscard]] lib::u64 channel_of_slot(kernel::cap::Space& sp, lib::Slot_id id) noexcept;
 
+/* 回收一个通道（把它从"活着"变成可复用）。 */
+void release(lib::usize channel) noexcept;
+
+/* 回收**全部**通道。启动自检用：那些通道是测试产物，而 `g_queues` 是**全局**的 ——
+ * 不回收就会占着槽位、而且队列里可能还留着满的消息，
+ * 于是后续的用户程序拿到一个"一进去就 Would_block"的通道（M0-20 实测踩到）。 */
+void release_all() noexcept;
+
 /* 一对端点。**返回的是 `Cap` 而不是 `Slot_id`** ——
  * 因为铸造令牌只有 `Space` 有，出了 `create` 就再没有人能造出 `Cap` 了。 */
 struct Endpoints {

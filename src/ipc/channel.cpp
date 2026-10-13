@@ -1,4 +1,5 @@
 #include <kernel/ipc/channel.hpp>
+#include <kernel/lib/console.hpp>
 
 namespace kernel::ipc {
 
@@ -169,6 +170,24 @@ lib::Optional<Duplex> create_socketpair(kernel::cap::Space& sp) noexcept
         return lib::Optional<Duplex>{};
     }
     return lib::Optional<Duplex>{ Duplex{ a.value(), b.value() } };
+}
+
+void release(usize channel) noexcept
+{
+    if (channel >= Max_channels) { return; }
+    /* **原地复位**，不要 `g_queues[channel] = Queue{}` ——
+     * `Queue` 里有 4 KiB 的字节环，赋值会在栈上造一个同样大的临时对象，
+     * 触发 `-Wframe-larger-than=4096`（M0-13 的 `cap::Space{}` 是同一类问题）。 */
+    auto& q = g_queues[channel];
+    q.live = false;
+    q.head = 0;  q.tail = 0;  q.count = 0;
+    q.mode = 0;  q.rpos = 0;  q.wpos = 0;  q.used = 0;
+}
+
+void release_all() noexcept
+{
+    for (usize i = 0; i < Max_channels; ++i) { release(i); }
+    g_hint = 0;
 }
 
 lib::u64 channel_of_slot(kernel::cap::Space& sp, lib::Slot_id id) noexcept

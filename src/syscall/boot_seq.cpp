@@ -796,6 +796,9 @@ extern "C" void kernel_main() noexcept
     lib::puts("[m0] sched OK\n");
 
     if (!verify_channel())           { lib::panic("channel message round trip failed (V7)"); }
+    /* ★ 自检用过的通道**全部回收**：`g_queues` 是全局的，不回收就会占着槽位、
+     *   而且 V7 的最后一项检查故意把队列填满 ⇒ 后续程序会拿到一个满队列的通道。 */
+    ipc::release_all();
     lib::puts("[m0] chan OK\n");
 
     if (!verify_blk())               { lib::panic("virtio-blk not usable (V12)"); }

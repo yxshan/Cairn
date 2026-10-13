@@ -867,6 +867,20 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = static_cast<u64>(-9); break;                            // -EBADF
         }
         (void)proc::space_of(me).release(d.value().cap);   // **close = 释放能力**
+
+        /* 若是管道/套接字端，且**没有别的 fd** 还指着同一个通道，就回收通道。
+         * （v1 的两端各占一个 fd，所以扫一遍 fd 表即可 —— 这就是引用计数。） */
+        if (d.value().kind == 2) {
+            const lib::u64 ch = d.value().object;
+            bool still = false;
+            for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+                if (k == a0) { continue; }
+                const auto x = proc::fd_get(me, k);
+                if (x.has_value() && x.value().used && x.value().kind == 2 &&
+                    x.value().object == ch) { still = true; break; }
+            }
+            if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
+        }
         proc::fd_set(me, a0, proc::File_desc{});          // used = false
         f.x[10] = 0;
         break;
