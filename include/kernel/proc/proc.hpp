@@ -1,0 +1,147 @@
+#ifndef KERNEL_PROC_PROC_HPP
+#define KERNEL_PROC_PROC_HPP
+
+/* proc：进程（V10）。
+ *
+ * v1 的进程 = **一个 `tcb` 执行体** + **一个 `vm::Address_space`** + **一个 `cap::Space`**
+ *            + 一格 pid / 父进程 / 退出码。
+ *
+ * 「当前是哪个进程」从 `tcb::user_data` 取 —— `tcb` **不知道**那格数据是 pid
+ * （依赖方向仍是 `proc → tcb`）。*/
+
+#include <kernel/cap/space.hpp>
+#include <kernel/proc/signal.hpp>
+#include <kernel/lib/core_optional.hpp>
+#include <kernel/lib/core_result.hpp>
+#include <kernel/lib/types.hpp>
+#include <kernel/tcb/tcb.hpp>
+#include <kernel/vm/address_space.hpp>
+
+namespace kernel::proc {
+
+using Pid = lib::u32;
+inline constexpr Pid No_pid = 0;
+inline constexpr lib::usize Max_procs = 6;
+
+enum class State : lib::u8 { Unused = 0, Live, Zombie };
+
+/* 按值取的快照（F10：不把裸指针放出模块）。 */
+inline constexpr lib::u64 Max_fds = 8;
+
+/* 一个打开的文件（v1 只读）。**存归档条目偏移**而不是裸指针 ——
+ * `Snapshot` 会按值跨模块传出，裸指针会违反 F10。 */
+struct File_desc {
+    bool         used   = false;   // F14
+    lib::u8      kind   = 0;       // 0=未用 1=文件(fs 条目) 2=通道端(ipc 下标)
+    lib::u64     offset = 0;       // 文件的读位置
+    lib::u64     object = 0;       // 对象标识（`fs` 条目偏移 / `ipc` 通道下标）
+    lib::Slot_id cap{};            // ★ **后端的能力**（C5：fd 是能力的视图）
+};
+
+[[nodiscard]] lib::Optional<File_desc> fd_get(Pid pid, lib::u64 fd) noexcept;
+void fd_set(Pid pid, lib::u64 fd, File_desc d) noexcept;
+
+struct Snapshot {
+    Pid      pid       = No_pid;      // F14
+    Signal_state sig{};               // 信号状态（V13/A1）
+    Pid      parent    = No_pid;
+    State    state     = State::Unused;
+    lib::u64 exit_code = 0;
+    lib::u32 killed_by = 0;            // 0 = 正常退出；其余 = 信号编号
+    lib::Slot_id self_cap{};           // 自己那份 `Cap<Process,…>`（在自己空间里）
+    lib::Slot_id parent_cap{};         // **父进程**空间里指向本进程的那份
+    lib::u64 entry     = 0;
+    lib::u64 stack_top = 0;
+    lib::u64 frame_va  = 0;           // 它的 trap 帧（在 trap 栈顶之下）
+    lib::u64 trap_stack_pa = 0;
+    vm::Address_space as{};
+};
+
+[[nodiscard]] Pid current() noexcept;
+void bind(tcb::Id entity, Pid pid) noexcept;
+
+[[nodiscard]] lib::Optional<Snapshot> get(Pid pid) noexcept;
+void update(Pid pid, Snapshot const& s) noexcept;
+
+/* 登记一个进程（`as`/`entry`/`stack_top`/`frame_va` 由调用方建好）。 */
+[[nodiscard]] Pid create_root(vm::Address_space as, lib::u64 entry, lib::u64 stack_top,
+                              lib::u64 frame_va, lib::u64 trap_stack_pa,
+                              cap::Space& caps) noexcept;
+
+/* ---- ★ ADR-0012 的另一半 ---- */
+
+/* **继承**（C2 途径 ①）：把父进程的能力空间复制给子进程。
+ * **不要求 `Transfer`** —— 若要求，`06` 给 init 的那些只有 `Duplicate` 的槽位
+ * 就一个都传不下去，子进程的能力空间会是空的。 */
+void inherit_caps(Pid parent, Pid child) noexcept;
+
+/* 最近一次继承**复制了多少个槽位** —— 验收点：子进程拿到了父进程的能力。
+ * （若继承错误地要求 `Transfer`，这里会是 0。） */
+[[nodiscard]] lib::usize last_inherit_count() noexcept;
+
+/* 登记一个**子**进程（能力空间先空着，随后由 `inherit_caps` 填）。 */
+[[nodiscard]] Pid create_child(Pid parent, vm::Address_space as, lib::u64 entry,
+                               lib::u64 stack_top, lib::u64 frame_va,
+                               lib::u64 trap_stack_pa) noexcept;
+
+[[nodiscard]] bool has_children(Pid parent) noexcept;
+
+/* 验收用：该进程能力空间里的活槽位数 / 是否持有某个对象的能力。 */
+/* 该进程的**能力空间**。`cap` 不认识 pid（方向是 `proc → cap`），
+ * 所以由 `proc` 把它暴露出来 —— `syscall` 与 `ipc` 都要用它。 */
+[[nodiscard]] cap::Space& space_of(Pid pid) noexcept;
+
+/* ---- 信号（V13 / A1）---- */
+
+/* 把 `sig` 挂到 `pid` 的待决位上；越界或不可捕获的信号返回 false。 */
+[[nodiscard]] bool raise_signal(Pid pid, lib::u32 sig) noexcept;
+
+/* 某个**子进程**的 `Cap<Process, Signal>` 槽位（`kill` 的授权依据）。
+ * 非子进程 / 没有该能力 ⇒ 没有值。 */
+[[nodiscard]] lib::Optional<lib::Slot_id> signal_cap_for_child(Pid parent, Pid child) noexcept;
+
+/* 自己那份 `Cap<Process, Signal>` 槽位（自送信号用）。 */
+[[nodiscard]] lib::Optional<lib::Slot_id> self_signal_cap(Pid pid) noexcept;
+
+/* 按 pid 找一个**子进程**；找不到返回 `No_pid`。 */
+[[nodiscard]] Pid find_child(Pid parent, Pid wanted) noexcept;
+
+/* 记下"被信号杀死"（`wait4` 要能报出来）。 */
+void mark_signalled(Pid pid, lib::u32 sig) noexcept;
+[[nodiscard]] lib::u64 exit_status_of(Pid pid) noexcept;
+
+/* ---- 信号：投递与安装（V13 / A1）---- */
+
+/* 取出**一个**待决且未被阻塞的信号（编号小的先）；没有则返回 0。
+ * **取出即投递** —— 同时清掉待决位。 */
+[[nodiscard]] lib::u32 take_pending(Pid pid) noexcept;
+
+/* 该信号的处理方式（用户地址 / `Sig_dfl` / `Sig_ign`）与用户蹦床。 */
+void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_restorer) noexcept;
+
+void set_handler(Pid pid, lib::u32 sig, lib::u64 handler, lib::u64 restorer) noexcept;
+void set_blocked(Pid pid, lib::u32 set, lib::u32 how) noexcept;
+[[nodiscard]] lib::u32 blocked_of(Pid pid) noexcept;
+
+
+[[nodiscard]] lib::usize live_slots(Pid pid) noexcept;
+[[nodiscard]] bool has_object(Pid pid, lib::u64 object, cap::Kind kind) noexcept;
+
+/* ---- 地址空间 ---- */
+
+/* 逐页复制 `src` 的**用户半边**（内容也复制，不做 COW）。 */
+[[nodiscard]] lib::Result<vm::Address_space, vm::Map_err>
+copy_user_pages(vm::Address_space const& src) noexcept;
+
+/* 释放一个进程地址空间的**用户半边**所占的帧。 */
+void free_user_pages(vm::Address_space& as) noexcept;
+
+/* ---- 生命周期 ---- */
+
+void mark_zombie(Pid pid, lib::u64 code) noexcept;
+[[nodiscard]] lib::Optional<Pid> find_zombie_child(Pid parent) noexcept;
+void reap(Pid pid) noexcept;
+
+} // namespace kernel::proc
+
+#endif

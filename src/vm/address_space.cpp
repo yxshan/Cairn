@@ -1,0 +1,327 @@
+#include <kernel/arch/csr.hpp>        // sfence.vma：vm 决定时机，arch 执行（ADR-0015 §1.6）
+#include <kernel/arch/riscv64/pte.hpp>
+#include <kernel/arch/layout.hpp>
+#include <kernel/vm/address_space.hpp>
+#include <kernel/vm/core_vaddr.hpp>
+
+/* vm 的副作用外壳：页表遍历与安装（F1）。*/
+
+namespace kernel::vm {
+
+namespace {
+
+/* 向下走一级：返回下一级页表的**物理地址**；该级不存在则新建一个。
+ * （v1 不创建也不接受大页 —— 撞上大页时报 `Huge_page` 而不是悄悄覆盖。） */
+lib::Result<lib::u64, Map_err> descend(lib::u64 table_pa, lib::usize idx) noexcept
+{
+    const lib::u64 entry = arch::pte_load(table_pa, idx);
+
+    if (arch::pte_is_valid(entry)) {
+        if (arch::pte_is_leaf(entry)) {
+            return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Huge_page) };
+        }
+        return lib::Result<lib::u64, Map_err>{ arch::pte_pa(entry) };
+    }
+
+    const auto frame = alloc_frame();
+    if (!frame.has_value()) {
+        return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
+    }
+    arch::pte_table_zero(frame.value().raw);
+    arch::pte_store(table_pa, idx, arch::make_table_pte(frame.value().raw));
+    return lib::Result<lib::u64, Map_err>{ frame.value().raw };
+}
+
+/* 走到该 va 的**叶所在的那张表**；任一级不存在则返回 `false`（不分配）。 */
+bool walk_to_leaf_table(Address_space const& as, lib::u64 va, lib::u64& out_table,
+                        lib::usize& out_index) noexcept
+{
+    if (as.root.raw == 0) { return false; }
+    const auto v = decompose(va);
+
+    const lib::u64 l1 = arch::pte_load(as.root.raw, v.vpn2);
+    if (!arch::pte_is_valid(l1) || arch::pte_is_leaf(l1)) { return false; }
+
+    const lib::u64 l0 = arch::pte_load(arch::pte_pa(l1), v.vpn1);
+    if (!arch::pte_is_valid(l0) || arch::pte_is_leaf(l0)) { return false; }
+
+    out_table = arch::pte_pa(l0);
+    out_index = v.vpn0;
+    return true;
+}
+
+} // namespace
+
+namespace {
+
+/* 解除一页映射并回收它背后的帧（若确实映射了）。 */
+void unmap_and_free(Address_space& as, lib::u64 va) noexcept
+{
+    const auto pte = pte_at(as, va);
+    if (!pte.has_value()) { return; }
+    const lib::u64 pa = arch::pte_pa(pte.value());
+    (void)unmap(as, va);
+    if (pa != 0) { free_frame(Phys_addr{ pa }); }
+}
+
+/* 回滚 `[from, to)`：把这段里已经映射/分配的页全部退掉。 */
+void rollback(Address_space& as, lib::u64 from, lib::u64 to) noexcept
+{
+    for (lib::u64 va = align_up_page(from); va < to; va += PAGE_SIZE) {
+        unmap_and_free(as, va);
+    }
+}
+
+} // namespace
+
+lib::Result<lib::u64, Map_err> brk_set(Address_space& as, lib::u64 new_brk) noexcept
+{
+    const lib::u64 cur = (as.brk == 0) ? USER_HEAP_BASE : as.brk;
+
+    if (new_brk == 0) { as.brk = cur; return lib::Result<lib::u64, Map_err>{ cur }; }   // 查询
+    if (new_brk < USER_HEAP_BASE || new_brk > USER_HEAP_MAX) {
+        return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Out_of_window) };
+    }
+    if (new_brk == cur) { return lib::Result<lib::u64, Map_err>{ cur }; }
+
+    if (new_brk > cur) {
+        lib::u64 va = align_up_page(cur);
+        const lib::u64 end = align_up_page(new_brk);
+        for (; va < end; va += PAGE_SIZE) {
+            const auto f = alloc_frame();
+            if (!f.has_value()) {
+                rollback(as, cur, va);                    // ★ 耗尽就回到原值
+                return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
+            }
+            const auto m = map(as, va, f.value(), Map_flags{ true, true, false, true });
+            if (!m.has_value()) {
+                free_frame(f.value());
+                rollback(as, cur, va);
+                return lib::Result<lib::u64, Map_err>{ lib::unexpected(m.error()) };
+            }
+        }
+    } else {
+        for (lib::u64 va = align_up_page(new_brk); va < align_up_page(cur); va += PAGE_SIZE) {
+            unmap_and_free(as, va);
+        }
+    }
+    as.brk = new_brk;
+    return lib::Result<lib::u64, Map_err>{ new_brk };
+}
+
+lib::Result<lib::u64, Map_err> mmap_anon(Address_space& as, lib::u64 len) noexcept
+{
+    if (len == 0) {
+        return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Misaligned) };
+    }
+    const lib::u64 base = align_up_page(as.mmap_top == 0 ? USER_MMAP_BASE : as.mmap_top);
+    const lib::u64 end  = base + align_up_page(len);
+    if (end > USER_LIMIT || end < base) {                 // 越界或回绕
+        return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Out_of_window) };
+    }
+
+    for (lib::u64 va = base; va < end; va += PAGE_SIZE) {
+        const auto f = alloc_frame();
+        if (!f.has_value()) {
+            rollback(as, base, va);
+            return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
+        }
+        const auto m = map(as, va, f.value(), Map_flags{ true, true, false, true });
+        if (!m.has_value()) {
+            free_frame(f.value());
+            rollback(as, base, va);
+            return lib::Result<lib::u64, Map_err>{ lib::unexpected(m.error()) };
+        }
+    }
+    as.mmap_top = end;
+    return lib::Result<lib::u64, Map_err>{ base };
+}
+
+lib::Result<lib::Unit, Map_err> munmap_anon(Address_space& as, lib::u64 va, lib::u64 len) noexcept
+{
+    if (len == 0) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Misaligned) };
+    }
+    const lib::u64 beg = align_down_page(va);
+    const lib::u64 end = align_up_page(va + len);
+    if (end > USER_LIMIT || end < beg) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Out_of_window) };
+    }
+    for (lib::u64 p = beg; p < end; p += PAGE_SIZE) { unmap_and_free(as, p); }
+    return lib::Result<lib::Unit, Map_err>{ lib::Unit{} };
+}
+
+lib::Result<lib::u64, Map_err> map_user_stack(Address_space& as) noexcept
+{
+    for (lib::u64 i = 0; i < USER_STACK_PAGES; ++i) {
+        const auto f = alloc_frame();
+        if (!f.has_value()) {
+            return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
+        }
+        const auto m = map(as, USER_STACK_BASE + i * PAGE_SIZE, f.value(),
+                           Map_flags{ true, true, false, true });
+        if (!m.has_value()) {
+            free_frame(f.value());
+            return lib::Result<lib::u64, Map_err>{ lib::unexpected(m.error()) };
+        }
+    }
+    return lib::Result<lib::u64, Map_err>{ USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE };
+}
+
+/* ---- 当前用户地址空间 ---- */
+
+namespace {
+constinit Address_space g_user{};
+constinit bool          g_user_installed = false;
+} // namespace
+
+void install_user_space(Address_space as) noexcept
+{
+    g_user = as;
+    g_user_installed = true;
+    arch::install_satp(as.root.raw);
+}
+
+bool user_space_installed() noexcept { return g_user_installed; }
+
+lib::u64 user_space_root() noexcept { return g_user.root.raw; }
+
+lib::Result<lib::u64, Map_err> user_brk(lib::u64 new_brk) noexcept
+{
+    if (!g_user_installed) {
+        return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
+    }
+    return brk_set(g_user, new_brk);
+}
+
+lib::Result<lib::u64, Map_err> user_mmap(lib::u64 len) noexcept
+{
+    if (!g_user_installed) {
+        return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
+    }
+    return mmap_anon(g_user, len);
+}
+
+lib::Result<lib::Unit, Map_err> user_munmap(lib::u64 va, lib::u64 len) noexcept
+{
+    if (!g_user_installed) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::No_frame) };
+    }
+    return munmap_anon(g_user, va, len);
+}
+
+void uninstall_user_space() noexcept
+{
+    g_user_installed = false;
+    arch::install_satp(arch::boot_root_pa());
+}
+
+Address_space current_address_space() noexcept
+{
+    return Address_space{ Phys_addr{ arch::boot_root_pa() } };
+}
+
+lib::Result<Address_space, Map_err> create_address_space() noexcept
+{
+    const auto frame = alloc_frame();
+    if (!frame.has_value()) {
+        return lib::Result<Address_space, Map_err>{ lib::unexpected(Map_err::No_frame) };
+    }
+    arch::pte_table_zero(frame.value().raw);
+    return lib::Result<Address_space, Map_err>{ Address_space{ frame.value() } };
+}
+
+lib::Result<Address_space, Map_err> create_user_address_space() noexcept
+{
+    const auto as = create_address_space();
+    if (!as.has_value()) {
+        return lib::Result<Address_space, Map_err>{ lib::unexpected(as.error()) };
+    }
+
+    /* 上半天的根表项整段搬过来。下标从哪里开始是**算出来的**，不是记下来的：
+     * `USER_LIMIT >> 30` 正好是第一个属于上半天（内核）的 VPN2。 */
+    const lib::usize kernel_from = static_cast<lib::usize>(USER_LIMIT >> 30);
+    for (lib::usize i = kernel_from; i < arch::Pte_per_table; ++i) {
+        const lib::u64 e = arch::pte_load(arch::boot_root_pa(), i);
+        if (e != 0) { arch::pte_store(as.value().root.raw, i, e); }
+    }
+    return as;
+}
+
+lib::Result<lib::Unit, Map_err> map(Address_space& as, lib::u64 va, Phys_addr pa,
+                                    Map_flags f) noexcept
+{
+    /* ★★ ADR-0011 §1.2 的**正向**区间检查 —— R4 隔离漏洞的根因修正。
+     *     旧规则是"va 不在内核窗口内就放行"（负向），于是 U=1 的叶可以落在
+     *     任何低地址（包括 PLIC 所在的 0x0C00_0000）；这里是"U=1 的 va
+     *     **必须**落在用户窗口内"，一条区间比较，没有旁路。 */
+    if (f.user && !in_user_window(va)) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Out_of_window) };
+    }
+
+    if (((va | pa.raw) & (PAGE_SIZE - 1)) != 0) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Misaligned) };
+    }
+    if (as.root.raw == 0) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::No_frame) };
+    }
+
+    const auto bits = pte_bits_for(f);
+    if (!bits.has_value()) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(bits.error()) };
+    }
+
+    const auto v = decompose(va);
+
+    const auto l1 = descend(as.root.raw, v.vpn2);
+    if (!l1.has_value()) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(l1.error()) };
+    }
+    const auto l0 = descend(l1.value(), v.vpn1);
+    if (!l0.has_value()) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(l0.error()) };
+    }
+
+    if (arch::pte_is_valid(arch::pte_load(l0.value(), v.vpn0))) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Already_mapped) };
+    }
+    arch::pte_store(l0.value(), v.vpn0, arch::make_leaf_pte(pa.raw, bits.value()));
+
+    /* TLB：改了叶，且可能新建了非叶 —— 保守地全量刷新（规范允许过度刷新）。
+     * 01-vm §1.5 的四条规则允许"一律 sfence.vma(0,0)"作为合法降级实现。 */
+    arch::sfence_vma_all();
+    return lib::Result<lib::Unit, Map_err>{ lib::Unit{} };
+}
+
+lib::Result<lib::Unit, Map_err> unmap(Address_space& as, lib::u64 va) noexcept
+{
+    lib::u64 table = 0;
+    lib::usize idx = 0;
+    if (!walk_to_leaf_table(as, va, table, idx)) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Not_mapped) };
+    }
+    if (!arch::pte_is_valid(arch::pte_load(table, idx))) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Not_mapped) };
+    }
+    arch::pte_store(table, idx, 0);
+    arch::sfence_vma_addr(va);
+    return lib::Result<lib::Unit, Map_err>{ lib::Unit{} };
+}
+
+lib::Optional<lib::u64> pte_at(Address_space const& as, lib::u64 va) noexcept
+{
+    lib::u64 table = 0;
+    lib::usize idx = 0;
+    if (!walk_to_leaf_table(as, va, table, idx)) { return lib::Optional<lib::u64>{}; }
+
+    const lib::u64 leaf = arch::pte_load(table, idx);
+    if (!arch::pte_is_valid(leaf)) { return lib::Optional<lib::u64>{}; }
+    return lib::Optional<lib::u64>{ leaf };
+}
+
+bool is_mapped(Address_space const& as, lib::u64 va) noexcept
+{
+    return pte_at(as, va).has_value();
+}
+
+} // namespace kernel::vm

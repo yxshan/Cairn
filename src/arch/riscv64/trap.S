@@ -1,0 +1,180 @@
+/* arch：trap 入口（真正的向量，取代引导早期那个无栈版本）
+ *
+ * 帧布局必须与 `arch/trap.hpp` 的 `Trap_frame` 逐字节一致：
+ *     x[0..31]  → 偏移   0 .. 255
+ *     sepc      → 偏移 256
+ *     sstatus   → 偏移 264
+ *     合计 272 B
+ *
+ * v1 单 hart 且不开用户态 ⇒ 陷入时我们已经在**内核栈**上，直接往当前栈上压帧即可，
+ * 不需要 `sscratch` 换栈。V8 引入用户态后这里要改。*/
+
+.section .text, "ax"
+.globl arch_trap_entry
+.align 4
+arch_trap_entry:
+    /* **换到内核 trap 栈**。
+     * 约定：`sscratch` 在 S 模式期间恒为 **0**，在 U 模式期间是 **trap 栈顶**。
+     *   · 从 U 陷入：sp 换成 trap 栈顶，sscratch 变成用户 sp
+     *   · 从 S 陷入：sscratch 是 0 ⇒ 第一次交换把 sp 变成 0，再换回来 */
+    csrrw   sp, sscratch, sp
+    bnez    sp, .Lhave_stack
+    csrrw   sp, sscratch, sp
+.Lhave_stack:
+    addi    sp, sp, -272
+
+    /* x[2]（陷入前的 sp）取值随来源不同 */
+    csrr    t0, sstatus
+    andi    t0, t0, 0x100                 /* SPP：1 = 来自 S，0 = 来自 U */
+    bnez    t0, .Lsp_from_s
+    csrr    t0, sscratch                  /* 来自 U：用户 sp 刚才被换进 sscratch */
+    /* ★★ **立刻**恢复"S 模式期间 sscratch = 0"这个不变量。
+     *    不恢复的话，整个处理期间 sscratch 里都留着**用户 sp** ——
+     *    于是处理期间发生的任何 S 模式陷入都会把 sp 换成一个用户地址，
+     *    接着在自己的入口里触发存储页错误。
+     *    （M0-12 实测：症状是 scause=0xf、stval 是一个用户栈地址、
+     *      sepc 落在 arch_trap_entry **内部** —— 极难从现象推出根因。） */
+    csrw    sscratch, x0
+    j       .Lstore_sp
+.Lsp_from_s:
+    addi    t0, sp, 272
+.Lstore_sp:
+    sd      t0, 16(sp)
+
+    sd      x1,   8(sp)
+    /* x2 已在上方处理 */
+    sd      x3,  24(sp)
+    sd      x4,  32(sp)
+    sd      x5,  40(sp)
+    sd      x6,  48(sp)
+    sd      x7,  56(sp)
+    sd      x8,  64(sp)
+    sd      x9,  72(sp)
+    sd      x10, 80(sp)
+    sd      x11, 88(sp)
+    sd      x12, 96(sp)
+    sd      x13,104(sp)
+    sd      x14,112(sp)
+    sd      x15,120(sp)
+    sd      x16,128(sp)
+    sd      x17,136(sp)
+    sd      x18,144(sp)
+    sd      x19,152(sp)
+    sd      x20,160(sp)
+    sd      x21,168(sp)
+    sd      x22,176(sp)
+    sd      x23,184(sp)
+    sd      x24,192(sp)
+    sd      x25,200(sp)
+    sd      x26,208(sp)
+    sd      x27,216(sp)
+    sd      x28,224(sp)
+    sd      x29,232(sp)
+    sd      x30,240(sp)
+    sd      x31,248(sp)
+
+    csrr    t0, sepc
+    sd      t0, 256(sp)
+    csrr    t0, sstatus
+    sd      t0, 264(sp)
+
+    mv      a0, sp
+    call    arch_dispatch_trap
+
+    /* ---- 恢复 ----
+     * 先算 `sscratch`：返回 U 时要重新记下 trap 栈顶（供下次陷入），
+     * 返回 S 时要清 0。**必须在改 sp 之前算**，因为要用帧基址。 */
+    ld      t0, 264(sp)
+    andi    t1, t0, 0x100                 /* SPP */
+    beqz    t1, .Lret_to_u
+    csrw    sscratch, x0
+    j       .Lset_csrs
+.Lret_to_u:
+    addi    t1, sp, 272
+    csrw    sscratch, t1
+.Lset_csrs:
+    ld      t0, 256(sp)
+    csrw    sepc, t0
+    ld      t0, 264(sp)
+    csrw    sstatus, t0
+
+    ld      x1,   8(sp)
+    ld      x3,  24(sp)
+    ld      x4,  32(sp)
+    ld      x5,  40(sp)
+    ld      x6,  48(sp)
+    ld      x7,  56(sp)
+    ld      x8,  64(sp)
+    ld      x9,  72(sp)
+    ld      x10, 80(sp)
+    ld      x11, 88(sp)
+    ld      x12, 96(sp)
+    ld      x13,104(sp)
+    ld      x14,112(sp)
+    ld      x15,120(sp)
+    ld      x16,128(sp)
+    ld      x17,136(sp)
+    ld      x18,144(sp)
+    ld      x19,152(sp)
+    ld      x20,160(sp)
+    ld      x21,168(sp)
+    ld      x22,176(sp)
+    ld      x23,184(sp)
+    ld      x24,192(sp)
+    ld      x25,200(sp)
+    ld      x26,208(sp)
+    ld      x27,216(sp)
+    ld      x28,224(sp)
+    ld      x29,232(sp)
+    ld      x30,240(sp)
+    ld      x31,248(sp)
+
+    /* **最后**恢复 sp —— 之后不再需要帧基址 */
+    ld      sp, 16(sp)
+    sret
+
+/* 进入用户态：把 `frame_va` 处的 `Trap_frame` "恢复"出去（`sstatus.SPP = 0` ⇒ 回 U）。
+ * `void arch_enter_user(u64 frame_va)`，不返回。
+ * **frame_va 必须是 trap 栈顶 - 272** —— 见 trap.hpp 的说明。 */
+.globl arch_enter_user
+.align 4
+arch_enter_user:
+    mv      sp, a0                        /* a0 = 帧的虚拟地址（不是指针） */
+    addi    t1, sp, 272
+    csrw    sscratch, t1                  /* U 期间 sscratch = trap 栈顶 */
+    ld      t0, 256(sp)
+    csrw    sepc, t0
+    ld      t0, 264(sp)
+    csrw    sstatus, t0
+    ld      x1,   8(sp)
+    ld      x3,  24(sp)
+    ld      x4,  32(sp)
+    ld      x5,  40(sp)
+    ld      x6,  48(sp)
+    ld      x7,  56(sp)
+    ld      x8,  64(sp)
+    ld      x9,  72(sp)
+    ld      x10, 80(sp)
+    ld      x11, 88(sp)
+    ld      x12, 96(sp)
+    ld      x13,104(sp)
+    ld      x14,112(sp)
+    ld      x15,120(sp)
+    ld      x16,128(sp)
+    ld      x17,136(sp)
+    ld      x18,144(sp)
+    ld      x19,152(sp)
+    ld      x20,160(sp)
+    ld      x21,168(sp)
+    ld      x22,176(sp)
+    ld      x23,184(sp)
+    ld      x24,192(sp)
+    ld      x25,200(sp)
+    ld      x26,208(sp)
+    ld      x27,216(sp)
+    ld      x28,224(sp)
+    ld      x29,232(sp)
+    ld      x30,240(sp)
+    ld      x31,248(sp)
+    ld      sp, 16(sp)
+    sret

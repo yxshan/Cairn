@@ -1,0 +1,357 @@
+# riscv64 syscall 编号表 — 生成产物，请勿手改；重新生成见 docs/abi/README.md
+# 生成器: tools/gen-syscalls.sh     生成日期: 2026-10-12
+# 权威来源: Linux kernel UAPI include/uapi/asm-generic/unistd.h @ v6.18
+# 取得方式: curl -sSL 'https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/include/uapi/asm-generic/unistd.h?h=v6.18'
+# 来源 SHA-256: 3e926f0eb23613d1293a8cae1db5a58dcdd575304e9ac75e5b492a8bf205c13f
+# 交叉核对: musl arch/riscv64/bits/syscall.h.in (SHA-256 8768925c6a0ab18e181513211f2a1eddff11da689eac3b23e39fdb1943189760)
+#           libc crate 0.2.180 riscv64/mod.rs   (SHA-256 bcc35a38544a891a5f7c865aca548a982ccb3b8650a5b06d0fd33a10283c56fc)
+# 补充来源: riscv 私有号 258/259 —— musl 的 __NR_riscv_flush_icache=+15 / __NR_riscv_hwprobe=+14（基址 244）
+# 表头: 编号 <TAB> ABI 名 <TAB> 用途 <TAB> 在S5.3承诺集 <TAB> 备注
+# 说明: 已排除 __NR_syscalls（计数而非调用）；编号升序；编号唯一
+# S5.3 承诺集存在性: 38/38 存在，0 缺失
+# A2 名字检查（S5.2/ADR-0013 记录的 POSIX 名，预期不存在）: 17 项按预期不存在，0 项意外存在
+#   MISSING	fork	→ clone	220
+#   MISSING	open	→ openat	56
+#   MISSING	pipe	→ pipe2	59
+#   MISSING	dup2	→ dup3	24
+#   MISSING	mkdir	→ mkdirat	34
+#   MISSING	unlink	→ unlinkat	35
+#   MISSING	stat	→ newfstatat	79
+#   MISSING	lstat	→ newfstatat	79
+#   MISSING	rename	→ renameat2	276
+#   MISSING	renameat	→ renameat2	276
+#   MISSING	chmod	→ fchmodat	53
+#   MISSING	chown	→ fchownat	54
+#   MISSING	seteuid	→ setresuid	147
+#   MISSING	rmdir	（ABI 中无此名，也无变体；S5.3 已列为范围外）
+#   MISSING	umount	→ umount2	39
+#   MISSING	link	→ linkat	37
+#   MISSING	symlink	→ symlinkat	36
+编号	ABI 名	用途	在S5.3承诺集	备注
+0	io_setup	范围外	no	—
+1	io_destroy	范围外	no	—
+2	io_submit	范围外	no	—
+3	io_cancel	范围外	no	—
+4	io_getevents	范围外	no	—
+5	setxattr	范围外	no	—
+6	lsetxattr	范围外	no	—
+7	fsetxattr	范围外	no	—
+8	getxattr	范围外	no	—
+9	lgetxattr	范围外	no	—
+10	fgetxattr	范围外	no	—
+11	listxattr	范围外	no	—
+12	llistxattr	范围外	no	—
+13	flistxattr	范围外	no	—
+14	removexattr	范围外	no	—
+15	lremovexattr	范围外	no	—
+16	fremovexattr	范围外	no	—
+17	getcwd	工作目录	yes	—
+18	lookup_dcookie	范围外	no	—
+19	eventfd2	范围外	no	—
+20	epoll_create1	范围外	no	—
+21	epoll_ctl	范围外	no	—
+22	epoll_pwait	范围外	no	—
+23	dup	管道与复制	yes	—
+24	dup3	管道与复制	yes	—
+25	fcntl	范围外	no	—
+26	inotify_init1	范围外	no	—
+27	inotify_add_watch	范围外	no	—
+28	inotify_rm_watch	范围外	no	—
+29	ioctl	设备控制（仅白名单项）	yes	—
+30	ioprio_set	范围外	no	—
+31	ioprio_get	范围外	no	—
+32	flock	范围外	no	—
+33	mknodat	范围外	no	—
+34	mkdirat	目录与改名	yes	—
+35	unlinkat	目录与改名	yes	—
+36	symlinkat	范围外	no	—
+37	linkat	范围外	no	—
+39	umount2	范围外	no	—
+40	mount	范围外	no	—
+41	pivot_root	范围外	no	—
+42	nfsservctl	范围外	no	—
+43	statfs	范围外	no	—
+44	fstatfs	范围外	no	—
+45	truncate	范围外	no	—
+46	ftruncate	范围外	no	—
+47	fallocate	范围外	no	—
+48	faccessat	范围外	no	—
+49	chdir	工作目录	yes	—
+50	fchdir	范围外	no	—
+51	chroot	范围外	no	—
+52	fchmod	范围外	no	—
+53	fchmodat	范围外	no	—
+54	fchownat	范围外	no	—
+55	fchown	范围外	no	—
+56	openat	文件 I/O 与打开	yes	—
+57	close	文件 I/O 与打开	yes	—
+58	vhangup	范围外	no	—
+59	pipe2	管道与复制	yes	—
+60	quotactl	范围外	no	—
+61	getdents64	目录与元数据	yes	—
+62	lseek	文件 I/O 与打开	yes	—
+63	read	文件 I/O 与打开	yes	—
+64	write	文件 I/O 与打开	yes	—
+65	readv	范围外	no	—
+66	writev	范围外	no	—
+67	pread64	范围外	no	—
+68	pwrite64	范围外	no	—
+69	preadv	范围外	no	—
+70	pwritev	范围外	no	—
+71	sendfile	范围外	no	—
+72	pselect6	范围外	no	—
+73	ppoll	范围外	no	—
+74	signalfd4	范围外	no	—
+75	vmsplice	范围外	no	—
+76	splice	范围外	no	—
+77	tee	范围外	no	—
+78	readlinkat	范围外	no	—
+79	newfstatat	目录与元数据	yes	—
+80	fstat	目录与元数据	yes	—
+81	sync	范围外	no	—
+82	fsync	范围外	no	—
+83	fdatasync	范围外	no	—
+84	sync_file_range	范围外	no	—
+85	timerfd_create	范围外	no	—
+86	timerfd_settime	范围外	no	—
+87	timerfd_gettime	范围外	no	—
+88	utimensat	范围外	no	—
+89	acct	范围外	no	—
+90	capget	范围外	no	—
+91	capset	范围外	no	—
+92	personality	范围外	no	—
+93	exit	进程生命周期	yes	—
+94	exit_group	进程生命周期	yes	—
+95	waitid	范围外	no	—
+96	set_tid_address	进程生命周期	yes	—
+97	unshare	范围外	no	—
+98	futex	范围外	no	—
+99	set_robust_list	范围外	no	—
+100	get_robust_list	范围外	no	—
+101	nanosleep	时间	yes	—
+102	getitimer	范围外	no	—
+103	setitimer	范围外	no	—
+104	kexec_load	范围外	no	—
+105	init_module	范围外	no	—
+106	delete_module	范围外	no	—
+107	timer_create	范围外	no	—
+108	timer_gettime	范围外	no	—
+109	timer_getoverrun	范围外	no	—
+110	timer_settime	范围外	no	—
+111	timer_delete	范围外	no	—
+112	clock_settime	范围外	no	—
+113	clock_gettime	时间	yes	—
+114	clock_getres	范围外	no	—
+115	clock_nanosleep	范围外	no	—
+116	syslog	范围外	no	—
+117	ptrace	范围外	no	—
+118	sched_setparam	范围外	no	—
+119	sched_setscheduler	范围外	no	—
+120	sched_getscheduler	范围外	no	—
+121	sched_getparam	范围外	no	—
+122	sched_setaffinity	范围外	no	—
+123	sched_getaffinity	范围外	no	—
+124	sched_yield	范围外	no	—
+125	sched_get_priority_max	范围外	no	—
+126	sched_get_priority_min	范围外	no	—
+127	sched_rr_get_interval	范围外	no	—
+128	restart_syscall	范围外	no	—
+129	kill	信号	yes	—
+130	tkill	信号	yes	—
+131	tgkill	范围外	no	—
+132	sigaltstack	范围外	no	—
+133	rt_sigsuspend	范围外	no	—
+134	rt_sigaction	信号	yes	—
+135	rt_sigprocmask	信号	yes	—
+136	rt_sigpending	范围外	no	—
+137	rt_sigtimedwait	范围外	no	—
+138	rt_sigqueueinfo	范围外	no	—
+139	rt_sigreturn	信号	yes	—
+140	setpriority	范围外	no	—
+141	getpriority	范围外	no	—
+142	reboot	范围外	no	—
+143	setregid	范围外	no	—
+144	setgid	范围外	no	—
+145	setreuid	范围外	no	—
+146	setuid	范围外	no	—
+147	setresuid	范围外	no	—
+148	getresuid	范围外	no	—
+149	setresgid	范围外	no	—
+150	getresgid	范围外	no	—
+151	setfsuid	范围外	no	—
+152	setfsgid	范围外	no	—
+153	times	范围外	no	—
+154	setpgid	范围外	no	—
+155	getpgid	范围外	no	—
+156	getsid	范围外	no	—
+157	setsid	范围外	no	—
+158	getgroups	范围外	no	—
+159	setgroups	范围外	no	—
+160	uname	范围外	no	—
+161	sethostname	范围外	no	—
+162	setdomainname	范围外	no	—
+163	getrlimit	范围外	no	—
+164	setrlimit	范围外	no	—
+165	getrusage	范围外	no	—
+166	umask	范围外	no	—
+167	prctl	范围外	no	—
+168	getcpu	范围外	no	—
+169	gettimeofday	范围外	no	—
+170	settimeofday	范围外	no	—
+171	adjtimex	范围外	no	—
+172	getpid	进程生命周期	yes	—
+173	getppid	进程生命周期	yes	—
+174	getuid	范围外	no	—
+175	geteuid	范围外	no	—
+176	getgid	范围外	no	—
+177	getegid	范围外	no	—
+178	gettid	范围外	no	—
+179	sysinfo	范围外	no	—
+180	mq_open	范围外	no	—
+181	mq_unlink	范围外	no	—
+182	mq_timedsend	范围外	no	—
+183	mq_timedreceive	范围外	no	—
+184	mq_notify	范围外	no	—
+185	mq_getsetattr	范围外	no	—
+186	msgget	范围外	no	—
+187	msgctl	范围外	no	—
+188	msgrcv	范围外	no	—
+189	msgsnd	范围外	no	—
+190	semget	范围外	no	—
+191	semctl	范围外	no	—
+192	semtimedop	范围外	no	—
+193	semop	范围外	no	—
+194	shmget	范围外	no	—
+195	shmctl	范围外	no	—
+196	shmat	范围外	no	—
+197	shmdt	范围外	no	—
+198	socket	范围外	no	—
+199	socketpair	范围外	no	—
+200	bind	范围外	no	—
+201	listen	范围外	no	—
+202	accept	范围外	no	—
+203	connect	范围外	no	—
+204	getsockname	范围外	no	—
+205	getpeername	范围外	no	—
+206	sendto	范围外	no	—
+207	recvfrom	范围外	no	—
+208	setsockopt	范围外	no	—
+209	getsockopt	范围外	no	—
+210	shutdown	范围外	no	—
+211	sendmsg	能力的通道传递（SCM_RIGHTS）	yes	—
+212	recvmsg	能力的通道传递（SCM_RIGHTS）	yes	—
+213	readahead	范围外	no	—
+214	brk	内存	yes	—
+215	munmap	内存	yes	—
+216	mremap	范围外	no	—
+217	add_key	范围外	no	—
+218	request_key	范围外	no	—
+219	keyctl	范围外	no	—
+220	clone	进程生命周期	yes	—
+221	execve	进程生命周期	yes	—
+222	mmap	内存	yes	—
+223	fadvise64	范围外	no	—
+224	swapon	范围外	no	—
+225	swapoff	范围外	no	—
+226	mprotect	内存	yes	—
+227	msync	范围外	no	—
+228	mlock	范围外	no	—
+229	munlock	范围外	no	—
+230	mlockall	范围外	no	—
+231	munlockall	范围外	no	—
+232	mincore	范围外	no	—
+233	madvise	范围外	no	—
+234	remap_file_pages	范围外	no	—
+235	mbind	范围外	no	—
+236	get_mempolicy	范围外	no	—
+237	set_mempolicy	范围外	no	—
+238	migrate_pages	范围外	no	—
+239	move_pages	范围外	no	—
+240	rt_tgsigqueueinfo	范围外	no	—
+241	perf_event_open	范围外	no	—
+242	accept4	范围外	no	—
+243	recvmmsg	范围外	no	—
+244	arch_specific_syscall	范围外	no	保留：体系结构专用号段起点（riscv 私有号 = 244+14 / +15）
+258	riscv_hwprobe	范围外	no	riscv 私有（riscv_hwprobe）；v1 不实现
+259	riscv_flush_icache	范围外	no	riscv 私有（riscv_flush_icache）；v1 不实现，见 README A5
+260	wait4	进程生命周期	yes	—
+261	prlimit64	范围外	no	—
+262	fanotify_init	范围外	no	—
+263	fanotify_mark	范围外	no	—
+264	name_to_handle_at	范围外	no	—
+265	open_by_handle_at	范围外	no	—
+266	clock_adjtime	范围外	no	—
+267	syncfs	范围外	no	—
+268	setns	范围外	no	—
+269	sendmmsg	范围外	no	—
+270	process_vm_readv	范围外	no	—
+271	process_vm_writev	范围外	no	—
+272	kcmp	范围外	no	—
+273	finit_module	范围外	no	—
+274	sched_setattr	范围外	no	—
+275	sched_getattr	范围外	no	—
+276	renameat2	目录与改名	yes	—
+277	seccomp	范围外	no	—
+278	getrandom	范围外	no	—
+279	memfd_create	范围外	no	—
+280	bpf	范围外	no	—
+281	execveat	范围外	no	—
+282	userfaultfd	范围外	no	—
+283	membarrier	范围外	no	—
+284	mlock2	范围外	no	—
+285	copy_file_range	范围外	no	—
+286	preadv2	范围外	no	—
+287	pwritev2	范围外	no	—
+288	pkey_mprotect	范围外	no	—
+289	pkey_alloc	范围外	no	—
+290	pkey_free	范围外	no	—
+291	statx	范围外	no	—
+292	io_pgetevents	范围外	no	—
+293	rseq	范围外	no	—
+294	kexec_file_load	范围外	no	—
+424	pidfd_send_signal	范围外	no	—
+425	io_uring_setup	范围外	no	—
+426	io_uring_enter	范围外	no	—
+427	io_uring_register	范围外	no	—
+428	open_tree	范围外	no	—
+429	move_mount	范围外	no	—
+430	fsopen	范围外	no	—
+431	fsconfig	范围外	no	—
+432	fsmount	范围外	no	—
+433	fspick	范围外	no	—
+434	pidfd_open	范围外	no	—
+435	clone3	范围外	no	—
+436	close_range	范围外	no	—
+437	openat2	范围外	no	—
+438	pidfd_getfd	范围外	no	—
+439	faccessat2	范围外	no	—
+440	process_madvise	范围外	no	—
+441	epoll_pwait2	范围外	no	—
+442	mount_setattr	范围外	no	—
+443	quotactl_fd	范围外	no	—
+444	landlock_create_ruleset	范围外	no	—
+445	landlock_add_rule	范围外	no	—
+446	landlock_restrict_self	范围外	no	—
+447	memfd_secret	范围外	no	—
+448	process_mrelease	范围外	no	—
+449	futex_waitv	范围外	no	—
+450	set_mempolicy_home_node	范围外	no	—
+451	cachestat	范围外	no	—
+452	fchmodat2	范围外	no	—
+453	map_shadow_stack	范围外	no	—
+454	futex_wake	范围外	no	—
+455	futex_wait	范围外	no	—
+456	futex_requeue	范围外	no	—
+457	statmount	范围外	no	—
+458	listmount	范围外	no	—
+459	lsm_get_self_attr	范围外	no	—
+460	lsm_set_self_attr	范围外	no	—
+461	lsm_list_modules	范围外	no	—
+462	mseal	范围外	no	—
+463	setxattrat	范围外	no	—
+464	getxattrat	范围外	no	—
+465	listxattrat	范围外	no	—
+466	removexattrat	范围外	no	—
+467	open_tree_attr	范围外	no	—
+468	file_getattr	范围外	no	—
+469	file_setattr	范围外	no	—

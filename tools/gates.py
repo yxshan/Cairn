@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""S6.7 门禁 —— 关键词级实现。
+
+归属：`lib`（构建脚本），见标准 S6.7 的门禁归属表。
+用法：python3 tools/gates.py
+
+⚠️ 已知局限（如实标注，不在脚本里假装做到）：
+   本脚本是**词法级**的，不是 AST 级。它先剥掉注释与字符串字面量，再做模式匹配。
+   真正需要 AST 的三项**尚未实现**，脚本会在末尾列出它们：
+     · F1 的"调用图"（现在只能查关键词，查不出间接调用 arch::）
+     · F4 的"命名空间作用域可变对象"的完整判定（现在只查顶层裸定义）
+     · F11 的函数长度与嵌套深度（clang-tidy 未接入）
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def strip_comments_and_literals(src: str) -> str:
+    """剥掉 /* */、// 注释与字符串/字符字面量，保留换行以维持行号。"""
+    out = []
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("\n" * src.count("\n", i, j))
+            i = j
+        elif c == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+        elif c == "'" and i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_"):
+            # C++14 的**数字分隔符**：0x0000'0000、1'234'567。
+            # 初版把它当字符字面量起始，于是吃掉整行往后 —— 门禁因此在**被截断的
+            # 源码**上做扫描，静默漏报（`reinterpret_cast` 就是这么漏掉的）。
+            out.append(c)
+            i += 1
+        elif c in ('"', "'"):
+            quote = c
+            i += 1
+            while i < n and src[i] != quote:
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+            out.append('""')
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def sources(pattern: str) -> list[Path]:
+    return sorted(p for p in ROOT.glob(pattern) if p.is_file())
+
+
+def main() -> int:
+    failures: list[str] = []
+    # 扫描范围见 ADR-0019：非模板在 src/，模板在 include/
+    cores = sources("src/**/core_*.cpp") + sources("include/**/core_*.hpp")
+    if not cores:
+        print("  ✗ 未找到任何 core_* 文件 —— F1 的分离没有被执行")
+        return 1
+
+    # ---------- F1：纯核心不得含效果 ----------
+    # ⚠️ `arch::` 的**调用**未必是效果：`pte_is_leaf(p)` 之类是 `constexpr` 谓词。
+    #    词法代理分不出"constexpr 调用"与"真效果"，所以用**豁免清单制**
+    #    （与 C4 同样的做法）：清单内的名字不算效果，清单外的 `arch::` 调用一律算。
+    #    这是 M0-13 才发现的 —— 从 M0-7 起它一直误报 `vm/core_map.cpp`，
+    #    而我此前总是 `grep` 过滤门禁输出，没看见。
+    CONSTEXPR_ARCH = r"(?:Pte[A-Za-z]*|pte_is_[a-z_]+|make_[a-z_]+_pte|pte_pa)"
+    effect = re.compile(
+        r"\bvolatile\b|\b__asm\b|\basm\b|"
+        r"\b(?:arch|dev)::(?!" + CONSTEXPR_ARCH + r"\b)[A-Za-z_][A-Za-z0-9_]*\s*\(|"
+        r"\bmalloc\b|\bcalloc\b"
+        r"|\boperator\s+new\b|\bfree\b"
+    )
+    print("  -- F1：纯核心不得出现效果（volatile / asm / arch::调用(除 constexpr 谓词) / 分配）--")
+    for f in cores:
+        hits = [
+            (i, ln.strip())
+            for i, ln in enumerate(strip_comments_and_literals(f.read_text(encoding="utf-8")).splitlines(), 1)
+            if effect.search(ln)
+        ]
+        rel = f.relative_to(ROOT)
+        if hits:
+            failures.append(f"F1：{rel} 含效果")
+            for i, ln in hits:
+                print(f"     ✗ {rel}:{i}  {ln[:70]}")
+        else:
+            print(f"     ✓ {rel}")
+
+    # ---------- F2：每个纯核心至少一条 static_assert ----------
+    print("  -- F2：每个**含定义的** core_* 文件至少一条 static_assert（纯粹性证明）--")
+    # 口径（ADR-0019 §1.3）：每个**定义**纯函数的 core_* 文件都要有断言。
+    # 只含声明的头文件合法地一条都没有——豁免，但要显式报出来，不能静默跳过。
+    body = re.compile(r"\)\s*(?:const\s+)?(?:noexcept\s*)?(?:->[^{;]*)?\{|\{\s*return\b")
+    total_sa = 0
+    for f in cores:
+        cleaned = strip_comments_and_literals(f.read_text(encoding="utf-8"))
+        n = len(re.findall(r"\bstatic_assert\s*\(", cleaned))
+        total_sa += n
+        rel = f.relative_to(ROOT)
+        if n > 0:
+            print(f"     ✓ {rel}  {n} 条")
+        elif not body.search(cleaned):
+            print(f"     – {rel}  仅声明（无函数体），免检")
+        else:
+            failures.append(f"F2：{rel} 有函数定义但无 static_assert")
+            print(f"     ✗ {rel}  0 条（有函数定义）")
+    print(f"     合计 {total_sa} 条（范围：src/**/core_*.cpp + include/**/core_*.hpp）")
+
+    # ---------- F4：命名空间作用域不得有可变对象 ----------
+    # 词法级近似：只看"列 0 起始"的定义，且排除函数定义与已知关键字。
+    print("  -- F4：命名空间作用域的可变对象（词法级近似）--")
+    decl = re.compile(
+        r"^(?P<qual>(?:static\s+|inline\s+|constinit\s+|const\s+|constexpr\s+)*)"
+        r"(?P<ty>[A-Za-z_][\w:<>,\s\*&\[\]]*?)\s+"
+        r"(?P<name>[A-Za-z_]\w*)\s*(?P<tail>=[^;]*)?;"
+    )
+    skip = re.compile(r"^(using|typedef|template|struct|class|enum|namespace|static_assert|extern|return)\b")
+    cands = 0
+    for f in sources("src/**/*.cpp") + sources("include/**/*.hpp"):
+        cleaned = strip_comments_and_literals(f.read_text(encoding="utf-8"))
+        for i, ln in enumerate(cleaned.splitlines(), 1):
+            if not ln or ln[0].isspace() or skip.match(ln):
+                continue
+            m = decl.match(ln)
+            if not m:
+                continue
+            if "(" in ln.split("=")[0]:      # 函数定义/声明，不是变量
+                continue
+            qual = m.group("qual")
+            if any(k in qual for k in ("const", "constexpr", "constinit")):
+                continue
+            cands += 1
+            print(f"     ✗ {f.relative_to(ROOT)}:{i}  {ln.strip()[:70]}")
+    if cands == 0:
+        print("     ✓ 未发现未标 const / constexpr / constinit 的顶层变量")
+    else:
+        failures.append(f"F4：{cands} 处候选")
+
+    # ---------- C4 / ADR-0015：reinterpret_cast 只准出现在 arch/ ----------
+    print("  -- C4/ADR-0015：`reinterpret_cast` 只准出现在 `src/arch/`（豁免清单制）--")
+    offenders = []
+    for f in sources("src/**/*.cpp") + sources("src/**/*.S") + sources("include/**/*.hpp"):
+        rel = f.relative_to(ROOT)
+        if str(rel).startswith("src/arch/"):
+            continue
+        cleaned = strip_comments_and_literals(f.read_text(encoding="utf-8"))
+        for i, ln in enumerate(cleaned.splitlines(), 1):
+            if "reinterpret_cast" in ln:
+                offenders.append(f"{rel}:{i}")
+    if offenders:
+        for o in offenders:
+            print(f"     ✗ {o}")
+        failures.append(f"C4：{len(offenders)} 处 reinterpret_cast 在 arch 之外")
+    else:
+        n_arch = 0
+        for f in sources("src/arch/**/*.cpp"):
+            n_arch += strip_comments_and_literals(f.read_text(encoding="utf-8")).count("reinterpret_cast")
+        print(f"     ✓ arch 之外 0 处；arch 内 {n_arch} 处（登记在 ADR-0015 §1.5）")
+
+    # ---------- 结论 ----------
+    print()
+    if failures:
+        print("  ✗ 门禁未通过：")
+        for x in failures:
+            print(f"       · {x}")
+        return 1
+    print("  ✓ 门禁通过")
+    print()
+    print("  ⚠️ 以下三项**尚未实现**（需要 AST，不是关键词）：")
+    print("       · F1 的调用图（间接调用 arch:: 查不出）")
+    print("       · F4 的完整判定（成员变量、嵌套作用域）")
+    print("       · F11 的函数长度与嵌套深度（clang-tidy 未接入）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

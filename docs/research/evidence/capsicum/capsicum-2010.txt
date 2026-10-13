@@ -1,0 +1,3205 @@
+
+
+Capsicum: practical capabilities for UNIX
+Robert N. M. Watson
+University of Cambridge
+Jonathan Anderson
+University of Cambridge
+Ben Laurie
+Google UK Ltd.
+Kris Kennaway
+Google UK Ltd.
+Abstract
+Capsicum is a lightweight operating system capabil-
+ity and sandbox framework planned for inclusion in
+FreeBSD 9. Capsicum extends, rather than replaces,
+UNIX APIs, providing new kernel primitives (sandboxed
+capability mode
+and
+capabilities
+) and a userspace sand-
+box API. These tools support compartmentalisation of
+monolithic UNIX applications into logical applications,
+an increasingly common goal supported poorly by dis-
+cretionary and mandatory access control. We demon-
+strate our approach by adapting core FreeBSD utilities
+and Google's Chromium web browser to use Capsicum
+primitives, and compare the complexity and robustness
+of Capsicum with other sandboxing techniques.
+1 Introduction
+Capsicum is an API that brings capabilities to UNIX. Ca-
+pabilities are unforgeable tokens of authority, and have
+long been the province of research operating systems
+such as PSOS [16] and EROS [23]. UNIX systems have
+less ne-grained access control than capability systems,
+but are very widely deployed. By adding capability prim-
+itives to standard UNIX APIs, Capsicum gives applica-
+tion authors a realistic adoption path for one of the ideals
+of OS security: least-privilege operation. We validate our
+approach through an open source prototype of Capsicum
+built on (and now planned for inclusion in) FreeBSD 9.
+Today, many popular security-critical applications
+have been decomposed into parts with different privi-
+lege requirements, in order to limit the impact of a single
+vulnerability by exposing only limited privileges to more
+risky code. Privilege separation [17], or
+compartmentali-
+sation
+, is a pattern that has been adopted for applications
+such as OpenSSH, Apple's SecurityServer, and, more re-
+cently, Google's Chromium web browser. Compartmen-
+talisation is enforced using various access control tech-
+niques, but only with signicant programmer effort and
+signicant technical limitations: current OS facilities are
+simply not designed for this purpose.
+The access control systems in conventional (non-
+capability-oriented) operating systems are
+Discretionary
+Access Control
+(DAC) and
+Mandatory Access Control
+(MAC). DAC was designed to protect users from each
+other: the owner of an object (such as a le) can specify
+permissions
+for it, which are checked by the OS when
+the object is accessed. MAC was designed to enforce
+system policies: system administrators specify policies
+(e.g. “users cleared to Secret may not read Top Secret
+documents”), which are checked via run-time hooks in-
+serted into many places in the operating system's kernel.
+Neither of these systems was designed to address the
+case of a single application processing many types of in-
+formation on behalf of one user. For instance, a mod-
+ern web browser must parse HTML, scripting languages,
+images and video from many untrusted sources, but be-
+cause it acts with the full power of the user, has access to
+all his or her resources (such implicit access is known as
+ambient authority).
+In order to protect user data from malicious JavaScript,
+Flash, etc., the Chromium web browser is decomposed
+into several OS processes. Some of these processes han-
+dle content from untrusted sources, but their access to
+user data is restricted using DAC or MAC mechanism
+(the process is
+sandboxed
+).
+These mechanisms vary by platform, but all require a
+signicant amount of programmer effort (from hundreds
+of lines of code or policy to, in one case, 22,000 lines
+of C++) and, sometimes, elevated privilege to bootstrap
+them. Our analysis shows signicant vulnerabilities in
+all of these sandbox models due to inherent aws or in-
+correct use (see Section 5).
+Capsicum addresses these problems by introducing
+new (and complementary) security primitives to support
+compartmentalisation:
+capability mode
+and
+capabilities
+.
+Capsicum capabilities should not be confused with op-
+erating system privileges, occasionally referred to as ca-
+
+Figure 1: Capsicum helps applications self-compartmentalise.
+pabilities in the OS literature. Capsicum capabilities are
+an extension of UNIX le descriptors, and reect rights
+on specic objects, such as les or sockets. Capabilities
+may be delegated from process to process in a granular
+way in the same manner as other le descriptor types: via
+inheritance or message-passing. Operating system priv-
+ilege, on the other hand, refers to exemption from ac-
+cess control or integrity properties granted to processes
+(perhaps assigned via a role system), such as the right
+to override DAC permissions or load kernel modules. A
+ne-grained privilege policy supplements, but does not
+replace, a capability system such as Capsicum. Like-
+wise, DAC and MAC can be valuable components of a
+system security policy, but are inadequate in addressing
+the goal of application privilege separation.
+We have modied several applications, including base
+FreeBSD utilities and Chromium, to use Capsicum prim-
+itives. No special privilege is required, and code changes
+are minimal: the
+tcpdump
+utility, plagued with security
+vulnerabilities in the past, can be sandboxed with Cap-
+sicum in around ten lines of code, and Chromium can
+have OS-supported sandboxing in just 100 lines.
+In addition to being more secure and easier to use than
+other sandboxing techniques, Capsicum performs well:
+unlike pure capability systems where system calls neces-
+sarily employ message passing, Capsicum's capability-
+aware system calls are just a few percent slower than
+their UNIX counterparts, and the
+gzip
+utility incurs a
+constant-time penalty of 2.4 ms for the security of a Cap-
+sicum sandbox (see Section 6).
+2 Capsicum design
+Capsicum is designed to blend capabilities with UNIX.
+This approach achieves many of the benets of least-
+privilege operation, while preserving existing UNIX
+APIs and performance, and presents application authors
+with an adoption path for capability-oriented design.
+Capsicum extends, rather than replaces, standard
+UNIX APIs by adding kernel-level primitives (a sand-
+boxed
+capability mode
+,
+capabilities
+and others) and
+userspace support code (
+libcapsicum
+and a
+capability-
+aware run-time linker
+). Together, these extensions sup-
+port application
+compartmentalisation
+, the decomposi-
+tion of monolithic application code into components that
+will run in independent sandboxes to form
+logical appli-
+cations
+, as shown in Figure 1.
+Capsicum requires application modication to exploit
+new security functionality, but this may be done grad-
+ually, rather than requiring a wholesale conversion to a
+pure capability model. Developers can select the changes
+that maximise positive security impact while minimis-
+ing unacceptable performance costs; where Capsicum re-
+places existing sandbox technology, a performance im-
+provement may even be seen.
+This model requires a number of pragmatic design
+choices, not least the decision to eschew micro-kernel ar-
+chitecture and migration to pure message-passing. While
+applications may adopt a message-passing approach, and
+indeed will need to do so to fully utilise the Capsicum
+architecture, we provide “fast paths” in the form of di-
+rect system call manipulation of kernel objects through
+delegated le descriptors. This allows native UNIX per-
+formance for le system I/O, network access, and other
+critical operations, while leaving the door open to tech-
+niques such as message-passing system calls for cases
+where that proves desirable.
+2.1 Capability mode
+Capability mode is a process credential ag set by a new
+system call,
+cap
+
+enter
+; once set, the ag is inherited
+by all descendent processes, and cannot be cleared. Pro-
+cesses in capability mode are denied access to global
+namespaces such as the lesystem and PID namespaces
+(see Figure 2). In addition to these namespaces, there
+
+UNIX process
+
+ambient authority
+
+Browser process
+
+ambient authority
+
+Renderer process
+
+capability mode
+
+Renderer process
+
+capability mode
+
+...
+
+Kernel
+
+T
+
+raditional UNIX application
+
+Capsicum logical application
+
+becomes
+
+cÔ
+uuáv>vvøwVw³xxnxÌy*yyçzFz¥{{c{Â|!||á}A}¡~~b~Â#åG¨
+kÍ0ôWºãG«ffir×;iÎ3þdÊ0ücÊ1ÿfÎ6nÖ?¨zãM¶ ô_É4
+uàL¸$ühÕB¯÷dÒ@®ú i Ø¡G¡¶¢&¢££v£æ¤V¤Ç¥8¥©¦¦¦ý§n§à¨R¨Ä©7©©ªª««u«é¬\¬Ð­D­¸®-®¡¯¯° °u°ê±`±Ö²K²Â³8³®´%´µµ¶¶y¶ð·h·à¸Y¸Ñ¹J¹Âº;ºµ».»§¼!¼½½¾
+¾¾ÿ¿z¿õÀpÀìÁgÁãÂ_ÂÛÃXÃÔÄQÄÎÅKÅÈÆFÆÃÇAÇ¿È=È¼É:É¹Ê8Ê·Ë6Ë¶Ì5ÌµÍ5ÍµÎ6Î¶Ï7Ï¸Ð9ÐºÑ<Ñ¾Ò?ÒÁÓDÓÆÔIÔËÕNÕÑÖUÖØ×\×àØdØèÙlÙñÚvÚûÛÜÜÝÝÞÞ¢ßî´ï@ïÌðXðåñrñÿòŒóó§ô4ôÂõPõÞömöû÷Šøø¨ù8ùÇúWúçûwüü˜ý
+
+are several system management interfaces that must be
+protected to maintain UNIX process isolation. These in-
+terfaces include
+/dev
+device nodes that allow physical
+memory or PCI bus access, some
+ioctl
+operations on
+sockets, and management interfaces such as
+reboot
+and
+kldload
+, which loads kernel modules.
+Access to system calls in capability mode is also re-
+stricted: some system calls requiring global namespace
+access are unavailable, while others are constrained. For
+instance,
+sysctl
+can be used to query process-local in-
+formation such as address space layout, but also to moni-
+tor a system's network connections. We have constrained
+sysctl
+by explicitly marking
+
+30 of 3000 parameters
+as permitted in capability mode; all others are denied.
+The system calls which require constraints are
+sysctl
+,
+shm
+
+open
+, which is permitted to create
+anony-
+mous memory objects
+, but not named ones, and the
+openat
+family of system calls. These calls already ac-
+cept a le descriptor argument as the directory to per-
+form the open, rename, etc. relative to; in capabil-
+ity mode, they are constrained so that they can only
+operate on objects “under” this descriptor. For in-
+stance, if le descriptor 4 is a capability allowing ac-
+cess to /lib, then
+openat(4, "libc.so.7")
+will suc-
+ceed, whereas
+openat(4, "../etc/passwd")
+and
+openat(4, "/etc/passwd")
+will not.
+2.2 Capabilities
+The most critical choice in adding capability support to a
+UNIX system is the relationship between capabilities and
+le descriptors. Some systems, such as Mach/BSD, have
+maintained entirely independent notions: Mac OS X pro-
+vides each task with both indexed capabilities (ports) and
+le descriptors. Separating these concerns is logical, as
+Mach ports have different semantics from le descrip-
+tors; however, confusing results can arise for application
+developers dealing with both Mach and BSD APIs, and
+we wanted to reuse existing APIs as much as possible.
+As a result, we chose to extend the le descriptor ab-
+straction, and introduce a new le descriptor type, the
+capability, to wrap and protect raw le descriptors.
+File descriptors already have some properties of ca-
+pabilities: they are unforgeable tokens of authority, and
+can be inherited by a child process or passed between
+processes that share an IPC channel. Unlike “pure” ca-
+pabilities, however, they confer very broad rights: even
+if a le descriptor is read-only, operations on meta-data
+such as
+fchmod
+are permitted. In the Capsicum model,
+we restrict these operations by wrapping the descriptor
+in a capability and permitting only authorised operations
+via the capability, as shown in Figure 3.
+The
+cap
+
+new
+system call creates a new capability
+given an existing le descriptor and a mask of rights;
+if the original descriptor is a capability, the requested
+rights must be a subset of the original rights. Capabil-
+ity rights are checked by
+fget
+, the in-kernel code for
+converting le descriptor arguments to system calls into
+in-kernel references, giving us condence that no paths
+exist to access le descriptors without capability checks.
+Capability le descriptors, as with most others in the sys-
+tem, may be inherited across
+fork
+and
+exec
+, as well as
+passed via UNIX domain sockets.
+There are roughly 60 possible mask rights on each
+capability, striking a balance between message-passing
+(two rights: send and receive), and MAC systems (hun-
+dreds of access control checks). We selected rights
+to align with logical methods on le descriptors: sys-
+tem calls implementing semantically identical operations
+require the same rights, and some calls may require
+multiple rights. For example,
+pread
+(read to mem-
+ory) and
+preadv
+(read to a memory vector) both re-
+quire
+CAP
+
+READ
+in a capability's rights mask, and
+read
+(read bytes using the le offset) requires
+CAP
+
+READ |
+CAP
+
+SEEK
+in a capability's rights mask.
+Capabilities can wrap any type of le descriptor in-
+cluding directories, which can then be passed as argu-
+ments to
+openat
+and related system calls. The
+*
+at
+sys-
+tem calls begin relative lookups for le operations with
+the directory descriptor; we disallow some cases when
+a capability is passed: absolute paths, paths contain-
+ing “..” components, and
+AT
+
+FDCWD
+, which requests a
+lookup relative to the current working directory. With
+these constraints, directory capabilities delegate le sys-
+tem namespace subsets, as shown in Figure 4. This
+allows sandboxed processes to access multiple les in
+a directory (such as the library path) without the per-
+formance overhead or complexity of proxying each le
+open
+via IPC to a process with ambient authority.
+The “..” restriction is a conservative design, and pre-
+vents a subtle problem similar to historic
+chroot
+vul-
+nerabilities. A single directory capability that only en-
+forces containment by preventing “..” lookup on the root
+of a subtree operates correctly; however, two colluding
+sandboxes (or a single sandbox with two capabilities) can
+race to actively rearrange a tree so that the check always
+succeeds, allowing escape from a delegated subset. It
+is possible to imagine less conservative solutions, such
+as preventing upward renames that could introduce ex-
+ploitable cycles during lookup, or additional synchroni-
+sation; these strike us as more risky tactics, and we have
+selected the simplest solution, at some cost to exibility.
+Many past security extensions have composed poorly
+with UNIX security leading to vulnerabilities; thus, we
+disallow privilege elevation via
+fexecve
+using setuid
+and setgid binaries in capability mode. This restriction
+does not prevent setuid binaries from using sandboxes.
+
+Namespace
+
+Description
+
+Process ID (PID)
+
+UNIX processes are identied by unique IDs. PIDs are returned by
+fork
+and used
+for signal delivery, debugging, monitoring, and status collection.
+
+File paths
+
+UNIX les exist in a global, hierarchical namespace, which is protected by discre-
+tionary and mandatory access control.
+
+NFS le handles
+
+The NFS client and server identify les and directories on the wire using a at,
+global le handle namespace. They are also exposed to processes to support the
+lock manager daemon and optimise local le access.
+
+File system ID
+
+File system IDs supplement paths to mount points, and are used for forceable un-
+mount when there is no valid path to the mount point.
+
+Protocol addresses
+
+Protocol families use socket addresses to name local and foreign endpoints. These
+exist in global namespaces, such as IPv4 addresses and ports, or the le system
+namespace for local domain sockets.
+
+Sysctl MIB
+
+The
+sysctl
+management interface uses numbered and named entries, used to get
+or set system information, such as process lists and tuning parameters.
+
+System V IPC
+
+System V IPC message queues, semaphores, and shared memory segments exist in
+a at, global integer namespace.
+
+POSIX IPC
+
+POSIX denes similar semaphore, message queue, and shared memory APIs, with
+an undened namespace: on some systems, these are mapped into the le system;
+on others they are simply a at global namespaces.
+
+System clocks
+
+UNIX systems provide multiple interfaces for querying and manipulating one or
+more system clocks or timers.
+
+Jails
+
+The management namespace for FreeBSD-based virtualised environments.
+
+CPU sets
+
+A global namespace for afnity policies assigned to processes and threads.
+
+Figure 2: Global namespaces in the FreeBSD operating kernel
+2.3 Run-time environment
+Even with Capsicum's kernel primitives, creating sand-
+boxes without leaking undesired resources via le de-
+scriptors, memory mappings, or memory contents is dif-
+cult.
+libcapsicum
+therefore provides an API for start-
+ing scrubbed sandbox processes, and explicit delega-
+tion APIs to assign rights to sandboxes.
+libcapsicum
+cuts off the sandbox's access to global namespaces via
+cap
+
+enter
+, but also closes le descriptors not positively
+identied for delegation, and ushes the address space
+via
+fexecve
+. Sandbox creation returns a UNIX domain
+socket that applications can use for inter-process com-
+munication (IPC) between host and sandbox; it can also
+be used to grant additional rights as the sandbox runs.
+3 Capsicum implementation
+3.1 Kernel changes
+Many system call and capability constraints are applied
+at the point of implementation of kernel services, rather
+than by simply ltering system calls. The advantage
+of this approach is that a single constraint, such as the
+blocking of access to the global le system namespace,
+can be implemented in one place,
+namei
+, which is re-
+sponsible for processing all path lookups. For example,
+one might not have expected the
+fexecve
+call to cause
+global namespace access, since it takes a le descriptor
+as its argument rather than a path for the binary to exe-
+cute. However, the le passed by le descriptor speci-
+es its run-time linker via a path embedded in the binary,
+which the kernel will then open and execute.
+Similarly, capability rights are checked by the ker-
+nel function
+fget
+, which converts a numeric descriptor
+into a
+struct file
+reference. We have added a new
+rights
+argument, allowing callers to declare what ca-
+pability rights are required to perform the current oper-
+ation. If the le descriptor is a raw UNIX descriptor,
+or wrapped by a capability with sufcient rights, the op-
+eration succeeds. Otherwise,
+ENOTCAPABLE
+is returned.
+Changing the signature of
+fget
+allows us to use the com-
+piler to detect missed code paths, providing greater assur-
+ance that all cases have been handled.
+One less trivial global namespace to handle is the pro-
+cess ID (PID) namespace, which is used for process cre-
+ation, signalling, debugging and exit status, critical op-
+erations for a logical application. Another problem for
+logical applications is that libraries cannot create and
+manage worker processes without interfering with pro-
+cess management in the application itself—unexpected
+
+Figure 3: Capabilities “wrap” normal le descriptors, masking the set of permitted methods.
+
+Figure 4: Portions of the global lesystem namespace can be delegated to sandboxed processes.
+SIGCHLD
+signals are delivered to the application, and un-
+expected process IDs are returned by
+wait
+.
+Process descriptors address these problems in a man-
+ner similar to Mach task ports: creating a process with
+pdfork
+returns a le descriptor to use for process man-
+agement tasks, such as monitoring for exit via
+poll
+.
+When the process descriptor is closed, the process is ter-
+minated, providing a user experience consistent with that
+of monolithic processes: when a user hits Ctrl-C, or the
+application segfaults, all processes in the logical applica-
+tion terminate. Termination does not occur if reference
+cycles exist among processes, suggesting the need for a
+new “logical application” primitive—see Section 7.
+3.2 The Capsicum run-time environment
+Removing access to global namespaces forces funda-
+mental changes to the UNIX run-time environment.
+Even the most basic UNIX operations for starting pro-
+cesses and running programs have been eliminated:
+fork
+and
+exec
+both rely on global namespaces. Respon-
+sibility for launching a sandbox is shared.
+libcapsicum
+is invoked by the application, and responsible for forking
+a new process, gathering together delegated capabilities
+from both the application and run-time linker, and di-
+rectly executing the run-time linker, passing the sandbox
+binary via a capability. ELF headers normally contain a
+hard-coded path to the run-time linker to be used with the
+binary. We execute the Capsicum-aware run-time linker
+directly, eliminating this dependency on the global le
+system namespace.
+Once
+rtld-elf-cap
+is executing in the new process,
+it loads and links the binary using libraries loaded via li-
+brary directory capabilities set up by
+libcapsicum
+. The
+main
+function of a program can call
+lcs
+
+get
+to deter-
+mine whether it is in a sandbox, retrieve sandbox state,
+
+8
+
+10
+
+14
+
+...
+
+Process Þ
+
+le
+
+descriptors
+
+struct
+
+Þ
+
+le
+
+struct
+
+vnode
+
+struct
+
+Þ
+
+le
+
+struct capability
+
+mask = READ | WRITE
+
+struct
+
+Þ
+
+le
+
+struct capability
+
+mask = READ
+
+...
+
+cÔ
+uuáv>vvøwVw³xxnxÌy*yyçzFz¥{{c{Â|!||á}A}¡~~b~Â#åG¨
+kÍ0ôWºãG«ffir×;iÎ3þdÊ0ücÊ1ÿfÎ6nÖ?¨zãM¶ ô_É4
+uàL¸$ühÕB¯÷dÒ@®ú i Ø¡G¡¶¢&¢££v£æ¤V¤Ç¥8¥©¦¦¦ý§n§à¨R¨Ä©7©©ªª««u«é¬\¬Ð­D­¸®-®¡¯¯° °u°ê±`±Ö²K²Â³8³®´%´µµ¶¶y¶ð·h·à¸Y¸Ñ¹J¹Âº;ºµ».»§¼!¼½½¾
+¾¾ÿ¿z¿õÀpÀìÁgÁãÂ_ÂÛÃXÃÔÄQÄÎÅKÅÈÆFÆÃÇAÇ¿È=È¼É:É¹Ê8Ê·Ë6Ë¶Ì5ÌµÍ5ÍµÎ6Î¶Ï7Ï¸Ð9ÐºÑ<Ñ¾Ò?ÒÁÓDÓÆÔIÔËÕNÕÑÖUÖØ×\×àØdØèÙlÙñÚvÚûÛÜÜÝÝÞÞ¢ßî´ï@ïÌðXðåñrñÿòŒóó§ô4ôÂõPõÞömöû÷Šøø¨ù8ùÇúWúçûwüü˜ý
+
+Apache
+
+Apache
+
+W
+
+orker 1
+
+Apache
+
+W
+
+orker 2
+
+Logical
+
+Application
+
+/
+
+etc
+
+var
+
+apache
+
+passwd
+
+www
+
+site1
+
+site2
+
+  ffi	       fl#,5>FLQUXYZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZYWSOIC<4ffi      ff%0=LXclrx}|xrj`VJ</#
+      fiff      fl ,:K\kxwj[I:,fl      ffi"/?Pbr£§©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©§£raO=/!ffi      ffi$2BTgx¦¬°±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±°«¥xfSA1#ffi      ffl%4DWk|£¬²¶¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¶²¬£|jWC3%ffl      &4FYm§°¶º¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¹¶°§mXF4&ffl      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      ffl&4FYm§°¶º¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼º¶°§mYF4&ffl      ffl%4DWk|£¬²¶¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¶²¬¤}kWD4%ffl      ffi#1BTgx¦¬°±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±°¬¦xgTB1#ffi      ffi"/?Pbr¤§©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©§¤rbP?/"ffi      fl ,:K\kxxk\K:, fl      ff
+
+ ffi	       fl#,6?FLQUXYZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZYWSOIC<4ff      ffi -;L]lywj[I:,fl      ffi#0?Qcr¤§©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©§£raO=/!ffi      ffi$2BUgx¦¬°±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±°«¥xfSA1#ffi      ffl%4DWk|£¬²¶¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¶²¬£|jWC3%ffl      ffl&4FYm§°¶º¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¹¶°§mXF4&ffl      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &5FZn¨±·¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼·±¨nZF5&      &4FYm§°¶º¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼º¶°§mYF4&ffl      ffl%4DWk|£¬²¶¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¸¶²¬¤}kWD4%ffl      ffi#1BTgx¦¬°±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±±°¬¦xgTB2$ffi      ffi"/?Pbr¤§©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©©§¤rbP?/"ffi      fl ,:K\kxxk\K:, fl      fi
+
+cÔ
+uuáv>vvøwVw³xxnxÌy*yyçzFz¥{{c{Â|!||á}A}¡~~b~Â#åG¨
+kÍ0ôWºãG«ffir×;iÎ3þdÊ0ücÊ1ÿfÎ6nÖ?¨zãM¶ ô_É4
+uàL¸$ühÕB¯÷dÒ@®ú i Ø¡G¡¶¢&¢££v£æ¤V¤Ç¥8¥©¦¦¦ý§n§à¨R¨Ä©7©©ªª««u«é¬\¬Ð­D­¸®-®¡¯¯° °u°ê±`±Ö²K²Â³8³®´%´µµ¶¶y¶ð·h·à¸Y¸Ñ¹J¹Âº;ºµ».»§¼!¼½½¾
+¾¾ÿ¿z¿õÀpÀìÁgÁãÂ_ÂÛÃXÃÔÄQÄÎÅKÅÈÆFÆÃÇAÇ¿È=È¼É:É¹Ê8Ê·Ë6Ë¶Ì5ÌµÍ5ÍµÎ6Î¶Ï7Ï¸Ð9ÐºÑ<Ñ¾Ò?ÒÁÓDÓÆÔIÔËÕNÕÑÖUÖØ×\×àØdØèÙlÙñÚvÚûÛÜÜÝÝÞÞ¢ßî´ï@ïÌðXðåñrñÿòŒóó§ô4ôÂõPõÞömöû÷Šøø¨ù8ùÇúWúçûwüü˜ý
+
+Figure 5: Process and components involved in creating a new
+libcapsicum
+sandbox
+query creation-time delegated capabilities, and retrieve
+an IPC handle so that it can process RPCs and receive
+run-time delegated capabilities. This allows a single bi-
+nary to execute both inside and outside of a sandbox, di-
+verging behaviour based on its execution environment.
+This process is illustrated in greater detail in Figure 5.
+Once in execution, the application is linked against
+normal C libraries and has access to much of the tradi-
+tional C run-time, subject to the availability of system
+calls that the run-time depends on. An IPC channel, in
+the form of a UNIX domain socket, is set up automat-
+ically by
+libcapsicum
+to carry RPCs and capabilities
+delegated after the sandbox starts. Capsicum does not
+provide or enforce the use of a specic Interface De-
+scription Language (IDL), as existing compartmentalised
+or privilege-separated applications have their own, of-
+ten hand-coded, RPC marshalling already. Here, our
+design choice differs from historic capability systems,
+which universally have selected a specic IDL, such as
+the Mach Interface Generator (MIG) on Mach.
+libcapsicum
+'s
+fdlist
+(le descriptor list) abstrac-
+tion allows complex, layered applications to declare ca-
+pabilities to be passed into sandboxes, in effect provid-
+ing a sandbox template mechanism. This avoids encod-
+ing specic le descriptor numbers into the ABI between
+applications and their sandbox components, a technique
+used in Chromium that we felt was likely to lead to pro-
+gramming errors. Of particular concern is hard-coding of
+le descriptor numbers for specic purposes, when those
+descriptor numbers may already have been used by other
+layers of the system. Instead, application and library
+components declare process-local names bound to le
+descriptor numbers before creating the sandbox; match-
+ing components in the sandbox can then query those
+names to retrieve (possibly renumbered) le descriptors.
+4 Adapting applications to use Capsicum
+Adapting applications for use with sandboxing is a non-
+trivial task, regardless of the framework, as it requires
+analysing programs to determine their resource depen-
+dencies, and adopting a distributed system programming
+style in which components must use message passing or
+explicit shared memory rather than relying on a common
+address space for communication. In Capsicum, pro-
+grammers have a choice of working directly with capa-
+bility mode or using
+libcapsicum
+to create and manage
+sandboxes, and each model has its merits and costs in
+terms of development complexity, performance impact,
+and security:
+1. Modify applications to use
+cap
+
+enter
+directly in
+order to convert an existing process with ambient
+privilege into a capability mode process inheriting
+only specic capabilities via le descriptors and vir-
+tual memory mappings. This works well for ap-
+plications with a simple structure like: open all re-
+sources, then process them in an I/O loop, such as
+programs operating in a UNIX pipeline, or interact-
+ing with the network for the purposes of a single
+connection. The performance overhead will typi-
+cally be extremely low, as changes consist of encap-
+
+Application
+
+calls
+
+libcapsicum
+
+with fdlist to
+
+create
+
+sandbox
+
+libcapsicum merges
+
+application and rtld
+
+fdlists, exports to shared
+
+memory; ß
+
+ushes
+
+undelegated capabilities;
+
+calls fexecve
+
+rtld-elf generates
+
+library path fdlist
+
+pdfork
+
+fexecve
+
+rtld-elf-cap
+
+links
+
+application,
+
+calls cap_main
+
+Application
+
+executes; queries
+
+libcapsicum for
+
+delegated
+
+capabilities as
+
+needed
+
+libcapsicum unpacks
+
+fdlist from shared
+
+memory; provides
+
+capabilities to
+
+application on demand
+
+LIBCAPSICUM_FDLIST
+
+shared memory
+
+,
+
+application fds
+
+             LD_BINAR
+
+Y
+
+             binary fd
+
+            LD_LIBRAR
+
+Y_DIRS
+
+       library fds
+
+&%# ffiff                                     	fi $
+
+	          
++:L`s ª³¹¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼¹³ª s`L:+ff         ff -=Ocv¢­´¹¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼¹´­¢vcO=- ff        fl"/@Rfy¤­µº¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼ºµ­¤yfR@/"fl        ffi#1BUi|¦¯¶º¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼º¶¯¦|iUC1#ffi        ffl&4EXl~§°¶»½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½»¶°§~lXE4&ffl        '6G[o¨±·¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼·±¨o[G6'        		             ffi$2CUh{Š˜¤­µ¹¼½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½¼¹µ­¤˜Š{hUC2$ffi              fi .=Obu†•¡ª³¸»¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼»¸³ª¡•†ubO=. fi              ff
+
+$ ffi
+                                           fi &,17;?BDFHIIJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJIIHFDB?;71,& fi                                         	ffi&-4;AHMQUXZ[]^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^][ZXUQMHA;4-&ffi	                                       
+ffi"*3;DLT[`dilnoqrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrqonlid`[TLD;3*#ffi
+                                     
+ffl%.7ALU^flrw{~~{wrlf^ULA7.%ffl
+                                   
+ffl&0;FQ\fow~~wof\QF;0&ffl
+                                 	ffi'1=IUalv                                                                                                                      vlaUI=1'ffi	                               ffi&1=KXdp{¢¥§¨©ªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªªª©¨§¥¢{pdXK>1&ffi                              fi&1=KXfs¡¦ª­®°±²²³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³³²²±°®­ª¦¡sfXK=1&fl                             ff#/<JXft¥ª¯²´¶¶·¸¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¹¸·¶¶´²¯ª¥tfXJ</#ff                            	ffl!,:HWet¡¨­²µ·¹º»¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼¼»º¹·µ²­¨¡tfWH:,!ffl	                           fl
+fi                      	#0?O`q¥­³·º¼¼½½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½½¼¼º·³­¥q`O?0#	                     fi*8HYj{¢«²¶¹¼¼½½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½½¼¼¹¶²«¢{jYH8*fi                    	#1@Rct¨°µ¹»¼½½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½¼»¹µ°¨tcR@1#	                    fi*9I[l}¤­³¸º¼½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½½¼º¸³­¤}l[I9*fi                   ffl#1@Rcu©°¶¹¼¼½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½¼¼¹¶°©ucR@1#ffl                  ff
+
+            ff,<N`s ª²¸»¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼»¸²ª s`N<,ff            ffi#0@Sfx£­´¹¼½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½¼¹´­£xfS@0#ffi            &4FXl~¦°¶º¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼º¶°¦~lXF4&           
+	         ff+:L`s ª³¹¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼¹³ª s`L:+ff        ff .=Pcw¢­´¹¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼¹´­¢wcP=. fi        fl"0@Sgz¤®µº¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼ºµ®¤zgS@0"fl        ffi$3CWj}¦°¶»¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼»¶°¦}jWC3$ffi        &5FZm¨°·»½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½»·°¨mZF5&        	      '6H[o©²¸¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼¸²©o[H7'      '6G[o©±¸¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼¸±©o[G6'      '5F[o©±¸¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼¸±©o[F5'      &5FZn¨±·¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼·±¨nZF5&      ffl&4EXm¨°·»¼¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¼»·°¨mYE4&ffl      ffi%3DXl~§°·»¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼»·°§~lXD4%ffi      ffi$2CVk}§°¶»¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼»¶°§}kVC2$ffi      ffi#1BUi|¦¯¶»¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼»¶¯¦|iUB1#ffi      fl"0@Sh{¥®¶º¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼º¶®¥{hS@0"fl      fi!/?Rfy¤­µº¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼ºµ­¤yfR?/!fi      ff -=Odw£­´¹¼½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½¼¹´­£wdO=- ff       ff,;Mbu¡¬³¹¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼¹³¬¡ubM;,ff        
+*:K_s ª³¹¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼¹³ª s_K:*
+        		          ffl&4EXk~§°¶º¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼º¶°§~kXE4&ffl          ffi#0@Sgy¤­µ¹¼½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½¼¹µ­¤ygS@0#ffi          ff -=Obu¡«³¹¼½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½¼¹³«¡ubO=- ff          
+
+             ffi$2CUhzŠ˜¤­´¹¼½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½¼¹´­¤˜ŠzhUC2$ffi              fi -=Oat„“ ª²·»¼½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½¼»·²ª “„taO=- fi              
+
+fi                       ffl!-;K[k{‰• ©°µ¸º¼¼½½½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½½½¼¼º¸µ°© •‰{k[K;-!ffl                        ff&2@P`o~Œ˜¡ª°´¸º¼¼½½½½½½¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿¿½½½½½½¼¼º¸´°ª¡˜Œ~o`P@2&ff                         fl
+cÔ
+uuáv>vvøwVw³xxnxÌy*yyçzFz¥{{c{Â|!||á}A}¡~~b~Â#åG¨
+kÍ0ôWºãG«ffir×;iÎ3þdÊ0ücÊ1ÿfÎ6nÖ?¨zãM¶ ô_É4
+uàL¸$ühÕB¯÷dÒ@®ú i Ø¡G¡¶¢&¢££v£æ¤V¤Ç¥8¥©¦¦¦ý§n§à¨R¨Ä©7©©ªª««u«é¬\¬Ð­D­¸®-®¡¯¯° °u°ê±`±Ö²K²Â³8³®´%´µµ¶¶y¶ð·h·à¸Y¸Ñ¹J¹Âº;ºµ».»§¼!¼½½¾
+¾¾ÿ¿z¿õÀpÀìÁgÁãÂ_ÂÛÃXÃÔÄQÄÎÅKÅÈÆFÆÃÇAÇ¿È=È¼É:É¹Ê8Ê·Ë6Ë¶Ì5ÌµÍ5ÍµÎ6Î¶Ï7Ï¸Ð9ÐºÑ<Ñ¾Ò?ÒÁÓDÓÆÔIÔËÕNÕÑÖUÖØ×\×àØdØèÙlÙñÚvÚûÛÜÜÝÝÞÞ¢ßî´ï@ïÌðXðåñrñÿòŒóó§ô4ôÂõPõÞömöû÷Šøø¨ù8ùÇúWúçûwüü˜ý
+
+sulating broad le descriptor rights into capabilities,
+followed by entering capability mode. We illustrate
+this approach with
+tcpdump
+.
+2. Use
+cap
+
+enter
+to reinforce the sandboxes of ap-
+plications with existing privilege separation or com-
+partmentalisation. These applications have a more
+complex structure, but are already aware that some
+access limitations are in place, so have already been
+designed with le descriptor passing in mind. Re-
+ning these sandboxes can signicantly improve se-
+curity in the event of a vulnerability, as we show
+for
+dhclient
+and Chromium; the performance and
+complexity impact of these changes will be low
+because the application already adopts a message
+passing approach.
+3. Modify the application to use the full
+libcapsicum
+API, introducing new compart-
+mentalisation or reformulating existing privilege
+separation. This offers signicantly stronger
+protection, by virtue of ushing capability lists and
+residual memory from the host environment, but at
+higher development and run-time costs. Boundaries
+must be identied in the application such that not
+only is security improved (i.e., code processing
+risky data is isolated), but so that resulting perfor-
+mance is sufciently efcient. We illustrate this
+technique using modications to
+gzip
+.
+Compartmentalised application development is, of ne-
+cessity, distributed application development, with soft-
+ware components running in different processes and
+communicating via message passing. Distributed debug-
+ging is an active area of research, but commodity tools
+are unsatisfying and difcult to use. While we have not
+attempted to extend debuggers, such as
+gdb
+, to better
+support distributed debugging, we have modied a num-
+ber of FreeBSD tools to improve support for Capsicum
+development, and take some comfort in the generally
+synchronous nature of compartmentalised applications.
+The FreeBSD
+procstat
+command inspects kernel-
+related state of running processes, including le descrip-
+tors, virtual memory mappings, and security credentials.
+In Capsicum, these resource lists become capability lists,
+representing the rights available to the process. We have
+extended
+procstat
+to show new Capsicum-related in-
+formation, such as capability rights masks on le de-
+scriptors and a ag in process credential listings to indi-
+cate capability mode. As a result, developers can directly
+inspect the capabilities inherited or passed to sandboxes.
+When adapting existing software to run in capability
+mode, identifying capability requirements can be tricky;
+often the best technique is to discover them through
+dynamic analysis, identifying missing dependencies by
+tracing real-world use. To this end, capability-related
+failures return a new
+errno
+value,
+ENOTCAPABLE
+, dis-
+tinguishing them from other failures, and system calls
+such as
+open
+are blocked in
+namei
+, rather than the sys-
+tem call boundary, so that paths are shown in FreeBSD's
+ktrace
+facility, and can be utilised in
+DTrace
+scripts.
+Another common compartmentalised development
+strategy is to allow the multi-process logical application
+to be run as a single process for debugging purposes.
+libcapsicum
+provides an API to query whether sand-
+boxing for the current application or component is en-
+abled by policy, making it easy to enable and disable
+sandboxing for testing. As RPCs are generally syn-
+chronous, the thread stack in the sandbox process is logi-
+cally an extension of the thread stack in the host process,
+which makes the distributed debugging task less fraught
+than it otherwise might appear.
+4.1 tcpdump
+tcpdump
+provides an excellent example of Capsicum
+primitives offering immediate wins through straight-
+forward changes, but also the subtleties that arise when
+compartmentalising software not written with that goal
+in mind.
+tcpdump
+has a simple model: compile a pat-
+tern into a BPF lter, congure a BPF device as an in-
+put source, and loop writing captured packets rendered as
+text. This structure lends itself to sandboxing: resources
+are acquired early with ambient privilege, and later pro-
+cessing depends only on held capabilities, so can execute
+in capability mode. The two-line change shown in Fig-
+ure 6 implements this conversion.
+This signicantly improves security, as historically
+fragile packet-parsing code now executes with reduced
+privilege. However, further analysis with the
+procstat
+tool is required to conrm that only desired capabili-
+ties are exposed. While there are few surprises, un-
+constrained access to a user's terminal connotes signif-
+icant rights, such as access to key presses. A renement,
+shown in Figure 7, prevents reading
+stdin
+while still al-
+lowing output. Figure 8 illustrates
+procstat
+on the re-
+sulting process, including capabilities wrapping le de-
+scriptors in order to narrow delegated rights.
+ktrace
+reveals another problem,
+libc
+DNS resolver
+code depends on le system access, but not until after
+cap
+
+enter
+, leading to denied access and lost function-
+ality, as shown in Figure 9.
+This illustrates a subtle problem with sandboxing:
+highly layered software designs often rely on on-demand
+initialisation, lowering or avoiding startup costs, and
+those initialisation points are scattered across many com-
+ponents in system and application code. This is corrected
+by switching to the lightweight resolver, which sends
+DNS queries to a local daemon that performs actual res-
+
++ if (cap_enter() < 0)
++ error("cap_enter: %s", pcap_strerror(errno));
+status = pcap_loop(pd, cnt, callback, pcap_userdata);
+Figure 6: A two-line change adding capability mode to
+tcpdump
+:
+cap
+
+enter
+is called prior to the main
+libpcap
+(packet capture) work loop. Access to global le system, IPC, and network namespaces is restricted.
++ if (lc_limitfd(STDIN_FILENO, CAP_FSTAT) < 0)
++ error("lc_limitfd: unable to limit STDIN_FILENO");
++ if (lc_limitfd(STDOUT_FILENO, CAP_FSTAT | CAP_SEEK | CAP_WRITE) < 0)
++ error("lc_limitfd: unable to limit STDOUT_FILENO");
++ if (lc_limitfd(STDERR_FILENO, CAP_FSTAT | CAP_SEEK | CAP_WRITE) < 0)
++ error("lc_limitfd: unable to limit STDERR_FILENO");
+Figure 7: Using
+lc
+
+limitfd
+,
+tcpdump
+can further narrow rights delegated by inherited le descriptors, such as
+limiting permitted operations on
+STDIN
+to
+fstat
+.
+PID COMM FD T FLAGS CAPABILITIES PRO NAME
+1268 tcpdump 0 v rw------c fs - /dev/pts/0
+1268 tcpdump 1 v -w------c wr,se,fs - /dev/null
+1268 tcpdump 2 v -w------c wr,se,fs - /dev/null
+1268 tcpdump 3 v rw------- - - /dev/bpf
+Figure 8:
+procstat -fC
+displays capabilities held by a process;
+FLAGS
+represents the le open ags, whereas
+CAPABILITIES
+represents the capabilities rights mask. In the case of
+STDIN
+, only
+fstat
+(
+fs
+) has been granted.
+1272 tcpdump CALL open(0x80092477c,O_RDONLY,<unused>0x1b6)
+1272 tcpdump NAMI "/etc/resolv.conf"
+1272 tcpdump RET connect -1 errno 78 Function not implemented
+1272 tcpdump CALL socket(PF_INET,SOCK_DGRAM,IPPROTO_UDP)
+1272 tcpdump RET socket 4
+1272 tcpdump CALL connect(0x4,0x7fffffffe080,0x10)
+1272 tcpdump RET connect -1 errno 78 Function not implemented
+Figure 9:
+ktrace
+reveals a problem: DNS resolution depends on le system and TCP/IP namespaces after
+cap
+
+enter
+.
+PID COMM FD T FLAGS CAPABILITIES PRO NAME
+18988 dhclient 0 v rw------- - - /dev/null
+18988 dhclient 1 v rw------- - - /dev/null
+18988 dhclient 2 v rw------- - - /dev/null
+18988 dhclient 3 s rw------- - UDD /var/run/logpriv
+18988 dhclient 5 s rw------- - ?
+18988 dhclient 6 p rw------- - - -
+18988 dhclient 7 v -w------- - - /var/db/dhclient.leas
+18988 dhclient 8 v rw------- - - /dev/bpf
+18988 dhclient 9 s rw------- - IP? 0.0.0.0:0 0.0.0.0:0
+Figure 10: Capabilities held by
+dhclient
+before Capsicum changes: several unnecessary rights are present.
+
+olution, addressing both le system and network address
+namespace concerns. Despite these limitations, this ex-
+ample of capability mode and capability APIs shows that
+even minor code changes can lead to dramatic security
+improvements, especially for a critical application with a
+long history of security problems.
+4.2 dhclient
+FreeBSD ships the OpenBSD DHCP client, which in-
+cludes privilege separation support. On BSD systems,
+the DHCP client must run with privilege to open BPF
+descriptors, create raw sockets, and congure network
+interfaces. This creates an appealing target for attackers:
+network code exposed to a complex packet format while
+running with root privilege. The DHCP client is afforded
+only weak tools to constrain operation: it starts as the
+root user, opens the resources its unprivileged compo-
+nent will require (raw socket, BPF descriptor, lease con-
+guration le), forks a process to continue privileged ac-
+tivities (such as network conguration), and then con-
+nes the parent process using
+chroot
+and the
+setuid
+family of system calls. Despite hardening of the BPF
+ioctl
+interface to prevent reattachment to another in-
+terface or reprogramming the lter, this connement is
+weak;
+chroot
+limits only le system access, and switch-
+ing credentials offers poor protection against weak or in-
+correctly congured DAC protections on the
+sysctl
+and
+PID namespaces.
+Through a similar two-line change to that in
+tcpdump
+,
+we can reinforce (or, through a larger change, replace)
+existing sandboxing with capability mode. This instantly
+denies access to the previously exposed global names-
+paces, while permitting continued use of held le de-
+scriptors. As there has been no explicit ush of address
+space, memory, or le descriptors, it is important to ana-
+lyze what capabilities have been leaked into the sandbox,
+the key limitation to this approach. Figure 10 shows a
+procstat -fC
+analysis of the le descriptor array.
+The existing
+dhclient
+code has done an effective job
+at eliminating directory access, but continues to allow the
+sandbox direct rights to submit arbitrary log messages to
+syslogd
+, modify the lease database, and a raw socket on
+which a broad variety of operations could be performed.
+The last of these is of particular interest due to
+ioctl
+;
+although
+dhclient
+has given up system privilege, many
+network socket
+ioctl
+s are dened, allowing access to
+system information. These are blocked in Capsicum's
+capability mode.
+It is easy to imagine extending existing privilege sep-
+aration in
+dhclient
+to use the Capsicum capability fa-
+cility to further constrain le descriptors inherited in the
+sandbox environment, for example, by limiting use of
+the IP raw socket to
+send
+and
+recv
+, disallowing
+ioctl
+.
+Use of the
+libcapsicum
+API would require more sig-
+nicant code changes, but as
+dhclient
+already adopts a
+message passing structure to communicate with its com-
+ponents, it would be relatively straight forward, offer-
+ing better protection against capability and memory leak-
+age. Further migration to message passing would pre-
+vent arbitrary log messages or direct unformatted writes
+to
+dhclient.leases.em
+by constraining syntax.
+4.3 gzip
+The
+gzip
+command line tool presents an interesting tar-
+get for conversion for several reasons: it implements
+risky compression/decompression routines that have suf-
+fered past vulnerabilities, it contains no existing com-
+partmentalisation, and it executes with ambient user
+(rather than system) privileges. Historic UNIX sandbox-
+ing techniques, such as
+chroot
+and ephemeral UIDs are
+a poor match because of their privilege requirement, but
+also because (unlike with dhclient), there's no expecta-
+tion that a single sandbox exist—many
+gzip
+sessions
+can run independently for many different users, and there
+can be no assumption that placing them in the same sand-
+box provides the desired security properties.
+The rst step is to identify natural fault lines in the ap-
+plication: for example, code that requires ambient priv-
+ilege (due to opening les or building network connec-
+tions), and code that performs more risky activities, such
+as parsing data and managing buffers. In
+gzip
+, this split
+is immediately obvious: the main run loop of the ap-
+plication processes command line arguments, identies
+streams and objects to perform processing on and send
+results to, and then feeds them to compress routines that
+accept input and output le descriptors. This suggests a
+partitioning in which pairs of descriptors are submitted to
+a sandbox for processing after the ambient privilege pro-
+cess opens them and performs initial header handling.
+We modied
+gzip
+to use
+libcapsicum
+, intercept-
+ing three core functions and optionally proxying them
+using RPCs to a sandbox based on policy queried from
+libcapsicum
+, as shown in Figure 11. Each RPC passes
+two capabilities, for input and output, to the sandbox, as
+well as miscellaneous elds such as returned size, orig-
+inal lename, and modication time. By limiting capa-
+bility rights to a combination of
+CAP
+
+READ
+,
+CAP
+
+WRITE
+,
+and
+CAP
+
+SEEK
+, a tightly constrained sandbox is created,
+preventing access to any other les in the le system, or
+other globally named resources, in the event a vulnera-
+bility in compression code is exploited.
+These changes add 409 lines (about 16%) to the size of
+the
+gzip
+source code, largely to marshal and un-marshal
+RPCs. In adapting
+gzip
+, we were initially surprised to
+see a performance improvement; investigation of this un-
+likely result revealed that we had failed to propagate the
+
+Function RPC Description
+
+gz
+
+compress PROXIED
+
+GZ
+
+COMPRESS
+zlib-based compression
+gz
+
+uncompress PROXIED
+
+GZ
+
+UNCOMPRESS
+zlib-based decompression
+unbzip2 PROXIED
+
+UNBZIP2
+bzip2-based decompression
+
+Figure 11: Three
+gzip
+functions are proxied via RPC to the sandbox
+compression level (a global variable) into the sandbox,
+leading to the incorrect algorithm selection. This serves
+as reminder that code not originally written for decompo-
+sition requires careful analysis. Oversights such as this
+one are not caught by the compiler: the variable was cor-
+rectly dened in both processes, but never propagated.
+Compartmentalisation of gzip raises an important de-
+sign question when working with capability mode: the
+changes were small, but non-trivial: is there a better
+way to apply sandboxing to applications most frequently
+used in pipelines? Seaborn has suggested one possi-
+bility: a Principle of Least Authority Shell (PLASH),
+in which the shell runs with ambient privilege and
+pipeline components are placed in sandboxes by the
+shell [21]. We have begun to explore this approach on
+Capsicum, but observe that the design tension exists here
+as well:
+gzip
+'s non-pipeline mode performs a number of
+application-specic operations requiring ambient privi-
+lege, and logic like this may be equally (if not more)
+awkward if placed in the shell. On the other hand, when
+operating purely in a pipeline, the PLASH approach of-
+fers the possibility of near-zero application modication.
+Another area we are exploring is library self-
+compartmentalisation. With this approach, library code
+sandboxes portions of itself transparently to the host ap-
+plication. This approach motivated a number of our de-
+sign choices, especially as relates to the process model:
+masking
+SIGCHLD
+delivery to the parent when using pro-
+cess descriptors allows libraries to avoid disturbing ap-
+plication state. This approach would allow video codec
+libraries to sandbox portions of themselves while exe-
+cuting in an unmodied web browser. However, library
+APIs are often not crafted for sandbox-friendliness: one
+reason we placed separation in
+gzip
+rather than
+libz
+is
+that
+gzip
+provided internal APIs based on le descrip-
+tors, whereas
+libz
+provided APIs based on buffers. For-
+warding capabilities offers full UNIX I/O performance,
+whereas the cost of performing RPCs to transfer buffers
+between processes scales with le size. Likewise, his-
+toric vulnerabilities in
+libjpeg
+have largely centred on
+callbacks to applications rather than existing in isolation
+in the library; such callback interfaces require signicant
+changes to run in an RPC environment.
+4.4 Chromium
+Google's Chromium web browser uses a multi-process
+architecture similar to a Capsicum logical application to
+improve robustness [18]. In this model, each tab is as-
+sociated with a
+renderer process
+that performs the risky
+and complex task of rendering page contents through
+page parsing, image rendering, and JavaScript execution.
+More recent work on Chromium has integrated sandbox-
+ing techniques to improve resilience to malicious attacks
+rather than occasional instability; this has been done in
+various ways on different supported operating systems,
+as we will discuss in detail in Section 5.
+The FreeBSD port of Chromium did not include sand-
+boxing, and the sandboxing facilities provided as part of
+the similar Linux and Mac OS X ports bear little resem-
+blance to Capsicum. However, the existing compartmen-
+talisation meant that several critical tasks had already
+been performed:
+ffl
+Chromium assumes that processes can be converted
+into sandboxes that limit new object access
+ffl
+Certain services were already forwarded to render-
+ers, such as font loading via passed le descriptors
+ffl
+Shared memory is used to transfer output between
+renderers and the web browser
+ffl
+Chromium contains RPC marshalling and passing
+code in all the required places
+The only signicant Capsicum change to the FreeBSD
+port of Chromium was to switch from System V shared
+memory (permitted in Linux sandboxes) to the POSIX
+shared memory code used in the Mac OS X port
+(capability-oriented and permitted in Capsicum's capa-
+bility mode). Approximately 100 additional lines of code
+were required to introduce calls to
+lc
+
+limitfd
+to limit
+access to le descriptors inherited by and passed to sand-
+box processes, such as Chromium data
+pak
+les,
+stdio
+,
+and
+/dev/random
+, font les, and to call
+cap
+
+enter
+.
+This compares favourably with the 4.3 million lines of
+code in the Chromium source tree, but would not have
+been possible without existing sandbox support in the de-
+sign. We believe it should be possible, without a signif-
+icantly larger number of lines of code, to explore using
+the
+libcapsicum
+API directly.
+
+Operating system Model Line count Description
+
+Windows ACLs 22,350 Windows ACLs and SIDs
+Linux
+chroot
+605
+setuid
+root helper sandboxes renderer
+
+Mac OS X Seatbelt 560 Path-based MAC sandbox
+Linux SELinux 200 Restricted sandbox type enforcement domain
+
+Linux
+seccomp
+11,301
+seccomp
+and userspace syscall wrapper
+FreeBSD Capsicum 100 Capsicum sandboxing using
+cap
+
+enter
+
+Figure 12: Sandboxing mechanisms employed by Chromium.
+5 Comparison of sandboxing technologies
+We now compare Capsicum to existing sandbox mecha-
+nisms. Chromium provides an ideal context for this com-
+parison, as it employs six sandboxing technologies (see
+Figure 12). Of these, the two are DAC-based, two MAC-
+based and two capability-based.
+5.1 Windows ACLs and SIDs
+On Windows, Chromium uses DAC to create sand-
+boxes [18]. The unsuitability of inter-user protections for
+the intra-user context is demonstrated well: the model
+is both incomplete and unwieldy. Chromium uses Ac-
+cess Control Lists (ACLs) and Security Identiers (SIDs)
+to sandbox renderers on Windows. Chromium creates a
+modied, reduced privilege, SID, which does not appear
+in the ACL of any object in the system, in effect running
+the renderer as an anonymous user.
+However, objects which do not support ACLs are not
+protected by the sandbox. In some cases, additional pre-
+cautions can be used, such as an alternate, invisible desk-
+top to protect the user's GUI environment. However, un-
+protected objects include FAT lesystems on USB sticks
+and TCP/IP sockets: a sandbox cannot read user les di-
+rectly, but it may be able to communicate with any server
+on the Internet or use a congured VPN! USB sticks
+present a signicant concern, as they are frequently used
+for le sharing, backup, and protection from malware.
+Many legitimate system calls are also denied to the
+sandboxed process. These calls are forwarded by the
+sandbox to a trusted process responsible for ltering and
+serving them. This forwarding comprises most of the
+22,000 lines of code in the Windows sandbox module.
+5.2 Linux chroot
+Chromium's
+suid
+sandbox on Linux also attempts to
+create a privilege-free sandbox using legacy OS access
+control; the result is similarly porous, with the additional
+risk that OS privilege is required to create a sandbox.
+In this model, access to the lesystem is limited to a
+directory via
+chroot
+: the directory becomes the sand-
+box's virtual root directory. Access to other namespaces,
+including System V shared memory (where the user's
+X window server can be contacted) and network access,
+is unconstrained, and great care must be taken to avoid
+leaking resources when entering the sandbox.
+Furthermore, initiating
+chroot
+requires a
+setuid
+bi-
+nary: a program that runs with full system privilege.
+While comparable to Capsicum's capability mode in
+terms of intent, this model suffers signicant sandboxing
+weakness (for example, permitting full access to the Sys-
+tem V shared memory as well as all operations on passed
+le descriptors), and comes at the cost of an additional
+setuid-root binary that runs with system privilege.
+5.3 MAC OS X Seatbelt
+On Mac OS X, Chromium uses a MAC-based framework
+for creating sandboxes. This allows Chromium to create
+a stronger sandbox than is possible with DAC, but the
+rights that are granted to render processes are still very
+broad, and security policy must be specied separately
+from the code that relies on it.
+The Mac OS X
+Seatbelt
+sandbox system allows pro-
+cesses to be constrained according to a LISP-based pol-
+icy language [1]. It uses the MAC Framework [27] to
+check application activities; Chromium uses three poli-
+cies for different components, allowing access to lesys-
+tem elements such as font directories while restricting
+access to the global namespace.
+Like other techniques, resources are acquired before
+constraints are imposed, so care must be taken to avoid
+leaking resources into the sandbox. Fine-grained lesys-
+tem constraints are possible, but other namespaces such
+as POSIX shared memory, are an all-or-nothing affair.
+The Seatbelt-based sandbox model is less verbose than
+other approaches, but like all MAC systems, security pol-
+icy must be expressed separately from code. This can
+lead to inconsistencies and vulnerabilities.
+5.4 SELinux
+Chromium's MAC approach on Linux uses an SELinux
+Type Enforcement policy [12]. SELinux can be used
+
+for very ne-grained rights assignment, but in practice,
+broad rights are conferred because ne-grained Type En-
+forcement policies are difcult to write and maintain.
+The requirement that an administrator be involved in
+dening new policy and applying new types to the le
+system is a signicant inexibility: application policies
+cannot adapt dynamically, as system privilege is required
+to reformulate policy and relabel objects.
+The Fedora reference policy for Chromium creates a
+single SELinux dynamic domain,
+chrome
+
+sandbox
+
+t
+,
+which is shared by all sandboxes, risking potential in-
+terference between sandboxes. This domain is assigned
+broad rights, such as the ability to read all les in
+/etc
+and access to the terminal device. These broad policies
+are easier to craft than ne-grained ones, reducing the
+impact of the dual-coding problem, but are much less ef-
+fective, allowing leakage between sandboxes and broad
+access to resources outside of the sandbox.
+In contrast, Capsicum eliminates dual-coding by com-
+bining security policy with code in the application. This
+approach has benets and drawbacks: while bugs can't
+arise due to potential inconsistency between policy and
+code, there is no longer an easily accessible specication
+of policy to which static analysis can be applied. This
+reinforces our belief that systems such as Type Enforce-
+ment and Capsicum are potentially complementary, serv-
+ing differing niches in system security.
+5.5 Linux seccomp
+Linux provides an optionally-compiled capability mode-
+like facility called
+seccomp
+. Processes in
+seccomp
+mode are denied access to all system calls except
+read
+,
+write
+, and
+exit
+. At face value, this seems promis-
+ing, but as OS infrastructure to support applications us-
+ing
+seccomp
+is minimal, application writers must go to
+signicant effort to use it.
+In order to allow other system calls, Chromium
+constructs a process in which one thread executes in
+seccomp
+mode, and another “trusted” thread sharing
+the same address space has normal system call access.
+Chromium rewrites
+glibc
+and other library system call
+vectors to forward system calls to the trusted thread,
+where they are ltered in order to prevent access to inap-
+propriate shared memory objects, opening les for write,
+etc. However, this default policy is, itself, quite weak, as
+read of any le system object is permitted.
+The Chromium
+seccomp
+sandbox contains over a
+thousand lines of hand-crafted assembly to set up sand-
+boxing, implement system call forwarding, and craft a
+basic security policy. Such code is a risky proposition:
+difcult to write and maintain, with any bugs likely lead-
+ing to security vulnerabilities. The Capsicum approach
+is similar to that of
+seccomp
+, but by offering a richer set
+of services to sandboxes, as well as more granular dele-
+gation via capabilities, it is easier to use correctly.
+6 Performance evaluation
+Typical operating system security benchmarking is tar-
+geted at illustrating zero or near-zero overhead in the
+hopes of selling general applicability of the resulting
+technology. Our thrust is slightly different: we know
+that application authors who have already begun to adopt
+compartmentalisation are willing to accept signicant
+overheads for mixed security return. Our goal is there-
+fore to accomplish comparable performance with signif-
+icantly improved security.
+We evaluate performance in two ways: rst, a set
+of micro-benchmarks establishing the overhead intro-
+duced by Capsicum's capability mode and capability
+primitives. As we are unable to measure any notice-
+able performance change in our adapted UNIX applica-
+tions (
+tcpdump
+and
+dhclient
+) due to the extremely low
+cost of entering capability mode from an existing pro-
+cess, we then turn our attention to the performance of
+our
+libcapsicum
+-enhanced
+gzip
+.
+All performance measurements have been performed
+on an 8-core Intel Xeon E5320 system running at
+1.86GHz with 4GB of RAM, running either an unmod-
+ied FreeBSD 8-STABLE distribution synchronised to
+revision 201781 (2010-01-08) from the FreeBSD Sub-
+version repository, or a synchronised 8-STABLE distri-
+bution with our capability enhancements.
+6.1 System call performance
+First, we consider system call performance through
+micro-benchmarking. Figure 13 summarises these re-
+sults for various system calls on unmodied FreeBSD,
+and related capability operations in Capsicum. Fig-
+ure 14 contains a table of benchmark timings. All micro-
+benchmarks were run by performing the target operation
+in a tight loop over an interval of at least 10 seconds,
+repeating for 10 iterations. Differences were computed
+using Student's t-test at
+95%
+condence.
+Our rst concern is with the performance of capabil-
+ity creation, as compared to raw object creation and the
+closest UNIX operation,
+dup
+. We observe moderate, but
+expected, performance overheads for capability wrap-
+ping of existing le descriptors: the
+cap
+
+new
+syscall is
+50
+:
+7%
+
+0
+:
+08%
+slower than dup, or
+539
+
+0
+:
+8
+ns slower
+in absolute terms.
+Next, we consider the overhead of capability “un-
+wrapping”, which occurs on every descriptor operation.
+We compare the cost of some simple operations on raw
+le descriptors, to the same operations on a capability-
+wrapped version of the same le descriptor: writing a
+
+Figure 13: Capsicum system call performance compared to standard UNIX calls.
+single byte to
+/dev/null
+, reading a single byte from
+/dev/zero
+; reading 10000 bytes from
+/dev/zero
+; and
+performing an
+fstat
+call on a shared memory le de-
+scriptor. In all cases we observe a small overhead of
+about
+0
+:
+06
+s
+when operating on the capability-wrapped
+le descriptor. This has the largest relative performance
+impact on
+fstat
+(since it does not perform I/O, simply
+inspecting descriptor state, it should thus experience the
+highest overhead of any system call which requires un-
+wrapping). Even in this case the overhead is relatively
+low:
+10
+:
+2%
+
+0
+:
+5%
+.
+6.2 Sandbox creation
+Capsicum supports ways to create a sandbox: directly in-
+voking
+cap
+
+enter
+to convert an existing process into a
+sandbox, inheriting all current capability lists and mem-
+ory contents, and the
+libcapsicum
+sandbox API, which
+creates a new process with a ushed capability list.
+cap
+
+enter
+performs similarly to
+chroot
+, used by
+many existing compartmentalised applications to restrict
+le system access. However,
+cap
+
+enter
+out-performs
+setuid
+as it does not need to modify resource limits.
+As most sandboxes
+chroot
+and set the UID, entering a
+capability mode sandbox is roughly twice as fast as a tra-
+ditional UNIX sandbox. This suggests that the overhead
+of adding capability mode support to an application with
+existing compartmentalisation will be negligible, and re-
+placing existing sandboxing with
+cap
+
+enter
+may even
+marginally improve performance.
+Creating a new sandbox process and replacing its ad-
+dress space using
+execve
+is an expensive operation.
+Micro-benchmarks indicate that the cost of
+fork
+is three
+orders of magnitude greater than manipulating the pro-
+cess credential, and adding
+execve
+or even a single in-
+stance of message passing increases that cost further.
+We also found that additional dynamically linked li-
+brary dependencies (
+libcapsicum
+and its dependency
+on
+libsbuf
+) impose an additional
+9%
+cost to the
+fork
+syscall, presumably due to the additional virtual mem-
+ory mappings being copied to the child process. This
+overhead is not present on
+vfork
+which we plan to use
+in
+libcapsicum
+in the future. Creating, exchanging an
+RPC with, and destroying a single sandbox (the “sand-
+box” label in Figure 13(b)) has a cost of about
+1
+:
+5
+ms,
+signicantly higher than its subset components.
+6.3 gzip performance
+While the performance cost of
+cap
+
+enter
+is negli-
+gible compared to other activity, the cost of multi-
+process sandbox creation (already taken by
+dhclient
+and Chromium due to existing sandboxing) is signicant.
+To measure the cost of process sandbox creation, we
+timed
+gzip
+compressing les of various sizes. Since the
+additional overheads of sandbox creation are purely at
+startup, we expect to see a constant-time overhead to the
+capability-enhanced version of
+gzip
+, with identical lin-
+ear scaling of compression performance with input le
+size. Files were pre-generated on a memory disk by read-
+ing a constant-entropy data source:
+/dev/zero
+for per-
+fectly compressible data,
+/dev/random
+for perfectly in-
+compressible data, and base 64-encoded
+/dev/random
+for a moderate high entropy data source, with about
+24%
+compression after gzipping. Using a data source with ap-
+proximately constant entropy per bit minimises variation
+in overall
+gzip
+performance due to changes in compres-
+sor performance as les of different sizes are sampled.
+The list of les was piped to
+xargs -n 1 gzip -c
+> /dev/null
+, which sequentially invokes a new
+gzip
+
+ 0
+
+ 0.5
+
+ 1
+
+ 1.5
+
+ 2
+
+ 2.5
+
+ 3
+
+ 3.5
+
+ 4
+
+ 4.5
+
+dup
+
+cap_new
+
+shmfd
+
+cap_new_shmfd
+
+fstat_shmfd
+
+fstat_cap_shmfd
+
+write
+
+cap_write
+
+read_1
+
+cap_read_1
+
+read_10000
+
+cap_read_10000
+
+getuid
+
+chroot
+
+setuid
+
+cap_enter
+
+Time/syscall (us)
+
+ 0
+
+ 200
+
+ 400
+
+ 600
+
+ 800
+
+ 1000
+
+ 1200
+
+ 1400
+
+ 1600
+
+fork
+
+vfork
+
+pdfork
+
+fork_exec
+
+vfork_exec
+
+pdfork_exec
+
+pingpong
+
+sandbox
+
+Time/syscall (us)
+
+Benchmark
+
+Time/operation
+
+Difference
+
+% difference
+
+dup
+
+1
+:
+061
+
+0
+:
+000
+s
+
+-
+
+-
+cap
+
+new
+
+1
+:
+600
+
+0
+:
+001
+s
+
+0
+:
+539
+
+0
+:
+001
+s
+
+50
+:
+7%
+
+0
+:
+08%
+shmfd
+
+2
+:
+385
+
+0
+:
+000
+s
+
+-
+
+-
+cap
+
+new
+
+shmfd
+
+4
+:
+159
+
+0
+:
+007
+s
+
+1
+:
+77
+
+0
+:
+004
+s
+
+74
+:
+4%
+
+0
+:
+181%
+
+fstat
+
+shmfd
+
+0
+:
+532
+
+0
+:
+001
+s
+
+-
+
+-
+fstat
+
+cap
+
+shmfd
+
+0
+:
+586
+
+0
+:
+004
+s
+
+0
+:
+054
+
+0
+:
+003
+s
+
+10
+:
+2%
+
+0
+:
+506%
+
+read
+
+1
+
+0
+:
+640
+
+0
+:
+000
+s
+
+-
+
+-
+cap
+
+read
+
+1
+
+0
+:
+697
+
+0
+:
+001
+s
+
+0
+:
+057
+
+0
+:
+001
+s
+
+8
+:
+93%
+
+0
+:
+143%
+
+read
+
+10000
+
+1
+:
+534
+
+0
+:
+000
+s
+
+-
+
+-
+cap
+
+read
+
+10000
+
+1
+:
+601
+
+0
+:
+003
+s
+
+0
+:
+067
+
+0
+:
+002
+s
+
+4
+:
+40%
+
+0
+:
+139%
+
+write
+
+0
+:
+576
+
+0
+:
+000
+s
+
+-
+
+-
+cap
+
+write
+
+0
+:
+634
+
+0
+:
+002
+s
+
+0
+:
+058
+
+0
+:
+001
+s
+
+10
+:
+0%
+
+0
+:
+241%
+
+cap
+
+enter
+
+1
+:
+220
+
+0
+:
+000
+s
+
+-
+
+-
+getuid
+
+0
+:
+353
+
+0
+:
+001
+s
+
+ 
+0
+:
+867
+
+0
+:
+001
+s
+
+ 
+71
+:
+0%
+
+0
+:
+067%
+chroot
+
+1
+:
+214
+
+0
+:
+000
+s
+
+ 
+0
+:
+006
+
+0
+:
+000
+s
+
+ 
+0
+:
+458%
+
+0
+:
+023%
+setuid
+
+1
+:
+390
+
+0
+:
+001
+s
+
+0
+:
+170
+
+0
+:
+001
+s
+
+14
+:
+0%
+
+0
+:
+054%
+
+fork
+
+268
+:
+934
+
+0
+:
+319
+s
+
+-
+
+-
+vfork
+
+44
+:
+548
+
+0
+:
+067
+s
+
+ 
+224
+:
+3
+
+0
+:
+217
+s
+
+ 
+83
+:
+4%
+
+0
+:
+081%
+pdfork
+
+259
+:
+359
+
+0
+:
+118
+s
+
+ 
+9
+:
+58
+
+0
+:
+324
+s
+
+ 
+3
+:
+56%
+
+0
+:
+120%
+pingpong
+
+309
+:
+387
+
+1
+:
+588
+s
+
+40
+:
+5
+
+1
+:
+08
+s
+
+15
+:
+0%
+
+0
+:
+400%
+
+fork
+
+exec
+
+811
+:
+993
+
+2
+:
+849
+s
+
+-
+
+-
+vfork
+
+exec
+
+585
+:
+830
+
+1
+:
+635
+s
+
+ 
+226
+:
+2
+
+2
+:
+183
+s
+
+ 
+27
+:
+9%
+
+0
+:
+269%
+pdfork
+
+exec
+
+862
+:
+823
+
+0
+:
+554
+s
+
+50
+:
+8
+
+2
+:
+83
+s
+
+6
+:
+26%
+
+0
+:
+348%
+sandbox
+
+1509
+:
+258
+
+3
+:
+016
+s
+
+697
+:
+3
+
+2
+:
+78
+s
+
+85
+:
+9%
+
+0
+:
+339%
+
+Figure 14: Micro-benchmark results for various system calls and functions, grouped by category.
+compression process with a single le argument, and dis-
+cards the compressed output. Sufciently many input
+les were generated to provide at least 10 seconds of re-
+peated
+gzip
+invocations, and the overall run-time mea-
+sured. I/O overhead was minimised by staging les on
+a memory disk. The use of
+xargs
+to repeatedly invoke
+gzip
+provides a tight loop that minimising the time be-
+tween
+xargs
+' successive
+vfork
+and
+exec
+calls of
+gzip
+.
+Each measurement was repeated 5 times and averaged.
+Benchmarking
+gzip
+shows high initial overhead,
+when compressing single-byte les, but also that the ap-
+proach in which le descriptors are wrapped in capabil-
+ities and delegated rather than using pure message pass-
+ing, leads to asymptotically identical behaviour as le
+size increases and run-time cost are dominated by com-
+pression workload, which is unaffected by Capsicum.
+We nd that the overhead of launching a sandboxed
+gzip
+is
+2
+:
+37
+
+0
+:
+01
+ms, independent of the type of compres-
+sion stream. For many workloads, this one-off perfor-
+mance cost is negligible, or can be amortised by passing
+multiple les to the same
+gzip
+invocation.
+7 Future work
+Capsicum provides an effective platform for capability
+work on UNIX platforms. However, further research and
+development are required to bring this project to fruition.
+We believe further renement of the Capsicum prim-
+itives would be useful. Performance could be improved
+for sandbox creation, perhaps employing an Capsicum-
+centric version of the S-thread primitive proposed by Bit-
+tau. Further, a “logical application” OS construct might
+
+Figure 15: Run time per
+gzip
+invocation against random
+data, with varying le sizes; performance of the two ver-
+sions come within
+5%
+of one another at around a 512K.
+
+ 0.001
+
+ 0.01
+
+ 0.1
+
+ 1
+
+1B
+
+2B
+
+4B
+
+8B
+
+16B
+
+32B
+
+64B
+
+128B
+
+256B
+
+512B
+
+1K
+
+2K
+
+4K
+
+8k
+
+16K
+
+32K
+
+64K
+
+128K
+
+256K
+
+512K
+
+1M
+
+2M
+
+4M
+
+8M
+
+16M
+
+Time/gzip invocation (sec)
+
+File size
+Capabilities gzip
+
+Standard gzip
+
+improve termination properties.
+Another area for research is in integrating user in-
+terfaces and OS security; Shapiro has proposed that
+capability-centered window systems are a natural ex-
+tension to capability operating systems. Improving the
+mapping of application security constructs into OS sand-
+boxes would also signicantly improve the security of
+Chromium, which currently does not consistently assign
+web security domains to sandboxes. It is in the con-
+text of windowing systems that we have found capability
+delegation most valuable: by driving delegation with UI
+behaviors, such as Powerboxes (le dialogues running
+with ambient authority) and drag-and-drop, Capsicum
+can support gesture-based access control research.
+Finally, it is clear that the single largest problem
+with Capsicum and other privilege separation approaches
+is programmability: converting local development into
+de facto distributed development adds signicant com-
+plexity to code authoring, debugging, and maintenance.
+Likewise, aligning security separation with application
+separation is a key challenge: how does the programmer
+identify and implement compartmentalisations that offer
+real security benets, and determine that they've done
+so correctly? Further research in these areas is critical
+if systems such as Capsicum are to be used to mitigate
+security vulnerabilities through process-based compart-
+mentalisation on a large scale.
+8 Related work
+In 1975, Saltzer and Schroeder documented a vocabulary
+for operating system security based on on-going work
+on MULTICS [19]. They described the concepts of ca-
+pabilities and access control lists, and observed that in
+practice, systems combine the two approaches in order
+to offer a blend of control and performance. Thirty-ve
+years of research have explored these and other security
+concepts, but the themes remain topical.
+8.1 Discretionary and Mandatory Access
+Control
+The principle of discretionary access control (DAC) is
+that users control protections on objects they own. While
+DAC remains relevant in multi-user server environments,
+the advent of personal computers and mobile phones has
+revealed its weakness: on a single-user computer, all
+eggs are in one basket. Section 5.1 demonstrates the dif-
+culty of using DAC for malicious code containment.
+Mandatory access control systemically enforce poli-
+cies representing the interests of system implementers
+and administrators. Information ow policies tag sub-
+jects and objects in the system with condentiality
+and integrity labels—xed rules prevent reads or writes
+that allowing information leakage. Multi-Level Secu-
+rity (MLS), formalised as Bell-LaPadula (BLP), protects
+condential information from unauthorised release [3].
+MLS's logical dual, the Biba integrity policy, imple-
+ments a similar scheme protecting integrity, and can be
+used to protect Trusted Computing Bases (TCBs) [4].
+MAC policies are robust against the problem of
+con-
+fused deputies
+, authorised individuals or processes who
+can be tricked into revealing condential information. In
+practice, however, these policies are highly inexible, re-
+quiring administrative intervention to change, which pre-
+cludes browsers creating isolated and ephemeral sand-
+boxes “on demand” for each web site that is visited.
+Type Enforcement (TE) in LOCK [20] and, later,
+SELinux [12] and SEBSD [25], offers greater exibil-
+ity by allowing arbitrary labels to be assigned to sub-
+jects (domains) and objects (types), and a set of rules
+to control their interactions. As demonstrated in Sec-
+tion 5.4, requiring administrative intervention and the
+lack of a facility for ephemeral sandboxes limits appli-
+cability for applications such as Chromium: policy, by
+design, cannot be modied by users or software authors.
+Extreme granularity of control is under-exploited, or per-
+haps even discourages, highly granular protection—for
+example, the Chromium SELinux policy conates dif-
+ferent sandboxes allowing undesirable interference.
+8.2 Capability systems, micro-kernels, and
+compartmentalisation
+The development of capability systems has been tied to
+mandatory access control since conception, as capabil-
+ities were considered the primitive of choice for media-
+tion in trusted systems. Neumann et al's Provably Secure
+Operating System (PSOS) [16], and successor LOCK,
+propose a tight integration of the two models, with the
+later renement that MAC allows revocation of capabili-
+ties in order to enforce the *-property [20].
+Despite experimental hardware such as Wilkes' CAP
+computer [28], the eventual dominance of general-
+purpose virtual memory as the nearest approximation
+of hardware capabilities lead to exploration of object-
+capability systems and micro-kernel design. Systems
+such as Mach [2], and later L4 [11], epitomise this ap-
+proach, exploring successively greater extraction of his-
+toric kernel components into separate tasks. Trusted
+operating system research built on this trend through
+projects blending mandatory access control with micro-
+kernels, such as Trusted Mach [6], DTMach [22] and
+FLASK [24]. Micro-kernels have, however, been largely
+rejected by commodity OS vendors in favour of higher-
+performance monolithic kernels.
+MAC has spread, without the benets of micro-kernel-
+enforced reference monitors, to commodity UNIX sys-
+
+tems in the form of SELinux [12]. Operating system ca-
+pabilities, another key security element to micro-kernel
+systems, have not seen wide deployment; however, re-
+search has continued in the form of EROS [23] (now
+CapROS), inspired by KEYKOS [9].
+OpenSSH privilege separation [17] and Privman [10]
+rekindled interest in micro-kernel-like compartmentali-
+sation projects, such as the Chromium web browser [18]
+and Capsicum's logical applications. In fact, large ap-
+plication suites compare formidably with the size and
+complexity of monolithic kernels: the FreeBSD kernel is
+composed of 3.8 million lines of C, whereas Chromium
+and WebKit come to a total of 4.1 million lines of
+C++. How best to decompose monolithic applications re-
+mains an open research question; Bittau's Wedge offers a
+promising avenue of research in automated identication
+of software boundaries through dynamic analysis [5].
+Seaborn and Hand have explored application com-
+partmentalisation on UNIX through capability-centric
+Plash [21], and Xen [15], respectively. Plash offers an
+intriguing blend of UNIX semantics with capability se-
+curity by providing POSIX APIs over capabilities, but
+is forced to rely on the same weak UNIX primitives
+analysed in Section 5. Supporting Plash on stronger
+Capsicum foundations would offer greater application
+compatibility to Capsicum users. Hand's approach suf-
+fers from similar issues to
+seccomp
+, in that the run-
+time environment for sandboxes is functionality-poor.
+Garnkel's Ostia [7] also considers a delegation-centric
+approach, but focuses on providing sandboxing as an ex-
+tension, rather than a core OS facility.
+A nal branch of capability-centric research is capa-
+bility programming languages. Java and the JVM have
+offered a vision of capability-oriented programming: a
+language run-time in which references and byte code ver-
+ication don't just provide implementation hiding, but
+also allow application structure to be mapped directly to
+protection policies [8]. More specic capability-oriented
+efforts are E [13], the foundation for Capdesk and the
+DARPA Browser [26], and Caja, a capability subset of
+the JavaScript language [14].
+9 Conclusion
+We have described Capsicum, a practical capabilities ex-
+tension to the POSIX API, and a prototype based on
+FreeBSD, planned for inclusion in FreeBSD 9.0. Our
+goal has been to address the needs of application au-
+thors who are already experimenting with sandboxing,
+but nd themselves building on sand when it comes to
+effective containment techniques. We have discussed
+our design choices, contrasting approaches from research
+capability systems, as well as commodity access con-
+trol and sandboxing technologies, but ultimately leading
+to a new approach. Capsicum lends itself to adoption
+by blending immediate security improvements to cur-
+rent applications with the long-term prospects of a more
+capability-oriented future. We illustrate this through
+adaptations of widely-used applications, from the sim-
+ple
+gzip
+to Google's highly-complex Chromium web
+browser, showing how rm OS foundations make the job
+of application writers easier. Finally, security and perfor-
+mance analyses show that improved security is not with-
+out cost, but that the point we have selected on a spec-
+trum of possible designs improves on the state of the art.
+10 Acknowledgments
+The authors wish to gratefully acknowledge our spon-
+sors, including Google, Inc, the Rothermere Founda-
+tion, and the Natural Sciences and Engineering Research
+Council of Canada. We would further like to thank Mark
+Seaborn, Andrew Moore, Joseph Bonneau, Saar Drimer,
+Bjoern Zeeb, Andrew Lewis, Heradon Douglas, Steve
+Bellovin, and our anonymous reviewers for helpful feed-
+back on our APIs, prototype, and paper, and Sprewell for
+his contributions to the Chromium FreeBSD port.
+11 Availability
+Capsicum, as well as our extensions to the Chromium
+web browser are available under a BSD license; more
+information may be found at:
+http://www.cl.cam.ac.uk/research/security/capsicum/
+A technical report with additional details is forthcoming.
+References
+[1] The Chromium Project: Design Documents: OS X
+Sandboxing Design.
+http://dev.chromium.org/
+developers/design- documents/sandbox/
+osx- sandboxing- design
+.
+[2] A
+C E T TA
+, M . J . , B
+A RO N
+, R . , B
+O L OW S K Y
+, W. , G
+O L U B
+, D . ,
+R
+A S H I D
+, R . , T
+E VA N I A N
+, A . ,
+A N D
+Y
+O U N G
+, M . Mach: a new
+kernel foundation for unix development. In
+Proceedings of the
+USENIX 1986 Summer Conference
+(July 1986), pp. 93–112.
+[3] B
+E L L
+, D . E . ,
+A N D
+L
+A
+P
+A D U L A
+, L . J . Secure computer systems:
+Mathematical foundations. Tech. Rep. 2547, MITRE Corp.,
+March 1973.
+[4] B
+I BA
+, K . J . Integrity considerations for secure computer sys-
+tems. Tech. rep., MITRE Corp., April 1977.
+[5] B
+I T TAU
+, A . , M
+A R C H E N KO
+, P. , H
+A N D L E Y
+, M . ,
+A N D
+K
+A R P
+, B .
+Wedge: Splitting Applications into Reduced-Privilege Compart-
+ments. In
+Proceedings of the 5th USENIX Symposium on Net-
+worked Systems Design and Implementation
+(2008), pp. 309–
+322.
+[6] B
+R A N S TA D
+, M . ,
+A N D
+L
+A N DAU E R
+, J . Assurance for the Trusted
+Mach operating system.
+Computer Assurance, 1989. COMPASS
+'89, 'Systems Integrity, Software Safety and Process Security',
+Proceedings of the Fourth Annual Conference on
+(1989), 103–
+108.
+
+[7] G
+A R FI N K E L
+, T. , P
+FA
+, B . ,
+A N D
+R
+O S E N B L U M
+, M . Ostia: A del-
+egating architecture for secure system call interposition. In
+Proc.
+Internet Society 2003
+(2003).
+[8] G
+O N G
+, L . , M
+U E L L E R
+, M . , P
+R A F U L L C H A N D R A
+, H . ,
+A N D
+S
+C H E M E R S
+, R . Going Beyond the Sandbox: An Overview of
+the New Security Architecture in the Java Development Kit 1.2.
+In
+Proceedings of the USENIX Symposium on Internet Technolo-
+gies and Systems
+.
+[9] H
+A R DY
+, N . KeyKOS architecture.
+SIGOPS Operating Systems
+Review 19
+, 4 (Oct 1985).
+[10] K
+I L PAT R I C K
+, D . Privman: A Library for Partitioning Applica-
+tions. In
+Proceedings of USENIX Annual Technical Conference
+(2003), pp. 273–284.
+[11] L
+I E D T K E
+, J . On microkernel construction. In
+Proceedings of the
+15th ACM Symposium on Operating System Principles (SOSP-
+15)
+(Copper Mountain Resort, CO, Dec. 1995).
+[12] L
+O S C O C C O
+, P. ,
+A N D
+S
+M A L L E Y
+, S . Integrating exible support
+for security policies into the Linux operating system.
+Proceedings
+of the FREENIX Track: 2001 USENIX Annual Technical Confer-
+ence table of contents
+(2001), 29–42.
+[13] M
+I L L E R
+, M . S . The e language.
+http://www.erights.
+org/
+.
+[14] M
+I L L E R
+, M . S . , S
+A M U E L
+, M . , L
+AU R I E
+, B . , A
+WA D
+, I . ,
+A N D
+S
+TAY
+, M . Caja: Safe active content in sanitized javascript,
+May 2008.
+http://google- caja.googlecode.com/
+files/caja- spec- 2008- 06- 07.pdf
+.
+[15] M
+U R R AY
+, D . G . ,
+A N D
+H
+A N D
+, S . Privilege Separation Made
+Easy. In
+Proceedings of the ACM SIGOPS European Workshop
+on System Security (EUROSEC)
+(2008), pp. 40–46.
+[16] N
+E U M A N N
+, P. G . , B
+OY E R
+, R . S . , G
+E I E RTAG
+, R . J . , L
+E V I T T
+,
+K . N . ,
+A N D
+R
+O B I N S O N
+, L . A provably secure operating system:
+The system, its applications, and proofs, second edition. Tech.
+Rep. Report CSL-116, Computer Science Laboratory, SRI Inter-
+national, May 1980.
+[17] P
+ROVO S
+, N . , F
+R I E D L
+, M . ,
+A N D
+H
+O N E Y M A N
+, P. Preventing
+Privilege Escalation. In
+Proceedings of the 12th USENIX Security
+Symposium
+(2003).
+[18] R
+E I S
+, C . ,
+A N D
+G
+R I B B L E
+, S . D . Isolating web programs in mod-
+ern browser architectures. In
+EuroSys '09: Proceedings of the
+4th ACM European conference on Computer systems
+(New York,
+NY, USA, 2009), ACM, pp. 219–232.
+[19] S
+A LT Z E R
+, J . H . ,
+A N D
+S
+C H RO E D E R
+, M . D . The protection of in-
+formation in computer systems. In
+Communications of the ACM
+(July 1974), vol. 17.
+[20] S
+A M I
+S
+AY D JA R I
+, O . Lock: an historical perspective. In
+Pro-
+ceeedings of the 18th Annual Computer Security Applications
+Conference
+(2002), IEEE Computer Society.
+[21] S
+E A B O R N
+, M . Plash: tools for practical least privilege, 2010.
+http://plash.beasts.org/
+.
+[22] S
+E B E S
+, E . J . Overview of the architecture of Distributed Trusted
+Mach.
+Proceedings of the USENIX Mach Symposium: November
+(1991), 20–22.
+[23] S
+H A P I RO
+, J . , S
+M I T H
+, J . ,
+A N D
+F
+A R B E R
+, D . EROS: a fast capa-
+bility system.
+SOSP '99: Proceedings of the seventeenth ACM
+symposium on Operating systems principles
+(Dec 1999).
+[24] S
+P E N C E R
+, R . , S
+M A L L E Y
+, S . , L
+O S C O C C O
+, P. , H
+I B L E R
+, M . ,
+A
+N D E R S O N
+, D . ,
+A N D
+L
+E P R E AU
+, J . The Flask Security Archi-
+tecture: System Support for Diverse Security Policies. In
+Proc.
+8th USENIX Security Symposium
+(August 1999).
+[25] V
+A N C E
+, C . ,
+A N D
+W
+AT S O N
+, R . Security Enhanced BSD.
+Net-
+work Associates Laboratories
+(2003).
+[26] W
+AG N E R
+, D . ,
+A N D
+T
+R I B B L E
+, D . A security analysis
+of the combex darpabrowser architecture, March 2002.
+http://www.combex.com/papers/darpa- review/
+security- review.pdf
+.
+[27] W
+AT S O N
+, R . , F
+E L D M A N
+, B . , M
+I G U S
+, A . ,
+A N D
+V
+A N C E
+, C . De-
+sign and Implementation of the TrustedBSD MAC Framework.
+In
+Proc. Third DARPA Information Survivability Conference and
+Exhibition (DISCEX), IEEE
+(April 2003).
+[28] W
+I L K E S
+, M . V. ,
+A N D
+N
+E E D H A M
+, R . M .
+The Cambridge CAP
+computer and its operating system (Operating and programming
+systems series)
+. Elsevier North-Holland, Inc., Amsterdam, The
+Netherlands, 1979.
+
+C1.0CCMSY10Computer ModernMedium
+URWURWURWURWGNU General Public License1.05URWURWGNU General Public LicenseURWURWNimbus Mono L RegularNimbus Mono LRegular  0\öWÉL ßÛõç;3¢{Dx °ýáóÇ^^*á=Iy¤Ñn|ødm!ÄÒt­ÁÙz50ï¹iÝUÀmml«
+¦Æ¡9Î¿Ý0*ðS¢§Í­c ÛmPl}=>/oûê»´­Ußh{LI ôaÐõÿóåt¨³Å»ì6@|i%5®ffi²4¡6«4f:¦FÔíºHà¸pÐñAeýïffflØc«ØrÚABffi;ÖA÷æfféÞ8Ö pþ¬ÿEX>yDÃ9½S3ð¬á~PpEjNÇÍi1%r°­K	T[÷³«ð`@¾Xõ£@ k38++è³Vtr{Ð Ö¢Á¥¨ù5-º i¸wÑ¤_ÚÕùýÓôffiÈ	Í^Äµ.> HÁ¯bÁÖÔÈ¸bî5xUªUÏØ;?uffl_³¤*:B4ä:ÏÏö©ðÖ}¯O9¾þ·K4@HÀWª~f=¯ÀP:d?%´è¾G2"¬M4ýªWÑ@ è .ù!ù´fi´ÁXkvbùcuÿCÃ9¬Ñ65-fi[uÂºÍéàéhñSÜa®µÄj©jÙ/¦®äd9>9/¶à68U2ÄÏ$óÝ L°²ó²VrÖó·1HÝ²Ý !Ð<ò¯~7á<îÄÜ1O'äD?±¯âÍ²Éâo¿¢¶âIçÆ^îff°üØtyw]Úÿo8ÚájI.ðc=sÀqÎ¥0¡áÅeTîLæiZÖõaffuùg4Ø#Ùffs°ãcî¶ÖÎÜ¾Ê8÷úhÓ±j±ÐcsuåYõ1@¦ßøÑÍEá8ÊówEí§¾Gøm¡jÄù®  
+2¥M×ÑBffiOÆè¼MÕhffÔÛp 7e1­Ñ-Yá§²rÐ.=W·5@k¦DÿiÅúR+vá ¶ë@4ú9'M.£3I'Üô7ÅßU¬ÿa½	Ë 4±×aÑô@6Û¼qÜ`åÕµo/ã7ïòÙüBz%CÎój¬}qR_À?pþ¦§Z´ÍÕr½0,´FDÕ`nÇ*~§=Ávpw»ÚãÉ-ä[l¡_ç#ÍGFxÂ.[£éä´ê+Idfi24MH¢6ù0Ø¾ÖÃ"fflÂÜ=Ä^&Ñã0ôÊpgÖy"ûà¨»Ñ;V1U°ûÑÔm®´ùÙ?ÊºPdx]²Wô %È°y1¡ÑW_µº¦[L©àoësì*Èä²ÀnTr­æ*[²VFcØão²ÄYdLvV}ÖÚðøxbâ&;.²}¯dÝ¢je1¶XyîY`¨íq$©,,wr}üÜr2u¢'n¶ffi2ÀÂID3o4ï¼Èj%ux·á®swD»«§BìèNÃÇfiþíè!Â¡;íêMaèjgÍ·åpÕ¼v"Qfl'ó³Ï ÔCãSÍAÿí/à
+ù¤Ðd/áÃffigåffi¦8`¼½G³cÌ¶\>6ýÚkÂ·eøûöÄhÌÑÐc¬¤Ëu]}h0¥ä,éFÏRJüÞ
+°+l 1´¤a£æd`~c\©øÿ÷-ï±¯×8u%ò=W]¸Çc»¦²¥¦Ùo"!èP có&Eð$ùflqèó;Ðßî;vÃ.ø¼&$5Ü4¢ètòé·Ez6»Ó 8flAëê÷n¼é4§ßÜàÐ`uf^Ï¹ºxff±»HÂ!¢~÷4OÂÏ<` bßÍ·¢X#O°ðyV³¶XÚ÷ fWOGÿL4D­ÍîÊ2k¶~"CÚ¢§èQ.Ô_%XÚ5³ã¡Nïb>³0={t9Hk
+Hfå²Ñûj¶¹»tTffijè¤ôÆ»kª]ÿ»èÏÓ¡lÇ÷MJpfflM[©Ñ¼ìp´»5Lù	ÉðÒÇÖsN@tl85À>sfflsx¿%6Éè1Eõj·£*w»ã3æ
+îEqû[J7íecñEè§ `~ê£v*óB¼
+¤_àu·GóäT—Ú¦CÛ_vF§$J*[ZváJ¨·/³@
+1óÛÚuz³ffi»5KÒìófimã@kò£u*¯¿ºÆx]å?A³P9;G-7 Ï:¶Èªó3ù--0US¡LYRb*B`ûÕ©î¬nEc.!ÐÀqOÒÉÜÁ>A© c2¦ò´fòÅRÕOKü=Ï½bçÈq-HÇ0ðaù {È£ì ùÖr°À=ø¿`0ExËaeÔýB3//.[ Éî"÷¡¡ãêB¢8ÏPµ¸Å¤»dï.¤=|"uUR¤BÃwZ
+öþDjÞõºfWñYVø	¸ñgbÌ×ªñD $®'éEèÂHÇ"ÒÂØéçãÛ³{XÄ«#ÍLº¤*PBC ffi ¹Åª¾r÷&_lñ>¡î`ÛfEÈm8{ÁÃ¥®yºGëN/ÀÁo°FÉTC9B÷ÃÞYúÚÄ5ffiR²xff&	ÐëYòÞÁÎhª/Û	§?»76ËÍÛR¿`*äAlBÛ§Â¶:V­"ÙÖVå.9YW;ç½»WCîl.`À&<¸*¥+l	flOð²2e/fffflîê~â²-nffiúªzófflÏ`>92±÷WiL³­í6Ð¿s¦JBÒZV©ü¸e#îÓõO:9®â"=÷ZFbBgêpVÖó¹IXf³·pÔ.áÎ!Èø:i¥¯Ë/¬Ã°/xÌó¾ÎýÊ6
+|ãÛÂ²Í	TõÔÝ²^<þ4åsIy6>¤/Üùá»ÐÛéçö`x2Ìh¥Øâ\õ¹Á_vøò¥]ù5G ÛðØ©­<è%Ý£!X,Gk2+CÖÚs´Uñº}/fiyäcªù,ÖÑÀzë :{>8þn¯ó.2ï}Rri-Á+SP>sòV XCB«Ls=õíIÕ{õù5CÓâfl/IûXx²öv%DS$uþ0± þ$ñª¿¯WWÛù×N|0dc
+¦U+dñ¸ÜiK¨@ÓEm·¥*vféØæë^§rºsBÓ/I;g&"æ·/Õ¹hZzQ	6ÿ¬HôÊ¹s© xîóÞ´ã=Í}~ffû]Àü¢èÆ~ùEÍÙJ|Ïff^9&:©ð;!Áô\ÂÌ±+Y#ÿéùcüVjè® Ê®tYff=Òfl¨¹ÂÃe¥j8D·[Ç¢"_ÄfjWÉÍÊfflÚ©¿í¹Îñ¹u£,?Å=ÜØÏäbÉfiS:æÉ§>#7®6¸Ï6LÐ±Äfl/fflùÿD¶pRÍÓÝÒð+*GÎÆØ÷ÿ6Û^2õ¬ÁÓ.þ´ 3³åòÝ°]íùÑf4tazfl¶åeN{x¨sÁëÞCÅ/8yªU5g$1{éÖ$Ò+3xæ=ÜD;ØÜ,}®Jh¿1hfJ]Ãßþ\ÊÙ8p&­ô-$;¡¹¹²=fflÓ²ø0ÍeÛYU h¦flbò~ÒêÝôl»ªuRnINíôÀÏÔfflfl¯¬ýSY#ãGi´±#ª½Ý"#ÎÃ+¬1³z^k°ú-<Áç© f. aÙ$9àíÅuÞêfis§ä |¦!ff*?´";¤Ìç;PÒ¨V¯Ô¥êÀõ³àuVqÙL²\{ÀóÎù@lffãsö#&ffÞ×'Ë¿áyz8!KÊjj;lÁéF­IOû<Æ*?6>Z7}0Sæ§}® ³ôrÁ^·ÝaZá|¸IYòEBÿá!²öÊffiV¡ê*¢qåôUI¤Ì¸²é¾ÿXffiot°o³ùÎÐ0Î2²`áu³·W²c,mí'N¹òm>ÔD¿"ùYÙ¯¾¸N¶q"xx£h imûÃ	V|×ÙÊ²=qÍËXÿ·gm°
+6q 3y½Îý6Î¥àQº.¤9«©»Þ°ä}êÔÞ C5ÒþtNh?
++õùfldTD÷ç$@êñ²M]ì\ÆíÛUÏÔÍ_ì88®w"w>Í¸­¹"¶ËHr=¯Jv@ÖßÇ^+oöàjÝ	¨£ffiª!XµB­ý¡â0zj°ZÏ¢yÀ§cÊuH?p.«ÓgÛºW%Hexy"Íß¹êße¡ýKqÒýÃÕIN.Áà[¡¯÷°j2ù,ýå¬*@wò
+å0x,Yß*8:	û²tû.vÖÙnr²³=Í¡@c$Ñ$áåÏ;7PÕÔÃífl2ãm0À¹ÉO#G{¼ýà»Ê£%/ùÒC"ªü\÷U¶
+	&/æÆóyö©
+ù2©°åÇoyEflCÅê>.¥hÞ¦·U¢W³ã.Ø{c¡"ºïý;ffl%®ZE©´µMèÝñ#ºGffl²¹Ï` ÑF+]>÷
+UÒ&Ÿž‘Ô¡‹ÇYHnffifleùyï“> 79ê€Ý±ÞîíöÂ#ÚÓÃª‘ûyóË¾èH93Y¿¶@xV@lÉ<í½/búölVÂÑÎzhfl-¢¸Ü±wY½Ê2%{._ZTï{L[: Àÿ17Am¶¶sÍØý-baÚ;yÌAø;VtÐ­[¤5¶ ©
+EÁÒß4ÍÆLæ¢eÈCö[ë£ú$±pGÔÃ×OêA}k]jy~÷>ÙúF|²ÐøÝ×ÚÂ7¯ã?m©epaì_ffiq°]A]8só|ÄytYsWBjMÄË£s¿Ë%°éÄ9{R\.UÆ:YD"C&Ñwàáð}ü¼
+ýCTN&ffl0=*ffiqÊ­´óØ~êãùæÖblÁÆÛyÌ×½Îf÷ù/Hb`*ÀN0¦å¬zÕò`ûwg6Ô:®HôoïDYªÖÏffl¸&%¥}Y»ªïÎdHðF|ÿ¢Ë^ÐçQÃî^I¼ëwâ}Ü^¹goV3ÔÈwËflãíÎµ¯	ñ&v@1Ó,Ò½èÇÄØÊfl÷0-ÿÌZ©ÅPö@'ûÃnÓ±n||PÑûly»+vs°hQfi*yxc'4æp^U9¢Ù¸t¼2$ÒÓè©:.Í{ÓYï0ÆÐrÖRVjèS§Ê0Bå9×vI.g.èÕÇþ¼ïQÆ
+Ûª fl:]Z±DËsÒÎäEëÇø%1- HL±ú¿fiqff¹2>º%=ÖSÎæ¿ÄêÊ@ëImÚeALÃw¬öøøp™¸®‹R5U¥sÑeBàeñ+Â[.aÞK¢üÊýÌEÀ|¾ Jh[Q¨Àø20·3\©ðì}ä#:ÍuzffãHdC0E°´Ä	ü?¦Ë#ÖØ&ùIfi¯lsrHyffl0^n¹Ô1I7·]Ï^1|ØakM[5}=}ájÕeQ¯°·Î4Þ$¿S@üÖ¡9¥e¢¤JJùÞø=q¹öfi³Õ²"£Na~XÝn¤Þè^g×&#©éN1RóJ¨ôÍQî&3iu]bÚ3âGà,*°á$­è«Ázt¿ätuàN²ó\	0øHsZ°ÐM5åëÙp¡TJôÿfi/{UÝ0,âg>ÛuYËði°+zrÜ?UÚ-íOZhøâøffl!ýh<q3ruKÛ{þ»flÜudõâEÀP§û¾ÔOVø<É©ñ÷ùZ|p>v<Ø8·Ò}+pæ [Ã xDåÈÐñÄ9Gfi ½gØkMF7ß2íÌVùåio¯ClÕùç÷à;2ºéWbÝ0©ÂàOÒZÑ
+URWURWURWURWGNU General Public License1.05URWURWGNU General Public LicenseURWURWNimbus Roman No9 L MediumNimbus Roman No9 LBold   >mÈ¢Í«ÀSÅ&Î?PURM|Êà[ÿ­õÑÄ2ÀfiffflÂÊ6h[Kóâ[úlÇ·v7$Âô8r³¿ÈYÂ.ÛqI­26
+¢#Ìcí%~2­§Pñry÷3Ã"Ë^Ù¶nPUüesKHöóD¬^!VhÙû!_ªÿÍ	ÞÉ·@â¨`UHaçË8\Ý¤+Äw?ç¥:èóª®Õ#ØôÈÄüÿ:ãºôVu,£UÊ}Á¡$ÓÉbF×msQ¤§Â¶>º¬¥öV[köP©fflÂ`j%ÓØýÇµé'5¸§×Ã¡åìIÓ_ß¥?D¶WÏµ¹MÊÕ£é[ßwJÐð¹É@r¹T@Ii¡r'Ó}*ußYÎf¤oO*3XMffiö¯0Ñ@dbÈåÅ4zc ¼²Ée¼úmuÉè.;µÝê¦×ô²K±èÓ9DeÐúéd¥¾7þ½ðÖ¿Òn2F¹µên9Û»ffl0|Á:P¯%ðÛ½xVPp{ "{.Ó ¾àôêr|?ÙÐÀ!|yÎþÔ;Gá÷®fl8éâs«¼!Ls~gcûoéí¼Ý¼ÏÊ,7Kª@¢7 ï<gý®$ØPÃÅKA6v[Àü{ªf£Ø{óh¹4¼off²d\<gõshwïi5lÞx#÷ô#k_ Û ©ÆffiÓÀ§y±òÍ.pt5nux*°G±U$0ÙÜÿ _VFÈ+KCªíè[»ñ®èU±.$BídTà[T1ãïü$oSnèäÚ5iLÇÄÓ£°uo j=n«¦¼¡PãØ¿ÊÝ#ærºdç¿ô[eT%É>"WQflÎú~öò«Á kH2ª¦WjP¾£óæYJNA®±NYffÒcý$	ñffiªv Ìkñ|ªAt¥C"ÇÕíÖ67swIÊær2jÌqø	ÌLøû§¸HJä°Hÿî^|}~çÝÊv7;Ñ__Ó­ÀÁpû]AU±4rµ §t*àc<3Èä6À¦ØÅq b UØÞluJaÅ[Ï*ßðöõRVl«À_5+ÍïZBUæmôT'ò®÷É!´mæ;lA:X&gÈ>¦¹õ5æaþïlx>Âè£sîòÓ¡CÖó<Ù0Ô0>- EX@v"Ñ³ffâ?¸üdL ×ÙW²·4ª¸*;öÞÙb{D½d¹ MPÝgkúfflxy[þ&n¶ÜE1NXêªp8ü1h«§qwýcØÞžF,c÷OV+êÙlývÀ½ØøóEø×c´;ÛAÓå@9bIO³mCbo³7'÷¾ÿÍ6µÅÕ¢´¢íå§UËÜÊbÇ ó##´­Í@c:þ$$ff§Nó­óÚ2¿QS­esS5ÖH¹{mò Fÿiýv4èë?+b0
+¯nk`<ffiHÓ8NLì°ëÚ[P¥" Ï2Çr t+Fè¢^1­c3&^=Í!ÔÛùÆ§/Ö´Â!"¯ÎaÐÜr·FÎÍºqBPû/êæYï=ÄzMd ² uÆ:ò¨¡ffi´¹r9ÙWff:py#½/.@øÒ®ÈÿìïðµÆôEwflgÊóæVöYÆ9ó÷ ò®¬yõPõdÔL¢e²3ëyÜi¡óç¡FrgEîÝÛQ°Éë45Ã.h Ö÷½fflÌÿ~Ð¥«ãÈÿ+¦µ°V¹¦3[Júá·ØCBkd7tÎô^flsèï@,·
+>]j¼¶©ço%xÁ;>1©°_aE[;©ªò½tBÓ³CÚ#ì{tñè£iÚ«3Ä@¦åf8lO  ¿'±AòáiÒéKÖçI Oïø	Õlfi ú©ºJR¡~Év9À¨TÕPõ`
+¨kÆ	JÕÐÇ#ÂÕ±J¶îA/TÞu³ì®²ÙñV2ã=y·æÉê}¬5OêvÑfflTðYÀ#F©®¢¦ÀÞåt9Úl5Ï9ÆÃàe~8áßôÈÂ#ªYfiä"p|°\¼¯Ã}Òúãj¢ pfflÇK97O%ïT÷óþQ3H£HÄ-y$­$JËÚÒffl·ÅÞÈhi½ä¸óæfl±®5ýÈ¼@ô¿fflÀ¢Ý³ä@²cÙ£Q¦¾ccÜïÒó²Qð\Nè%YÁ³´6õíÈ[$XÎÕÆËÏc´ý"I[~#,FdâÄ=ô¾8ÃK«;påÅffl,k­6b	¨ÅcÃwQá¯ìå.K5Ý½³Eó«Ò{ÉÆà³jff|ÌiRM¢uØÆøê"kDf¨¤a¦fflôÚ¸©mÌ%OR¢ot¡$¹HÌLP¨CL	Lø:Ù}ôUùÅ®bMí¢äëÆ!EU¨Y¼iz¼ñ*-3Î}PÒA×ÂSº+Tjõt9à Érl¤îeÍ[ÑwDÄAL;³ÛJø'·¢¨ýV;¦flä¤"ù¾¨ü$ÍºGPÌfi¡'IÒÕ÷!ð:Æø.gru5o¸êŸh"Kl/õ0ÍkÌ2ñ#û-Ž¯ªÃhÓJ5ÎM“Tj\ffiiñfG^<3aÈ©VþÖ*ÍÙ¸UZHi¾m²_u^
+åÇ|¨/ÉÉú¼ìF«\caÖP;úæT¯Q@Ö³­ïÛ¤â¿¼ÉßTìnU6ffiÍAL©#ÎÊùd6ÜÛ	öÚ,#fllg«Ôãn»ÆX;ãê
+d@Y3øf ðIÀQ¤gmêHôûÝ5ÛêáffiÊ¢âí¥µ7´<0-ÚN<aQ:]Aõ>·eË9×G<vEN
+'3ùá4+ÅVffP8~×y*aqO?@.ÔÀ"¸h/¹<¹`¢¨9JO'¤6ÙbÅ±¤ +I“±tdJoÎÞ]hY:J\â¢pñYÖG+·æw cTÇn]Iòµffi×¤ª,Þo'ùÇ¿3 ~Pú.9¥¦4vf3@³Àffó¸ªáø²DGü§Ââ,º¦Çü.7Ù]ÙZ24õfií
+'§ÑOQ¥#¸¼à¥3fÂ§Õ¢ôøwù×NAVÓµ0ÌöA©êÅJ·,º;"7flQZ÷5Áy[]âºÐì,¾ÌÃ{o¼£sô^v\-õuè¬Íùñ«Ê
+Lóýf6r0ÁgQvuJ&ñ5Yik
+µùÏýÄ­o26Ñï°ÈÃlP#ÊÓüîX3kÓF½ênv2	?g¯ÙfibDÇÄ~5ËEWb©må i½¡j½E®¼Þ"òõÜ->1û¼ý4ffiá^MmJê¦ÿÎÉ H[$fÞUb>
+¼´c¡Ýaxâ×ïÀFªXõÚÕ«NO.ì÷CðIÎ,K©ä7ñþN«|æ^©	Ù`Ã	æºûðI¸ü²"NÊY¾SáúÎêVÈe3OÎfiÉ·ÑÊÞgAô  6m>io1o÷ëxÕjÈ%ÔÐüTÌ9ßä¿Vfffflý2¹WQffÅËlÈ£Mà*ffl¢ÿj
+URWURWURWURWGNU General Public License1.05URWURWGNU General Public LicenseURWURWNimbus Roman No9 L Regular ItalicNimbus Roman No9 LRegular   ¨^šà!ßØê£»;KLä] “#{Õ	þMˆ	 ±î²6¬¨{Ÿöëæ¹”¦
+õÖ|ÌB½VwB57/
+pÉâûø[ùÍ>'ff4yglh®LAïÑñpbLf9Jhûü1ãÁxëÁ² õs­Ù×À¿Neš“³˜¬3`_ÿ˜ÇÐÚöíàìæ¤:zÖ¨&Ö©¡Ô]ffô;âÉ4ÈÈK>zùv¢¾rö:¶UícÚ\Üjäö!Ý*-Úö#-Kó¾á1n¹w¡ Ü¬´"Ôz~Ç®?4Ú¤Öt;ÃwI×íô³e¢õÎ-§¯f·S7*Èµò¸w]R#9X»ÊQå°6Qc²ÛqÉffí Ì¯fþ¨c:«¸BpÎ^KaÆÜÐÚµS¸Ñö2å õfi+èJffldÈS	¡·7æ[öS½ûY¦$üî5©;~'©¿13è'{ïÁÕ:,däÝò4«öýèUuçÔíÓhnT×u¨Fflöÿ{Ë
+Ì´®{íÜ½Jfiºª¸½q-vHAÄÙ>JÒDRØ6Ûã7ÙÌÑõ$$H°Àç£gocnÄ]Õâù:Ú5"`~÷¡ff¬á"WØ³|aü¶fflQOàÃñ7t]'Ý"AºfiÃ¬ôÂVffiÏg2UpUÒJcÿ@Ý:Ñu,³Éz©þü°§LË@ÐÀJßª9z¥\¼¼ý0ýÆà¥ì~dHDyÇ=c¤çfféÐSöI¨ädíG±2pëÇ3ð°eëÌs²ðoeAÚôºÍµ²ÉßF]CÓ
+åþ¶/Î7[éj#C]5q¯ÎÛ ¤Å³k õ'è¶ã|s*4 0éöÄ8»KS"a¨m*ü¯Þ]ó-´¢5Ìò$sh`æàe¤OÝføËèÍxFi´Çx{Ä5^X­XZ¸52wydpµî,Ðncnÿ/×í¶ãàÇ=8dÜ[éÿí¬¿	T7/ÛXxtvÁ‡t¡¬L¬BFo¡pŽXWp
+q§<lŸêá*Àƒ¼©,‰”¹Ç`LAÔî¿ÿèðvÐÃ´åè­@ÖÇ.ÁâÐORÑ»Lj¶£ö±f“K{$ªÐfflØ_LÏÅµë"Õø=jÏG¡ÖOíÜÅÁL'Z@¸úflö&Á/ÎG×Ä3¡öovâ"îó­ì,uHÒ­vÀ2g´úr¿}¾trÓÏ÷ $ò{µo¾iùxm Ü;MJDH8ÙÚ[­-Õãi%.ßuè}AÉAj9\É;ºbJ7ffis6é­¨ÕëG÷W¶Êfe`@fflù^Í§¢ãmZvc×õC<+Ìq.&ºñ5;MÆg³-lOäC 0I6á¼Î"[Âaó åæÌÐx×rÝ¸@~]ªuJõwt
+÷KvIZ©À£´¸&³lFøßúêy©°b'àÎýUÀ6¤¯~yÙ]Ö#è>ÁunDTuNõfI}ùI¬ùÓ§,¡ö¡|eÔ¨_IyÜ¤ÑF¾ffK¾ß/éË@Qê5cþjYÓäCØSï}¾¿~fbW$STlç+Í½'ÄO´6XtÌfl+Bäàk¾Ïè2†Å6ÇË¶‘†ff&åkÏÐ$ÆuRú©x3[rA"I<ÌMÓ§²I8ôàF7ffl-»_2	Rãu®uÇG<@-®¦Ñi¾©~±fløý<Õãñkã#méè U°ûrÍObUeèõËÇú&_Èrbj¥D­ë¶fi×^¥ö0}ú4åñB».èffl¿ü2¬‚CŸ ËÏS¨!õ°½‘8ûÉï
+däà¼ýftá¡ÿ\ ûM	Zfl ÀRëµD;ºlßýo£²Åfi`J-zÉ.sóKÖxº	.ïríVÝuéxLWùà~fl ãzZùúsE±A¢¤ËÏ·¶ì]îåy±G{}6¸_NSª96B&¤NÓÂ Çú*\"kxæ¬aRX+fiNßfiãÑF3ð¥ûuØ4»Õy{ôé½r	IÑO¨ØåB+ºó¡w0õcÉºË×¿ðCZ{sîäù<Ã²¦n¦¢ÙÙì¾î9×³gÅIYÑºâ	ffiçeg²½ko¡.C÷
+\Ø¾m8} t~l!f."¨rÃtÇ'ÎGÈ°URiéXçJ"<iKú
+È'jºCÅÞ³d€Ð…}~rE1`$ ü×Ïy×l­âï«tÛ·'ª*´ÚªéæÁ§ßð¨ðdJùófiUGÖ¬x¦Ï-0ç4í­ëú7-:9ÓëËÞ@ÂÂýöE.¹ºyDb½R7	fiêKHG î<ºJ°·ài­méWÇ2·¼ÂÛ>v‡ S³ÉüL!Ø¬Ù÷6Ùž¨&

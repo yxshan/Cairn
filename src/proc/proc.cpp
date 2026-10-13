@@ -1,0 +1,366 @@
+#include <kernel/arch/mem.hpp>
+#include <kernel/lib/console.hpp>
+#include <kernel/arch/riscv64/pte.hpp>
+#include <kernel/proc/proc.hpp>
+#include <kernel/vm/elf.hpp>
+
+namespace kernel::proc {
+
+namespace {
+
+using lib::usize;
+using lib::u64;
+
+struct Proc {
+    Snapshot  snap{};             // 含 `vm::Address_space`
+    cap::Space caps{};            // ★ **每个进程一张能力表**
+    File_desc fds[Max_fds]{};     // fd 3..7 是文件；0/1/2 留给标准流
+    bool      used = false;
+};
+
+/* F4 的单一命名的所有者 */
+constinit Proc g_procs[Max_procs]{};
+constinit Pid       g_next_pid = 1;
+constinit lib::usize g_last_inherit = 0;   // 最近一次继承复制了多少槽位
+
+[[nodiscard]] Proc* at(Pid pid) noexcept
+{
+    if (pid == No_pid || pid > Max_procs) { return nullptr; }
+    auto& p = g_procs[pid - 1];
+    return p.used ? &p : nullptr;
+}
+
+} // namespace
+
+Pid current() noexcept
+{
+    return static_cast<Pid>(tcb::user_data(tcb::current()));
+}
+
+void bind(tcb::Id entity, Pid pid) noexcept { tcb::set_user_data(entity, pid); }
+
+lib::Optional<Snapshot> get(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    if (p == nullptr) { return lib::Optional<Snapshot>{}; }
+    return lib::Optional<Snapshot>{ p->snap };
+}
+
+void update(Pid pid, Snapshot const& s) noexcept
+{
+    auto* p = at(pid);
+    if (p != nullptr) { p->snap = s; }
+}
+
+namespace {
+
+Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va,
+                  u64 trap_stack_pa, cap::Space* seed) noexcept
+{
+    for (usize i = 0; i < Max_procs; ++i) {
+        if (g_procs[i].used) { continue; }
+
+        g_procs[i].used = true;
+        if (seed != nullptr) { g_procs[i].caps = *seed; }
+
+        g_procs[i].snap = Snapshot{};
+        g_procs[i].snap.pid = static_cast<Pid>(i + 1);
+        g_procs[i].snap.parent = parent;
+        g_procs[i].snap.state = State::Live;
+        g_procs[i].snap.entry = entry;
+        g_procs[i].snap.stack_top = stack_top;
+        g_procs[i].snap.frame_va = frame_va;
+        g_procs[i].snap.trap_stack_pa = trap_stack_pa;
+        g_procs[i].snap.as = as;
+
+        g_next_pid = static_cast<Pid>(i + 2);
+        const Pid me = g_procs[i].snap.pid;
+
+        /* 给自己铸造一份 `Cap<Process, Signal|Wait>` ——
+         * 自送信号（`raise`）与将来 `wait` 自己的子进程都要用它。
+         * **铸造即持有**（C1：没有环境权限，能力只能被铸造出来）。 */
+        if (seed != nullptr) {
+            const auto self = seed->create<Process_obj, lib::GAll, Process_obj::full()>(me);
+            if (self.has_value()) { g_procs[i].snap.self_cap = self.value().id(); }
+        }
+        return me;
+    }
+    return No_pid;
+}
+
+} // namespace
+
+Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va,
+                 u64 trap_stack_pa) noexcept
+{
+    /* 子进程的能力空间先空着（随后由 `inherit_caps` 填），所以这里传 nullptr */
+    const Pid child = create_common(parent, as, entry, stack_top, frame_va, trap_stack_pa, nullptr);
+    if (child == No_pid) { return No_pid; }
+
+    auto* chi = at(child);
+
+    /* ① 子进程自己的那份 `Cap<Process, Signal|Wait>`（自送信号用） */
+    if (chi != nullptr) {
+        const auto self = chi->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
+        if (self.has_value()) { chi->snap.self_cap = self.value().id(); }
+    }
+
+    /* ② ★ **父进程对子进程的能力** —— `kill` / `wait4` 的授权依据（S5.3 第 647 行）。
+     *    铸进**父进程**的空间里，槽位记在子进程的记录上。 */
+    auto* par = at(parent);
+    if (par != nullptr && chi != nullptr) {
+        const auto c = par->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
+        if (c.has_value()) { chi->snap.parent_cap = c.value().id(); }
+    }
+    return child;
+}
+
+bool has_children(Pid parent) noexcept
+{
+    for (usize i = 0; i < Max_procs; ++i) {
+        if (g_procs[i].used && g_procs[i].snap.parent == parent) { return true; }
+    }
+    return false;
+}
+
+Pid create_root(vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va, u64 trap_stack_pa,
+                cap::Space& caps) noexcept
+{
+    return create_common(No_pid, as, entry, stack_top, frame_va, trap_stack_pa, &caps);
+}
+
+/* ★★ ADR-0012 的另一半在**这一行**兑现：
+ *    继承（C2 途径 ①）**不要求 `Transfer`**。 */
+void inherit_caps(Pid parent, Pid child) noexcept
+{
+    auto* par = at(parent);
+    auto* chi = at(child);
+    if (par == nullptr || chi == nullptr) { return; }
+    const auto before = chi->caps.live_count();
+    par->caps.inherit_into(chi->caps);
+    g_last_inherit = chi->caps.live_count() - before;
+}
+
+lib::usize last_inherit_count() noexcept { return g_last_inherit; }
+
+lib::Optional<File_desc> fd_get(Pid pid, lib::u64 fd) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || fd >= Max_fds) { return lib::Optional<File_desc>{}; }
+    return lib::Optional<File_desc>{ p->fds[fd] };
+}
+
+void fd_set(Pid pid, lib::u64 fd, File_desc d) noexcept
+{
+    auto* p = at(pid);
+    if (p != nullptr && fd < Max_fds) { p->fds[fd] = d; }
+}
+
+
+lib::u32 take_pending(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr) { return 0; }
+    const lib::u32 ready = p->snap.sig.pending & ~p->snap.sig.blocked;
+    for (lib::u32 s = 1; s < Nsig; ++s) {
+        if ((ready & (1u << s)) != 0) {
+            p->snap.sig.pending &= ~(1u << s);
+            return s;
+        }
+    }
+    return 0;
+}
+
+void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_restorer) noexcept
+{
+    out_handler = Sig_dfl;
+    out_restorer = 0;
+    auto* p = at(pid);
+    if (p == nullptr || sig == 0 || sig >= Nsig) { return; }
+    out_handler  = p->snap.sig.handler[sig];
+    out_restorer = p->snap.sig.restorer[sig];
+}
+
+void set_handler(Pid pid, lib::u32 sig, lib::u64 handler, lib::u64 restorer) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || sig == 0 || sig >= Nsig || sig_uncatchable(sig)) { return; }
+    p->snap.sig.handler[sig] = handler;
+    p->snap.sig.restorer[sig] = restorer;
+}
+
+void set_blocked(Pid pid, lib::u32 set, lib::u32 how) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr) { return; }
+    if (how == 0)      { p->snap.sig.blocked |= set; }       // SIG_BLOCK
+    else if (how == 1) { p->snap.sig.blocked &= ~set; }      // SIG_UNBLOCK
+    else               { p->snap.sig.blocked = set; }        // SIG_SETMASK
+
+    /* `SIGKILL`/`SIGSTOP` **不可阻塞**（Linux 语义） */
+    p->snap.sig.blocked &= ~((1u << 9) | (1u << 19));
+}
+
+lib::u32 blocked_of(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    return p == nullptr ? 0 : p->snap.sig.blocked;
+}
+
+bool raise_signal(Pid pid, lib::u32 sig) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || sig == 0 || sig >= Nsig) { return false; }
+    p->snap.sig.pending |= (1u << sig);
+    return true;
+}
+
+lib::Optional<lib::Slot_id> signal_cap_for_child(Pid parent, Pid child) noexcept
+{
+    auto* chi = at(child);
+    if (chi == nullptr) { return lib::Optional<lib::Slot_id>{}; }
+    if (chi->snap.parent != parent) { return lib::Optional<lib::Slot_id>{}; }
+    if (chi->snap.parent_cap.index >= cap::Slot_count) { return lib::Optional<lib::Slot_id>{}; }
+    return lib::Optional<lib::Slot_id>{ chi->snap.parent_cap };
+}
+
+lib::Optional<lib::Slot_id> self_signal_cap(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || p->snap.self_cap.index >= cap::Slot_count) {
+        return lib::Optional<lib::Slot_id>{};
+    }
+    return lib::Optional<lib::Slot_id>{ p->snap.self_cap };
+}
+
+Pid find_child(Pid parent, Pid wanted) noexcept
+{
+    for (usize i = 0; i < Max_procs; ++i) {
+        const auto& p = g_procs[i];
+        if (p.used && p.snap.parent == parent && p.snap.pid == wanted) { return wanted; }
+    }
+    return No_pid;
+}
+
+void mark_signalled(Pid pid, lib::u32 sig) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr) { return; }
+    p->snap.state = State::Zombie;
+    p->snap.killed_by = sig;
+    p->snap.exit_code = 0;
+}
+
+lib::u64 exit_status_of(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    if (p == nullptr) { return 0; }
+    /* POSIX 的 wait 状态：被信号杀死 ⇒ 低 7 位是信号号；正常退出 ⇒ 码在 8..15 位 */
+    return p->snap.killed_by != 0 ? static_cast<lib::u64>(p->snap.killed_by & 0x7F)
+                                  : (p->snap.exit_code << 8);
+}
+
+cap::Space& space_of(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    /* 没有这个进程时返回一个**空的空间**（不是野引用）—— 调用方对它的
+     * `usable_raw` 一律为假，于是"权限不足"自然地成为结果。 */
+    static cap::Space g_empty{};
+    return p != nullptr ? p->caps : g_empty;
+}
+
+lib::usize live_slots(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    return p != nullptr ? p->caps.live_count() : 0;
+}
+
+bool has_object(Pid pid, u64 object, cap::Kind kind) noexcept
+{
+    const auto* p = at(pid);
+    return p != nullptr && p->caps.has_object(object, kind);
+}
+
+lib::Result<vm::Address_space, vm::Map_err>
+copy_user_pages(vm::Address_space const& src) noexcept
+{
+    auto fresh = vm::create_user_address_space();   // 非 const：下面要用它的可变引用      // 新根表 + 克隆内核半张
+    if (!fresh.has_value()) {
+        return lib::Result<vm::Address_space, vm::Map_err>{ lib::unexpected(fresh.error()) };
+    }
+    vm::Address_space out = fresh.value();
+
+    for (u64 va = 0; va < vm::USER_LIMIT; va += vm::PAGE_SIZE) {
+        const auto pte = vm::pte_at(src, va);
+        if (!pte.has_value()) { continue; }                  // 没映射的页不复制
+        const u64 flags = pte.value();
+
+        const auto nf = vm::alloc_frame();
+        if (!nf.has_value()) {
+            return lib::Result<vm::Address_space, vm::Map_err>{
+                lib::unexpected(vm::Map_err::No_frame) };
+        }
+        arch::copy_page_pa(nf.value().raw, arch::pte_pa(flags));
+
+        const vm::Map_flags mf{ true,
+                                arch::pte_is_writable(flags),
+                                arch::pte_is_executable(flags),
+                                arch::pte_is_user(flags) };
+        const auto m = vm::map(out, va, nf.value(), mf);
+        if (!m.has_value()) {
+            vm::free_frame(nf.value());
+            return lib::Result<vm::Address_space, vm::Map_err>{ lib::unexpected(m.error()) };
+        }
+    }
+
+    /* 分配状态也要跟着走（子进程的 brk 从父进程那里接着长） */
+    out.brk = src.brk;
+    out.mmap_top = src.mmap_top;
+    return lib::Result<vm::Address_space, vm::Map_err>{ out };
+}
+
+void free_user_pages(vm::Address_space& as) noexcept
+{
+    for (u64 va = 0; va < vm::USER_LIMIT; va += vm::PAGE_SIZE) {
+        const auto pte = vm::pte_at(as, va);
+        if (!pte.has_value()) { continue; }
+        const u64 pa = arch::pte_pa(pte.value());
+        (void)vm::unmap(as, va);
+        if (pa != 0) { vm::free_frame(vm::Phys_addr{ pa }); }
+    }
+}
+
+void mark_zombie(Pid pid, u64 code) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr) { return; }
+    p->snap.state = State::Zombie;
+    p->snap.exit_code = code;
+}
+
+lib::Optional<Pid> find_zombie_child(Pid parent) noexcept
+{
+    for (usize i = 0; i < Max_procs; ++i) {
+        const auto& p = g_procs[i];
+        if (p.used && p.snap.parent == parent && p.snap.state == State::Zombie) {
+            return lib::Optional<Pid>{ p.snap.pid };
+        }
+    }
+    return lib::Optional<Pid>{};
+}
+
+void reap(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || p->snap.state != State::Zombie) { return; }
+    free_user_pages(p->snap.as);
+    if (p->snap.trap_stack_pa != 0) {
+        vm::free_frame(vm::Phys_addr{ p->snap.trap_stack_pa });
+    }
+    p->snap = Snapshot{};
+    p->caps.clear();          // 原地清空（不能用 `= Space{}`，栈装不下）
+    for (usize i = 0; i < Max_fds; ++i) { p->fds[i] = File_desc{}; }
+    p->used = false;
+}
+
+} // namespace kernel::proc
