@@ -21,24 +21,31 @@ namespace kernel::proc {
 
 using Pid = lib::u32;
 inline constexpr Pid No_pid = 0;
-inline constexpr lib::usize Max_procs = 6;
+/* ★ P0-3：进程表的容量。
+ * 依据【一手】：`a|b|c` 就是 3 个子进程 + shell + init = 5 个执行体，而旧值 6
+ * **已经贴上限**；再加上"父不 `wait` 的僵尸"这条既有泄漏，busybox 反复 fork
+ * 会很快耗尽。`Proc` ≈ 9 KiB（其中 `cap::Space` 按值 256×32 B = 8 KiB），
+ * 16 个 ⇒ `.bss` ≈ 145 KiB —— 在 512 MiB 的机器上无关紧要。 */
+inline constexpr lib::usize Max_procs = 16;
 
 /* ★ **trap 栈的页数**（进程陷入内核后**实际使用**的那个栈）。
  *
- * 为什么不能是 1 页：`arch_trap_entry` 把 `sp` 放在 `ttop - 272`（`Trap_frame`），
+ * 为什么不能是 1 页（数字按 ADR-0020 之后的 544 B 帧，用最终二进制重量过）：
+ * `arch_trap_entry` 把 `sp` 放在 `ttop - sizeof(Trap_frame)`（544 B），
  * 之后 execve 路径的实测最深调用链是
- *   `arch_trap_entry` 272 + `arch_dispatch_trap` 16 + `on_user_ecall` 2432 +
- *   `exec_into` 1584 + `vm::load_elf` 256 + `vm::alloc_frame` 16 = **4576 B**，
- * 而 1 页只有 `4096 B` ⇒ execve 期间会**越界 480 B**、写穿 trap 栈页，
- * 落进它下面那一物理相邻帧（可能是页表帧、别的进程的栈）。2 页 ⇒ 8192 B（余量 3616 B）。
- * `exec_into` 里另有**水位自检**（KASSERT），把"够不够"变成每次 execve 都查的不变式。
+ *   `arch_trap_entry` 544 + `arch_dispatch_trap` 16 + `on_user_ecall` ≈2976 +
+ *   `exec_into` 1584 + `vm::load_elf` 256 + `vm::alloc_frame` 16 = **5392 B**，
+ * 而 1 页只有 `4096 B` ⇒ execve 期间会**越界 1296 B**、写穿 trap 栈页，
+ * 落进它下面那一物理相邻帧（可能是页表帧、别的进程的栈）。2 页 ⇒ 8192 B（余量 2800 B）。
+ * `exec_into` 里另有**水位自检**（KASSERT，判据写成 `+ sizeof(arch::Trap_frame)`），
+ * 把"够不够"变成每次 execve 都查的不变式。
  *
  * 另一个约束：这几页必须**物理连续**（入口按 VA 连续递减压栈，直映射是恒等的），
  * 所以分配一律走 `vm::alloc_frame_run`，不能逐帧 `alloc_frame`。 */
 inline constexpr lib::usize Trap_stack_pages = 2;
 
 /* 一个进程的 trap 栈栈顶（direct-map VA）。
- * `arch_enter_user` 要求帧放在 `trap_stack_top(...) - 272`（`sizeof(Trap_frame)`）处。 */
+ * `arch_enter_user` 要求帧放在 `trap_stack_top(...) - sizeof(Trap_frame)` 处。 */
 [[nodiscard]] inline lib::u64 trap_stack_top(vm::Phys_addr base) noexcept
 {
     return vm::direct_kva(base.raw) + Trap_stack_pages * vm::PAGE_SIZE;
@@ -47,15 +54,18 @@ inline constexpr lib::usize Trap_stack_pages = 2;
 enum class State : lib::u8 { Unused = 0, Live, Zombie };
 
 /* 按值取的快照（F10：不把裸指针放出模块）。 */
-inline constexpr lib::u64 Max_fds = 8;
+/* ★ P0-3：fd 表容量。旧值 8（0/1/2 保留 ⇒ **只有 5 个可用**）连
+ * `sh` 的一条两段管道（0/1/2 + 两个管道端 = 5~7）都不够。 */
+inline constexpr lib::u64 Max_fds = 32;
 
 /* 一个打开的文件（v1 只读）。**存归档条目偏移**而不是裸指针 ——
  * `Snapshot` 会按值跨模块传出，裸指针会违反 F10。 */
 struct File_desc {
-    bool         used   = false;   // F14
-    lib::u8      kind   = 0;       // 0=未用 1=文件(fs 条目) 2=通道端(ipc 下标)
-    lib::u64     offset = 0;       // 文件的读位置
-    lib::u64     object = 0;       // 对象标识（`fs` 条目偏移 / `ipc` 通道下标）
+    bool         used    = false;  // F14
+    lib::u8      kind    = 0;      // 0=未用 1=文件(fs 条目) 2=通道端(ipc 下标) 3=目录
+    bool         cloexec = false;  // ★ B3-1：`O_CLOEXEC`/`FD_CLOEXEC`（`dup3`/`fcntl`）
+    lib::u64     offset  = 0;      // 文件的读位置
+    lib::u64     object  = 0;      // 对象标识（`fs` 条目偏移 / `ipc` 通道下标）
     lib::Slot_id cap{};            // ★ **后端的能力**（C5：fd 是能力的视图）
 };
 

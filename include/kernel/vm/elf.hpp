@@ -28,6 +28,7 @@ enum class Elf_err : lib::u8 {
     Overlap,          // 段与段重叠
     Bad_align,        // vaddr 与 offset 的页内偏移不一致
     Image_overlaps_stack,   // ★ 镜像末端会压到用户栈窗口（`>= USER_STACK_BASE`）
+    Image_too_large,        // ★ 镜像超过 `USER_IMAGE_MAX`（与栈基址**解耦**的那个上限）
     No_frame,
     Map_failed,
 };
@@ -69,7 +70,15 @@ parse_elf_phdr(lib::Span<const lib::u8> img, Elf_header const& h, lib::usize ind
 
 struct Loaded {
     lib::u64 entry = 0;       // F14
-    lib::u64 end   = 0;       // 装载后的最高地址（供 `brk` 起点参考）
+    lib::u64 end   = 0;       // 装载后的最高地址（向上取整到页；供 `brk` 起点参考）
+
+    /* ★ P0-2：`auxv` 需要的三项（libc 起动读它；glibc 静态**必需** `AT_PHDR`）。
+     * `phdr` 是**用户地址空间里**程序头表的 VA：
+     * 取首个 `PT_LOAD` 的 `vaddr - offset`（= 映像的装入基址）再加 `e_phoff`。
+     * 实测本仓库那份 busybox：基址 `0x1'0000`、`e_phoff = 64` ⇒ `AT_PHDR = 0x1'0040`。 */
+    lib::u64 phdr  = 0;       // F14
+    lib::u64 phnum = 0;       // F14
+    lib::u64 phent = 0;       // F14（`e_phentsize`）
 };
 
 /* 把 `img` 里的 PT_LOAD 段装进 `as`。**会分配帧并映射**（U=1）。 */

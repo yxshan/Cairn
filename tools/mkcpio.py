@@ -6,7 +6,7 @@
   · 格式只有两种记录（头 + 数据），头 110 字节
   · 它是**真实世界在用的**格式，不是为本项目发明的
 
-用法：mkcpio.py <输出文件> <路径=源文件>...
+用法：mkcpio.py <输出文件> <路径=源文件[@八进制权限]>...
 """
 import sys, os
 
@@ -34,10 +34,21 @@ def main() -> int:
     ino = 1
     for spec in sys.argv[2:]:
         path, src = spec.split("=", 1)
+        # ★ 可执行位按**显式驱动位**：`path=src[@八进制权限]`。
+        #   旧规则是 `src.endswith(".elf")`，于是 `user/busybox`（无后缀、但确实是可执行文件）
+        #   会进归档成 0644 —— `ls -l` 的权限段与 ADR-0014 的 `st_mode` 合成会被它带偏
+        #   （t2 的取得审计与 B3 §P0-8 都点了这一条）。
+        #   默认仍然是 `.elf` ⇒ 0755、其余 ⇒ 0644，所以既有条目一个都没变。
+        mode_oct = None
+        if "@" in src:
+            src, mode_oct = src.rsplit("@", 1)
         with open(src, "rb") as f:
             data = f.read()
-        # 可执行文件给 0755，其余 0644
-        mode = 0o100755 if src.endswith(".elf") else 0o100644
+        if mode_oct is not None:
+            perm = int(mode_oct, 8)
+        else:
+            perm = 0o755 if src.endswith(".elf") else 0o644
+        mode = 0o100000 | perm                     # S_IFREG
         blobs.append(entry(path, data, mode, ino))
         ino += 1
     blobs.append(entry("TRAILER!!!", b"", 0, 0))

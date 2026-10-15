@@ -76,8 +76,11 @@ extern "C" void _start(long argc, char** argv) noexcept
         usr::write_str("brk shrink FAILED\n"); (void)usr::sys1(usr::Nr_exit, 5);
     }
 
-    /* ③ 越界的 `brk` 必须**返回原值**（判据："耗尽时 brk → 原值"） */
-    if (usr::sys1(usr::Nr_brk, static_cast<u64>(b0) + 8 * 1024 * 1024) != b0) {
+    /* ③ 越界的 `brk` 必须**返回原值**（判据："耗尽时 brk → 原值"）。
+     * ★ V14 重排（`vm/addr.hpp`）：堆区间从 `[1 MiB, 4 MiB)` 变成 `[32 MiB, 64 MiB)`
+     *   —— 旧的 `+8 MiB` 探针在新布局里**是合法的**，于是这条判据会假失败。
+     *   改成 `+64 MiB`：它超出堆区间（32 MiB 宽）⇒ 必须失败，判据的语义不变。 */
+    if (usr::sys1(usr::Nr_brk, static_cast<u64>(b0) + 64 * 1024 * 1024) != b0) {
         usr::write_str("brk overshoot FAILED\n"); (void)usr::sys1(usr::Nr_exit, 6);
     }
 

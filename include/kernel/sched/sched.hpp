@@ -11,7 +11,7 @@
 
 namespace kernel::sched {
 
-inline constexpr lib::usize Max_entities = 8;
+inline constexpr lib::usize Max_entities = 16;   // ★ P0-3：8（含 idle）装不下 `a|b|c` + shell + init
 
 /* 把**当前上下文**登记为 idle（引导流程本身就是一个执行体）。
  * 必须在任何 `spawn` 之前调用一次。 */

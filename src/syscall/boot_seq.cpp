@@ -280,14 +280,18 @@ struct User_run {
     const auto stop = vm::map_user_stack(as.value());
     if (!stop.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
 
-    /* trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 272 字节
+    /* trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 `sizeof(Trap_frame)` 字节
      * （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。 */
     const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
     if (!tstack.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
     const u64 ttop     = proc::trap_stack_top(tstack.value());
-    const u64 frame_va = ttop - 272;
+    const u64 frame_va = ttop - sizeof(arch::Trap_frame);
 
-    const u64 sstatus_user = (arch::read_sstatus() & ~(1ull << 8)) | (1ull << 5);   // SPP=0，SPIE=1
+    /* ★ ADR-0020：`sstatus_user` **显式**带 FS = Dirty(3)。
+     *   不这么写就得依赖"boot.S 置的 FS 会沿 sstatus 传播到这里"这个隐式链条；
+     *   而 U 态一旦 FS=Off，用户的第一条 FP 指令就是非法指令（busybox 是硬浮点）。 */
+    const u64 sstatus_user = ((arch::read_sstatus() & ~(1ull << 8)) | (1ull << 5))
+                             | (3ull << 13);                                         // SPP=0，SPIE=1，FS=Dirty
     arch::store_u64(frame_va + 16,  stop.value());
     arch::store_u64(frame_va + 256, loaded.value().entry);
     arch::store_u64(frame_va + 264, sstatus_user);
@@ -297,6 +301,14 @@ struct User_run {
     arch::store_u64(frame_va + 80, 0);
     arch::store_u64(frame_va + 88, 0);
     arch::store_u64(frame_va + 96, 0);
+    /* ★★ ADR-0020 第三处最容易漏的地方：**FP 区必须显式清零**。
+     *   `vm::alloc_frame_run` 从**不清零**它拿到的帧（`src/vm/phys.cpp:35-47`），
+     *   所以不清的话，引导起的第一个进程读到的是**上一个使用者**（可能是页表、可能是
+     *   内核栈）留在那 272 字节里的残值。`boot_seq` 的既有纪律就是"入口寄存器明确置 0"，
+     *   FP 区同理 —— 而且 `exec_into`（POSIX：execve 重置 FP）也遵守同一条。 */
+    for (lib::u64 off = 272; off < 544; off += 8) {
+        arch::store_u64(frame_va + off, 0);
+    }
 
     /* 登记成**进程**（能力空间以引导空间为种子） */
     const auto pid = proc::create_root(as.value(), loaded.value().entry, stop.value(),

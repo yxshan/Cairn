@@ -8,8 +8,8 @@
  *   > 非子进程 → `ESRCH`；`kill(-1, sig)` = 对持有 `Signal` 权利者广播（ADR-0013）
  * 所以 `kill` **不是**"谁都能给谁发信号" —— 它过能力（C1）。
  *
- * **投递机制**：见 `sig_return_size()` 的说明 —— 保存的上下文**就是一个 `Trap_frame`**
- * （272 字节），所以 `rt_sigreturn` 只是把它整份抄回活动帧。
+ * **投递机制**：见 `sig_context_size()` 的说明 —— 保存的上下文**就是一个 `Trap_frame`**
+ * （`sizeof` = 544 字节，含 FP；ADR-0020），所以 `rt_sigreturn` 只是把它整份抄回活动帧。
  *
  * **`rt_sigreturn` 是信号返回的唯一路径**（S5.3 第 633 行原文）。*/
 
@@ -77,9 +77,9 @@ struct Signal_state {
     lib::u64 restorer[Nsig]{};              // `SA_RESTORER` 给的用户蹦床
 };
 
-/* 保存的上下文**与 `Trap_frame` 同形**（272 字节）。
+/* 保存的上下文**与 `Trap_frame` 同形**（`sizeof(arch::Trap_frame)` = 544 B；ADR-0020）。
  * 于是 `rt_sigreturn` 不需要任何地址换算 —— 整份抄回去就行。 */
-[[nodiscard]] constexpr lib::u64 sig_context_size() noexcept { return 272; }
+[[nodiscard]] constexpr lib::u64 sig_context_size() noexcept { return 544; }
 
 /* 该信号的**默认动作**：真 = 终止进程。 */
 [[nodiscard]] constexpr bool sig_default_terminates(lib::u32 sig) noexcept

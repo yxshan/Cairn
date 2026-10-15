@@ -324,4 +324,30 @@ bool is_mapped(Address_space const& as, lib::u64 va) noexcept
     return pte_at(as, va).has_value();
 }
 
+/* ★ P0-6：用户指针校验（"用户给了地址"的唯一闸门）。
+ * 见 `address_space.hpp` 的说明 —— 旧实现只查"数值在窗口内"，而那对内核页毫无约束。
+ *
+ * ⚠️ **必须走已安装的那个用户地址空间**（`g_user`），不能用 `current_address_space()`：
+ *    后者返回的是**引导根表**（`boot_root_pa`），里面根本没有用户的叶 PTE ⇒
+ *    每页都查不到 ⇒ 它对一切用户指针都返回 false（实测：init 的第一次 `write` 就被
+ *    判成 `-EFAULT`，整个用户态静默失败）。`code` 里"当前地址空间"这个词在本模块里
+ *    有两个含义（引导页表 vs 已安装的用户空间），这里要的是后者。 */
+bool user_ok(lib::u64 uva, lib::u64 len, bool write) noexcept
+{
+    if (len == 0) { return true; }                       // 零长度：不触碰任何页
+    if (uva + len < uva) { return false; }                // 回绕
+    if (!in_user_window(uva) || !in_user_window(uva + len - 1)) { return false; }
+    if (!g_user_installed || g_user.root.raw == 0) { return false; }
+
+    const lib::u64 beg = align_down_page(uva);
+    const lib::u64 end = align_up_page(uva + len);
+    for (lib::u64 p = beg; p < end; p += PAGE_SIZE) {
+        const auto leaf = pte_at(g_user, p);
+        if (!leaf.has_value()) { return false; }                           // 未映射
+        if (!arch::pte_is_user(leaf.value())) { return false; }             // ★ U=0 ⇒ 内核页，拒绝
+        if (write && !arch::pte_is_writable(leaf.value())) { return false; }
+    }
+    return true;
+}
+
 } // namespace kernel::vm

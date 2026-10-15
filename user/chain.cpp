@@ -11,13 +11,27 @@
  * 所以"同一进程连续两次 execve"是能真正区分"1 页 trap 栈"与"够用的 trap 栈"的判据。
  *
  * 参数**原样转发**给 echo（`init` 给的 argv 就是 `{"echo", "hello-from-execve"}`），
- * 于是 echo 的 argv 门禁判据在两次 execve 之后仍然成立。*/
+ * 于是 echo 的 argv 门禁判据在两次 execve 之后仍然成立。
+ *
+ * ★ t6 追加：本程序还承担 **ADR-0020 的第 ④ 条判据 —— "execve 重置浮点环境"**。
+ *   `/bin/fp` 是**带着 `f8 = 42.0`** 来 execve 的（POSIX：exec 必须重置 FP），
+ *   所以这里在 `_start` 的第一句就读 f8：**必须是 0**。
+ *   判据在 `chain` 里而不是在 `fp` 里，是因为"重置"这件事只能由**被 exec 出来的
+ *   新映像**观察 —— 同一个映像没法证明自己是从零开始的。*/
 
 #include "sys.hpp"
 
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
+
+    /* ★ ADR-0020 ④：被 execve 出来的新映像，f8 必须是 0。 */
+    const u64 f8 = usr::fp_read_f8();
+    usr::write_str("chain: fp: execve reset f8=");
+    usr::write_hex(f8);
+    /* 注意：这一句 `write_str` 本身是一次 trap —— 若 FP 保存/恢复把 f8 弄丢，
+     * 下一次读也会露出来。这里读**一次**就够判别"exec 有没有重置"。 */
+    usr::write_str(f8 == 0 ? " -> RESET OK\n" : " -> BAD: execve did not reset FP\n");
 
     usr::write_str("chain: 第 1 个镜像；现在做第 2 次 execve -> /bin/echo\n");
 

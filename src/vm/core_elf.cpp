@@ -61,6 +61,21 @@ constexpr lib::Result<Elf_header, Elf_err> parse_elf_header_impl(lib::Span<const
     return lib::Result<Elf_header, Elf_err>{ h };
 }
 
+/* ★ `memsz < filesz` **只对 PT_LOAD 是错误**。
+ *   实测踩到（t6，那份 busybox）：它的 `PT_RISCV_ATTRIBUTES`（type 0x70000003）是
+ *   `filesz = 0x57 / memsz = 0` —— 非装载段的 `p_memsz` 不参与语义（Linux 只看
+ *   PT_LOAD/PT_TLS 的它），对着它做一致性检查会让**整个映像**回 `Truncated`，
+ *   而日志里只有一句 "ELF 装载失败 err=0"，完全看不出是这个原因。
+ *   （主机侧复现脚本：用本仓的 `core_cpio.cpp` + `core_elf.cpp` 直接解析
+ *     `build/initramfs.cpio` 里 `/bin/busybox` 的那一段 —— phdr[0] 就是它。） */
+[[nodiscard]] constexpr bool memsz_filesz_ok(Elf_segment const& s) noexcept
+{
+    return !(s.type == Pt_load && s.memsz < s.filesz);
+}
+static_assert(memsz_filesz_ok(Elf_segment{ .type = Pt_load, .filesz = 0, .memsz = 0 }));
+static_assert(memsz_filesz_ok(Elf_segment{ .type = 0x70000003u, .filesz = 0x57, .memsz = 0 }));
+static_assert(!memsz_filesz_ok(Elf_segment{ .type = Pt_load, .filesz = 0x30, .memsz = 0x10 }));
+
 constexpr lib::Result<Elf_segment, Elf_err>
 parse_elf_phdr_impl(lib::Span<const lib::u8> img, Elf_header const& h, lib::usize index) noexcept
 {
@@ -77,7 +92,7 @@ parse_elf_phdr_impl(lib::Span<const lib::u8> img, Elf_header const& h, lib::usiz
     s.filesz = rd_u64(img, at + 0x20);
     s.memsz  = rd_u64(img, at + 0x28);
 
-    if (s.memsz < s.filesz) {
+    if (!memsz_filesz_ok(s)) {
         return lib::Result<Elf_segment, Elf_err>{ lib::unexpected(Elf_err::Truncated) };
     }
     if (!fits(img, s.offset, s.filesz)) {

@@ -1,10 +1,13 @@
 /* arch：trap 入口（真正的向量，取代引导早期那个无栈版本）
  *
- * 帧布局必须与 `arch/trap.hpp` 的 `Trap_frame` 逐字节一致：
+ * 帧布局必须与 `arch/trap.hpp` 的 `Trap_frame` 逐字节一致（ADR-0020）：
  *     x[0..31]  → 偏移   0 .. 255
  *     sepc      → 偏移 256
  *     sstatus   → 偏移 264
- *     合计 272 B
+ *     f[0..31]  → 偏移 272 .. 527      ← 追加在 sstatus **之后**，既有偏移全不变
+ *     fcsr      → 偏移 528
+ *     padding   → 偏移 536 .. 543
+ *     合计 544 B（16 的倍数 ⇒ `frame_va` 仍然对齐）
  *
  * **本文件处理的是"已经在用户态（U）之后"的陷入** —— V8 起用户态就是常态，
  * 所以这里**必须**用 `sscratch` 换栈：U 陷入时 `sp` 是**用户的**栈，绝不能直接
@@ -14,7 +17,7 @@
  *   · 每次换回/进入 U 态前重新写好它（`trap.S` 恢复段与 `arch_enter_user`）。
  *
  * trap 栈是**每个进程一份**（`proc` 的 `frame_va` / `trap_stack_pa`），
- * 帧落在 `ttop - 272`；从 S 陷入（内核自己出错/时钟中断）时 `sscratch` 是 0，
+ * 帧落在 `ttop - 544`；从 S 陷入（内核自己出错/时钟中断）时 `sscratch` 是 0，
  * 走"第一次交换把 sp 变成 0、再换回来"那条路，用的是当前内核栈。*/
 
 .section .text, "ax"
@@ -29,7 +32,7 @@ arch_trap_entry:
     bnez    sp, .Lhave_stack
     csrrw   sp, sscratch, sp
 .Lhave_stack:
-    addi    sp, sp, -272
+    addi    sp, sp, -544
 
     /* ★★ **先保存 x5（t0），再用它当临时寄存器。**
      *   下面是"算出陷入前的 sp"这段，唯一的临时寄存器就是 t0 = x5。
@@ -58,7 +61,7 @@ arch_trap_entry:
     csrw    sscratch, x0
     j       .Lstore_sp
 .Lsp_from_s:
-    addi    t0, sp, 272
+    addi    t0, sp, 544
 .Lstore_sp:
     sd      t0, 16(sp)
 
@@ -95,6 +98,56 @@ arch_trap_entry:
     sd      x30,240(sp)
     sd      x31,248(sp)
 
+    /* ---- 浮点（ADR-0020）----
+     * 插入点有讲究：必须在**全部 x 保存完之后**（`t0` 此刻已安全，可当 scratch），
+     * 且在 `call arch_dispatch_trap` **之前**。用 `sp` 当基址，不需要额外临时寄存器。
+     * `fsd` 是 FP 指令 ⇒ 要求 `sstatus.FS != Off`；引导期已置 FS=Dirty（`boot.S`）。
+     *
+     * ★ **先查 FS 再动 FP**：若 FS 是 Off（配置错误、或有人又把 `boot.S` 改回去），
+     *   直接 `fsd` 会**再次**触发非法指令 —— 而那条异常又会回到本入口、又 `fsd`……
+     *   结果是"陷入套陷入"向下吃内存直到挂死，日志里**什么也看不到**。
+     *   加了这道门之后，FS=Off 时这里静默跳过，真正的故障点（用户程序的第一条
+     *   FP 指令）就能在日志里干净地报出来。 */
+    csrr    t0, sstatus
+    srli    t0, t0, 13
+    andi    t0, t0, 3
+    beqz    t0, .Lno_fp_save
+    fsd     f0, 272(sp)
+    fsd     f1, 280(sp)
+    fsd     f2, 288(sp)
+    fsd     f3, 296(sp)
+    fsd     f4, 304(sp)
+    fsd     f5, 312(sp)
+    fsd     f6, 320(sp)
+    fsd     f7, 328(sp)
+    fsd     f8, 336(sp)
+    fsd     f9, 344(sp)
+    fsd     f10,352(sp)
+    fsd     f11,360(sp)
+    fsd     f12,368(sp)
+    fsd     f13,376(sp)
+    fsd     f14,384(sp)
+    fsd     f15,392(sp)
+    fsd     f16,400(sp)
+    fsd     f17,408(sp)
+    fsd     f18,416(sp)
+    fsd     f19,424(sp)
+    fsd     f20,432(sp)
+    fsd     f21,440(sp)
+    fsd     f22,448(sp)
+    fsd     f23,456(sp)
+    fsd     f24,464(sp)
+    fsd     f25,472(sp)
+    fsd     f26,480(sp)
+    fsd     f27,488(sp)
+    fsd     f28,496(sp)
+    fsd     f29,504(sp)
+    fsd     f30,512(sp)
+    fsd     f31,520(sp)
+    csrr    t0, fcsr
+    sd      t0, 528(sp)
+.Lno_fp_save:
+
     csrr    t0, sepc
     sd      t0, 256(sp)
     csrr    t0, sstatus
@@ -112,13 +165,58 @@ arch_trap_entry:
     csrw    sscratch, x0
     j       .Lset_csrs
 .Lret_to_u:
-    addi    t1, sp, 272
+    addi    t1, sp, 544
     csrw    sscratch, t1
 .Lset_csrs:
     ld      t0, 256(sp)
     csrw    sepc, t0
     ld      t0, 264(sp)
     csrw    sstatus, t0
+
+    /* ---- 浮点恢复（ADR-0020）----
+     * 必须在 `csrw sstatus` **之后**（此刻 sstatus 已是这一帧的 FS 档位），
+     * 且在恢复任何 x 寄存器**之前**（`t0` 可自由当 scratch）。
+     * 不恢复的话，用户会看到**上一个执行体**的 F 寄存器。
+     * 同样先查 FS（见保存段的理由）：FS=Off 时跳过而不是陷入套陷入。 */
+    csrr    t0, sstatus
+    srli    t0, t0, 13
+    andi    t0, t0, 3
+    beqz    t0, .Lno_fp_restore
+    ld      t0, 528(sp)
+    csrw    fcsr, t0
+    fld     f0, 272(sp)
+    fld     f1, 280(sp)
+    fld     f2, 288(sp)
+    fld     f3, 296(sp)
+    fld     f4, 304(sp)
+    fld     f5, 312(sp)
+    fld     f6, 320(sp)
+    fld     f7, 328(sp)
+    fld     f8, 336(sp)
+    fld     f9, 344(sp)
+    fld     f10,352(sp)
+    fld     f11,360(sp)
+    fld     f12,368(sp)
+    fld     f13,376(sp)
+    fld     f14,384(sp)
+    fld     f15,392(sp)
+    fld     f16,400(sp)
+    fld     f17,408(sp)
+    fld     f18,416(sp)
+    fld     f19,424(sp)
+    fld     f20,432(sp)
+    fld     f21,440(sp)
+    fld     f22,448(sp)
+    fld     f23,456(sp)
+    fld     f24,464(sp)
+    fld     f25,472(sp)
+    fld     f26,480(sp)
+    fld     f27,488(sp)
+    fld     f28,496(sp)
+    fld     f29,504(sp)
+    fld     f30,512(sp)
+    fld     f31,520(sp)
+.Lno_fp_restore:
 
     ld      x1,   8(sp)
     ld      x3,  24(sp)
@@ -157,17 +255,60 @@ arch_trap_entry:
 
 /* 进入用户态：把 `frame_va` 处的 `Trap_frame` "恢复"出去（`sstatus.SPP = 0` ⇒ 回 U）。
  * `void arch_enter_user(u64 frame_va)`，不返回。
- * **frame_va 必须是 trap 栈顶 - 272** —— 见 trap.hpp 的说明。 */
+ * **frame_va 必须是 trap 栈顶 - 544** —— 见 trap.hpp 的说明。 */
 .globl arch_enter_user
 .align 4
 arch_enter_user:
     mv      sp, a0                        /* a0 = 帧的虚拟地址（不是指针） */
-    addi    t1, sp, 272
+    addi    t1, sp, 544
     csrw    sscratch, t1                  /* U 期间 sscratch = trap 栈顶 */
     ld      t0, 256(sp)
     csrw    sepc, t0
     ld      t0, 264(sp)
     csrw    sstatus, t0
+    /* ---- 浮点恢复（ADR-0020）----
+     * 与陷入返回路径同样的插入点：`csrw sstatus` 之后、恢复 x 之前。
+     * 少了这一段，**新进程/execve 后 F 寄存器是上一个执行体的残值**。
+     * 也先查 FS：Off 时跳过（理由同保存段）。 */
+    csrr    t0, sstatus
+    srli    t0, t0, 13
+    andi    t0, t0, 3
+    beqz    t0, .Lno_fp_enter
+    ld      t0, 528(sp)
+    csrw    fcsr, t0
+    fld     f0, 272(sp)
+    fld     f1, 280(sp)
+    fld     f2, 288(sp)
+    fld     f3, 296(sp)
+    fld     f4, 304(sp)
+    fld     f5, 312(sp)
+    fld     f6, 320(sp)
+    fld     f7, 328(sp)
+    fld     f8, 336(sp)
+    fld     f9, 344(sp)
+    fld     f10,352(sp)
+    fld     f11,360(sp)
+    fld     f12,368(sp)
+    fld     f13,376(sp)
+    fld     f14,384(sp)
+    fld     f15,392(sp)
+    fld     f16,400(sp)
+    fld     f17,408(sp)
+    fld     f18,416(sp)
+    fld     f19,424(sp)
+    fld     f20,432(sp)
+    fld     f21,440(sp)
+    fld     f22,448(sp)
+    fld     f23,456(sp)
+    fld     f24,464(sp)
+    fld     f25,472(sp)
+    fld     f26,480(sp)
+    fld     f27,488(sp)
+    fld     f28,496(sp)
+    fld     f29,504(sp)
+    fld     f30,512(sp)
+    fld     f31,520(sp)
+.Lno_fp_enter:
     ld      x1,   8(sp)
     ld      x3,  24(sp)
     ld      x4,  32(sp)

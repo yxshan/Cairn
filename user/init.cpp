@@ -206,6 +206,48 @@ extern "C" void _start(long argc, char** argv) noexcept
 
     signal_tests();
 
+    /* ★★ P0-6：**恶意用户程序**（`待完成清单 §3` 的 V8 行早就点了"恶意用户程序没跑过"）。
+     *   内核不得靠 `sstatus.SUM` 兜底 —— 它管的是"U=1 的页能否被 S 模式访问"，
+     *   而 U=0 的内核页**本来就允许 S 模式访问**。旧实现里 `read` 完全不校验 `a1`，
+     *   于是一条系统调用就能让内核按用户给的地址写内核内存。
+     *   这里三条都要：① 内核地址 → `-EFAULT`；② 用户窗口内**未映射**的地址 → `-EFAULT`；
+     *   ③ 合法地址**仍然要成功**（否则门禁把好路径也挡了，那是另一种自欺）。 */
+    {
+        const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        if (fd < 0) {
+            usr::write_str("hostile: open FAILED\n");
+            (void)usr::sys1(usr::Nr_exit, 23);
+        }
+        char okbuf[8] = {};
+
+        const i64 r1 = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                                 /* 内核的直映射 VMA（下半天窗口之外的地址） */
+                                 0xFFFF'FFC0'8020'0000ull, 8);
+        usr::write_str("hostile: read(kernel addr) -> ");
+        usr::write_num(static_cast<u64>(r1));
+        usr::write_str(r1 == -14 ? " (EFAULT) OK\n" : " BAD\n");
+
+        const i64 r2 = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                                 /* 用户窗口内、但谁也映射过的地址 */
+                                 0x0090'0000ull, 8);
+        usr::write_str("hostile: read(unmapped) -> ");
+        usr::write_num(static_cast<u64>(r2));
+        usr::write_str(r2 == -14 ? " (EFAULT) OK\n" : " BAD\n");
+
+        const i64 r3 = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                                 reinterpret_cast<u64>(okbuf), 4);
+        usr::write_str("hostile: read(valid buf) -> ");
+        usr::write_num(static_cast<u64>(r3));
+        usr::write_str(r3 == 4 ? " OK\n" : " BAD\n");
+
+        if (r1 != -14 || r2 != -14 || r3 != 4) {
+            usr::write_str("hostile: 指针校验判据未通过\n");
+            (void)usr::sys1(usr::Nr_exit, 24);
+        }
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+    }
+
     /* ---- B2：目录列举 ----
      * `ls` 已经能正确列出 initramfs（实测：`bin/`、`init`、`memtest`、`hello.txt`），
      * 但**暂时不放进这个流程** —— 它会让 `init` 的 `_start` 栈更深，
@@ -310,13 +352,15 @@ extern "C" void _start(long argc, char** argv) noexcept
         char* av[3] = { a0s, a1s, nullptr };
 
         /* 探针已取下（结论见 docs/v1/待完成清单.md §2.4） */
-        /* ★ t6：先 execve 到 `/bin/chain`，由它**在同一个进程里**再 execve 一次到
-         *   `/bin/echo`（并把这里的 argv 原样转发）。
-         *   为什么不是直接 execve `/bin/echo`：trap 栈越界写的是 trap 栈页下面那一帧，
+        /* ★ t6：先 execve 到 `/bin/fp`（ADR-0020 的 U 态浮点验收），由它验证
+         *   FP 算术 / f8+fcsr 跨 trap / fork 继承 / **exec 重置**，然后把这里给的 argv
+         *   **原样转发**给 `/bin/chain`。
+         *   `/bin/chain` 再在**同一个进程里**做第 2 次 execve 到 `/bin/echo`。
+         *   为什么需要 chain 这一跳（不能省）：trap 栈越界写的是 trap 栈页下面那一帧，
          *   而那一帧只有在**本进程自己做过一次 execve、把它交出帧池之后**才可能变成
          *   新地址空间的页表 —— 也就是只有"连续两次 execve"才真正压到那条路径。
          *   见 `proc.hpp` 的 `Trap_stack_pages` 与 `user/chain.cpp`。 */
-        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/chain"),
+        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/fp"),
                         reinterpret_cast<u64>(av), 0, 0);
         usr::write_str("child: execve FAILED\n");   // 成功的话不会到这里
         (void)usr::sys1(usr::Nr_exit, 2);
@@ -333,6 +377,64 @@ extern "C" void _start(long argc, char** argv) noexcept
     usr::write_str(" code=");
     usr::write_num((status >> 8) & 0xFF);       // POSIX 的 wait 状态编码
     usr::write_str("\n");
+
+    /* ---- ★ V14/B3-1：系统调用的**独立语义验收**（`/bin/b3`）----
+     * 它逐个编号给出可判别判据（不是"代码里写了 case"）。与 busybox 的
+     * `ENOSYS` 报告互为交叉证据：busybox 说"谁被调到"，它说"语义对不对"。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char n0[] = "b3";
+            static char* nav[2] = { n0, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/b3"),
+                            reinterpret_cast<u64>(nav), 0, 0);
+            usr::write_str("b3: execve FAILED\n");
+            (void)usr::sys1(usr::Nr_exit, 4);
+        }
+        u64 bst = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&bst), 0, 0);
+        usr::write_str("b3: child exit=");
+        usr::write_num((bst >> 8) & 0xFF);
+        usr::write_str("\n");
+    }
+
+    /* ---- ★ V14/B6：把 t2 交付的**静态 busybox 真跑起来** ----
+     *
+     * 方法是标准文档 §2.2 明写的：**不要预先猜缺什么** —— 让 busybox 自己报
+     * `ENOSYS nr=N`，那个数字就是下一个要补的系统调用。
+     * 第一个命令用 `sh -c 'echo hi'`（B3-1 的最小判据）。
+     *
+     * 注意这是一次**独立**的 fork/exec：前面的 argv 门禁与两次 execve 链不受影响。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid < 0) {
+            usr::write_str("busybox: clone FAILED rc=");
+            usr::write_num(static_cast<u64>(kid));
+            usr::write_str("\n");
+        }
+        if (kid == 0) {
+            /* 静态存储：用户程序不能有 `.bss`（`user.ld` 的 ASSERT 钉住），
+             * 而这些是**常量初始化** ⇒ 落在 `.data`，合法。 */
+            static char b0[] = "busybox";
+            static char b1[] = "sh";
+            static char b2[] = "-c";
+            static char b3[] = "echo hi-from-busybox-sh";
+            static char* bav[5] = { b0, b1, b2, b3, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(bav), 0, 0);
+            usr::write_str("busybox: execve FAILED\n");
+            (void)usr::sys1(usr::Nr_exit, 3);
+        }
+        u64 bst = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&bst), 0, 0);
+        usr::write_str("busybox: child exit=");
+        usr::write_num((bst >> 8) & 0xFF);
+        usr::write_str(" status=");
+        usr::write_num(bst);
+        usr::write_str("\n");
+    }
 
     (void)usr::sys1(usr::Nr_exit, 0);
     for (;;) { }

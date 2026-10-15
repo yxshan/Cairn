@@ -35,6 +35,30 @@ inline constexpr u64 Nr_rt_sigaction  = 134;
 inline constexpr u64 Nr_rt_sigprocmask = 135;
 inline constexpr u64 Nr_rt_sigreturn  = 139;
 
+/* ---- ★ V14/B3-1：由真实 busybox 的 ENOSYS 报告驱动补上的那一批 ---- */
+inline constexpr u64 Nr_getcwd         = 17;
+inline constexpr u64 Nr_dup            = 23;
+inline constexpr u64 Nr_dup3           = 24;
+inline constexpr u64 Nr_fcntl          = 25;
+inline constexpr u64 Nr_ioctl          = 29;
+inline constexpr u64 Nr_lseek          = 62;
+inline constexpr u64 Nr_readv          = 65;
+inline constexpr u64 Nr_writev         = 66;
+inline constexpr u64 Nr_fstat          = 80;
+inline constexpr u64 Nr_exit_group     = 94;
+inline constexpr u64 Nr_set_tid_address = 96;
+inline constexpr u64 Nr_clock_gettime  = 113;
+inline constexpr u64 Nr_uname          = 160;
+inline constexpr u64 Nr_getppid        = 173;
+inline constexpr u64 Nr_prlimit64      = 261;
+/* 范围外/Deny（用来验三态） */
+inline constexpr u64 Nr_setuid         = 146;
+inline constexpr u64 Nr_umask          = 166;
+
+/* `ioctl` 的白名单请求码 */
+inline constexpr u64 TCGETS     = 0x5401;
+inline constexpr u64 TIOCGWINSZ = 0x5413;
+
 /* 信号编号（Linux generic） */
 inline constexpr u64 SIGTERM = 15;
 inline constexpr u64 SIGUSR1 = 10;
@@ -136,6 +160,53 @@ inline void write_num(u64 v) noexcept
     while (v > 0) { tmp[t++] = static_cast<char>('0' + v % 10); v /= 10; }
     while (t > 0) { buf[k++] = tmp[--t]; }
     (void)sys3(Nr_write, 1, reinterpret_cast<u64>(buf), k);
+}
+
+inline void write_hex(u64 v) noexcept
+{
+    char buf[19] = { '0', 'x' };
+    for (unsigned i = 0; i < 16; ++i) {
+        const u64 nib = (v >> ((15u - i) * 4u)) & 0xFull;
+        buf[2 + i] = static_cast<char>(nib < 10 ? ('0' + nib) : ('a' + (nib - 10)));
+    }
+    (void)sys3(Nr_write, 1, reinterpret_cast<u64>(buf), 18);
+}
+
+/* ---- ADR-0020：U 态浮点（t6 的验收用）----
+ *
+ * 用内联汇编直接读写 **f8** 与 **fcsr**，而不是靠 C++ 的 `double`：
+ *   · `double` 的计算是否落到 F 寄存器**取决于编译器**（`-mabi=lp64` 下尤其要看运气），
+ *     而验收需要"**确实**碰了 F 寄存器"这件事是确定的；
+ *   · `f8` 是 callee-saved ⇒ 它的值跨一次系统调用（= 一次 trap 的保存/恢复）
+ *     与跨一次 fork（帧整份拷贝）应当**原样保留**；
+ *   · `fcsr` 的动态舍入模式（`frm`，位 5–7）是"帧必须含 fcsr"那一条的直接判据
+ *     （musl 的 `fesetround()` 写的就是它）。
+ *
+ * 0x4045'0000'0000'0000 = 42.0 的 IEEE-754 双精度位模式。 */
+inline constexpr u64 Fp_bits_42 = 0x4045'0000'0000'0000ull;
+
+[[nodiscard]] inline u64 fp_read_f8() noexcept
+{
+    u64 out = 0;
+    asm volatile("fmv.x.d %0, f8" : "=r"(out));
+    return out;
+}
+
+inline void fp_write_f8(u64 bits) noexcept
+{
+    asm volatile("fmv.d.x f8, %0" ::"r"(bits) : "f8");
+}
+
+[[nodiscard]] inline u64 fp_read_frm() noexcept
+{
+    u64 v = 0;
+    asm volatile("csrr %0, fcsr" : "=r"(v));
+    return (v >> 5) & 7ull;
+}
+
+inline void fp_write_frm(u64 frm) noexcept
+{
+    asm volatile("csrw fcsr, %0" ::"r"(frm << 5) : "memory");
 }
 
 } // namespace usr

@@ -13,7 +13,14 @@ using lib::usize;   // 表索引与循环计数
 
 namespace {
 
-inline constexpr usize Max_tcbs    = 8;
+/* ★★ **执行体槽位数**。V14 实测踩到的坑（必须与 `sched::Max_entities` 一起看）：
+ *   这个表是**独立**的上限，而 `sched::spawn` 只查 `Max_entities`。两个上限不一致时，
+ *   症状是"前 N 个 fork 都成功、第 N+1 个静默失败"（`clone` 回 `-EAGAIN`）——
+ *   busybox 的那次 `clone` 就正好撞在旧值 8 上（idle + init + 5 个子进程 = 7，
+ *   再加一个就需要第 9 个槽位）。每槽位只是一页内核栈，32 个 = 128 KiB，便宜。
+ *   ⚠️ 槽位要到 `tcb::destroy`（`sched::run_all` 的收尾）才回收，所以**已死的执行体
+ *   仍然占着槽位** —— 这就是"跑到中途才失败"的原因。 */
+inline constexpr usize Max_tcbs    = 32;
 inline constexpr usize Frame_words = 13;   // ra + s0..s11 —— **必须与 switch.S 一致**
 
 struct Tcb_record {

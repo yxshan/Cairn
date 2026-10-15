@@ -41,6 +41,27 @@ inline constexpr lib::u64 Nr_brk    = 214;   // __NR_brk
 inline constexpr lib::u64 Nr_munmap = 215;   // __NR_munmap
 inline constexpr lib::u64 Nr_mmap   = 222;   // __NR_mmap
 
+/* ---- ★ V14/B3-1：由**真实 busybox 的 ENOSYS 报告**驱动补上的那一批 ----
+ * 依据是实测：`busybox sh -c 'echo …'` 在我们内核上跑起来后，日志逐个报出
+ * `ENOSYS nr=96 / 174 / 176 / 144 / 146 / 172 / 173 / 160 / 17 / 94`
+ * —— 本清单就是那个报告的直接产物（不是预先猜的），见交付说明 §4。 */
+inline constexpr lib::u64 Nr_getcwd        = 17;   // __NR_getcwd
+inline constexpr lib::u64 Nr_dup           = 23;   // __NR_dup
+inline constexpr lib::u64 Nr_dup3          = 24;   // __NR_dup3
+inline constexpr lib::u64 Nr_fcntl         = 25;   // __NR_fcntl
+inline constexpr lib::u64 Nr_ioctl         = 29;   // __NR_ioctl
+inline constexpr lib::u64 Nr_lseek         = 62;   // __NR_lseek
+inline constexpr lib::u64 Nr_readv         = 65;   // __NR_readv
+inline constexpr lib::u64 Nr_writev        = 66;   // __NR_writev
+inline constexpr lib::u64 Nr_fstat         = 80;   // __NR_fstat
+inline constexpr lib::u64 Nr_exit_group    = 94;   // __NR_exit_group
+inline constexpr lib::u64 Nr_set_tid_address = 96; // __NR_set_tid_address
+inline constexpr lib::u64 Nr_clock_gettime = 113;  // __NR_clock_gettime
+inline constexpr lib::u64 Nr_uname         = 160;  // __NR_uname
+inline constexpr lib::u64 Nr_getpid        = 172;  // __NR_getpid
+inline constexpr lib::u64 Nr_getppid       = 173;  // __NR_getppid
+inline constexpr lib::u64 Nr_prlimit64     = 261;  // __NR_prlimit64
+
 /* U 态 `ecall` 的入口（由 `arch` 的钩子调用）。 */
 void on_user_ecall(arch::Trap_frame& f) noexcept;
 

@@ -1,10 +1,12 @@
 #include <kernel/arch/mem.hpp>
+#include <kernel/arch/timer.hpp>   // `AT_RANDOM` 的熵源（read_time）
 #include <kernel/lib/assert.hpp>
 #include <kernel/lib/console.hpp>
 #include <kernel/sched/sched.hpp>
 #include <kernel/fs/fs.hpp>
 #include <kernel/proc/proc.hpp>
 #include <kernel/vm/address_space.hpp>
+#include <kernel/vm/core_argblock.hpp>
 #include <kernel/vm/elf.hpp>
 #include <kernel/syscall/syscall.hpp>
 #include <kernel/vm/addr.hpp>
@@ -16,12 +18,13 @@ namespace {
 
 using lib::u64;
 
-/* `write(fd, buf, len)` —— v1 只支持 fd = 1/2（stdout/stderr），直接打到控制台。
+/* ★ P0-5：`read`/`write` 的**分块**大小。
  *
- * ⚠️ S4.4「用户输入不可信」在这里只做到**最低限度**：检查长度上界、
- *    并要求缓冲区落在用户窗口内。完整的用户指针校验（跨页、只读、缺页）
- *    是后续的事——**这条限制写进 V8 记录，不假装做到了**。 */
-constexpr u64 kMax_write = 256;
+ * 旧实现把"单次系统调用的缓冲上限"（256）当成了语义：`write(fd, buf, 1000)` 直接回
+ * `-EFAULT`。**POSIX 里那是允许短写的合法调用**，不该报错 —— 而 busybox 一次写超过
+ * 256 B（长 `echo`、`ls -l` 的多行输出、错误消息）就会失败。
+ * 现在两个方向都改成**分块流式**：不再有"上限"，只有块大小（留出内核栈余量）。 */
+constexpr u64 kChunk = 512;
 
 /* `execve` 的实质：**换掉**当前进程的地址空间与程序。成功时返回 `true`，
  * 调用方直接走 `sret` 路径（`sepc`/`sp` 已改好）。 */
@@ -30,18 +33,29 @@ constexpr u64 kMax_write = 256;
  * 为什么必须这样：固定读 `sizeof(buf)-1` 字节会在字符串**靠近页尾**时越过映射末尾 ——
  * 实测踩到（`ls` 把 `"/"` 放在用户栈顶，读 63 字节直接撞上 `0x24000`）：
  *   EXCEPTION scause=0xd stval=0x24000 sepc=<copy_from_user 里的 lbu> spp=1
- * **所有从用户内存读路径的地方都必须走这里。** */
-void read_user_cstr(lib::u64 uva, char* out, lib::usize cap) noexcept
+ * **所有从用户内存读路径的地方都必须走这里。**
+ *
+ * ★ P0-6：每**跨一页**先做一次 `vm::user_ok` —— 否则用户给一个"起头可读、下一页不可读"
+ *   的指针，内核会在 `copy_from_user` 里触发 `scause=0xd` 然后 panic（一条系统调用打死内核）。
+ *   返回 false 表示指针不可读，调用点回 `-EFAULT`。 */
+[[nodiscard]] bool read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap) noexcept
 {
     lib::usize n = 0;
+    lib::u64 page = ~lib::u64{ 0 };
     while (n + 1 < cap) {
+        const lib::u64 a = uva + n;
+        if ((a >> vm::PAGE_SHIFT) != page) {
+            page = a >> vm::PAGE_SHIFT;
+            if (!vm::user_ok(a, 1, false)) { out[n] = 0; return false; }
+        }
         lib::u8 c = 0;
-        arch::copy_from_user(&c, uva + n, 1);
+        arch::copy_from_user(&c, a, 1);
         if (c == 0) { break; }
         out[n] = static_cast<char>(c);
         ++n;
     }
     out[n] = 0;
+    return true;
 }
 
 
@@ -80,6 +94,7 @@ inline void wr_le32(lib::u8* p, lib::u32 v) noexcept
  * 这里的裸指针是**文件内类型**（`Arg_list` 与 `exec_into` 都不出这个翻译单元），
  * 不违反 F10（F10 管的是**模块接口**）。 */
 inline constexpr lib::usize Max_args = 8;
+inline constexpr lib::usize Arg_max_len = 128;   // 单个 argv/envp 字符串的上限（busybox 的 `sh -c` 够用）
 
 struct Arg_list {
     const char* item[Max_args]{};   // F14
@@ -87,15 +102,30 @@ struct Arg_list {
     lib::u64    count = 0;
 };
 
-/* 把 `argv`/`envp` 写进新栈，并按 psABI 摆好入口布局：
+/* ★ 参数/环境字符串的**静态**缓冲（F4 的"单一命名的所有者"，`constinit`）。
+ *  为什么不能放栈上：`8 × 128 × 2` = 2048 B，而 `on_user_ecall` 的帧已经在
+ *  `-Wframe-larger-than=4096` 的边缘（帧里还有 `ctx[544]`、`path[256]`、读缓冲）。
+ *  为什么不担心并发：v1 是**单 hart**，且 `execve` 不会嵌套（`exec_into` 同步用完后
+ *  这些字符串就搬进新栈了）。 */
+constinit char g_arg_store[Max_args][Arg_max_len]{};
+constinit char g_env_store[Max_args][Arg_max_len]{};
+
+/* 把 `argv`/`envp`**`auxv`** 写进新栈，并按 psABI 摆好入口布局：
  *
  *     高地址  [ 字符串们 ]
+ *             [ 16 字节 AT_RANDOM 区 ]
+ *             [ auxv[] , AT_NULL ]
  *             [ envp[] , NULL ]
  *             [ argv[] , NULL ]
  *     低地址  [ argc ]                 ← sp（同时也是 a1 指向的位置）
  *
- * 同时 `a0 = argc`、`a1 = argv`、`a2 = envp`。 */
+ * 同时 `a0 = argc`、`a1 = argv`、`a2 = envp`。
+ *
+ * ★ P0-2：`auxv` 是 libc 起动的**必需**输入（`AT_PAGESZ`/`AT_RANDOM`/`AT_PHDR`…），
+ *   旧实现停在 envp 的 NULL。表的**内容**由纯核心 `vm::build_auxv` 给出（有 L1 测试），
+ *   这里只负责按 16 字节一项把它摆到栈上。 */
 [[nodiscard]] bool push_arg_block(lib::u64 stack_top, const Arg_list& args, const Arg_list& envs,
+                                  vm::Auxv_inputs const& aux_in_base,
                                   arch::Trap_frame& f) noexcept
 {
     lib::u64 arg_ptr[Max_args]{};
@@ -120,7 +150,24 @@ struct Arg_list {
         env_ptr[i] = sp;
     }
 
-    /* ② 指针数组 + argc，整体 16 字节对齐。
+    /* ①' `AT_RANDOM` 的 16 字节（musl 的 `__init_ssp` 拿它做 stack canary）。
+     *     时间戳是唯一可用的熵源（无 RDRAND/无 getrandom 实现）—— 这**不是**密码学随机，
+     *     只用于"每个进程的 canary 不同"这一目的；把这一点写在交付说明里，不假装它是随机数。 */
+    sp -= 16;
+    sp &= ~static_cast<lib::u64>(0xF);
+    const lib::u64 random_va = sp;
+    {
+        const lib::u64 t = arch::read_time();
+        lib::u8 rnd[16]{};
+        lib::u64 mix = t * 6364136223846793005ull + 1442695040888963407ull;
+        for (int i = 0; i < 16; ++i) {
+            mix = mix * 6364136223846793005ull + 1ull;
+            rnd[i] = static_cast<lib::u8>((mix >> 33) & 0xFFu);
+        }
+        arch::copy_to_user(random_va, rnd, sizeof(rnd));
+    }
+
+    /* ② 指针数组 + argc + **auxv**，整体 16 字节对齐。
      *
      * ★ **不再留"16 字节余量"**（原来这里是 `sp - slots*8 - 16`）。那段代码最初是为了
      *   躲开一个现象：「入口的 `sp` 比 `&argc` 高 16 字节（根因未定）」，于是程序的
@@ -130,8 +177,18 @@ struct Arg_list {
      *   那是在 `_start` 的序言之后读 `sp`，把自己的栈帧算了进去。
      *   帧里的 `x[2]` 一直是准确的 `base`（`a1` 也一直对），所以这里本来就不需要余量。
      *   —— 去掉它才能让"参数块就压在当前 `sp` 上、程序的帧往下长"这个不变量**可判别**：
-     *   若哪天入口 `sp` 再偏，argv 门禁会立刻炸，而不是被这 16 字节悄悄吃掉。 */
-    const lib::u64 slots = 1 + args.count + 1 + envs.count + 1;
+     *   若哪天入口 `sp` 再偏，argv 门禁会立刻炸，而不是被这 16 字节悄悄吃掉。
+     *
+     * ★ P0-2：`auxv` 的项数**不是常量**（由 `build_auxv` 给出），所以这里先算表、
+     *   再算槽位总数 —— 顺序反了会写出界。 */
+    const u64 execfn_va = (args.count > 0) ? arg_ptr[0] : 0;
+    vm::Auxv_inputs aux_in = aux_in_base;
+    aux_in.random_va = random_va;
+    aux_in.execfn_va = execfn_va;
+    const vm::Auxv_table auxv = vm::build_auxv(aux_in);
+
+    /* 1(argc) + args + 1(NULL) + envs + 1(NULL) + 2*auxv.count 个字 */
+    const lib::u64 slots = 1 + args.count + 1 + envs.count + 1 + auxv.count * 2;
     const lib::u64 base = (sp - slots * 8) & ~0xFull;
     lib::u64 at = base;
 
@@ -146,6 +203,11 @@ struct Arg_list {
     put(0);                                       // argv 结束
     for (lib::u64 i = 0; i < envs.count; ++i) { put(env_ptr[i]); }
     put(0);                                       // envp 结束
+    /* ★ P0-2：`auxv` 就摆在 envp 的 NULL 之后 —— 旧实现到此为止。 */
+    for (lib::usize i = 0; i < auxv.count; ++i) {
+        put(auxv.item[i].key);
+        put(auxv.item[i].val);
+    }
 
     /* ★ **直接用 `base`**（就是上面 `put` 用的同一个值）——
      *   原来这里用 `at` 反推 `argv_va`，等于把已经算对的东西再算一遍，
@@ -158,32 +220,32 @@ struct Arg_list {
 }
 
 /* 从**用户内存**读一个 `char*[]`（`argv` / `envp`）到内核缓冲。
- * 必须在**调用方**的地址空间里做 —— `exec_into` 随后会把它释放掉。 */
-void read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[48]) noexcept
+ * 必须在**调用方**的地址空间里做 —— `exec_into` 随后会把它释放掉。
+ * 返回 false 表示用户给的指针**不可读** ⇒ 调用点回 `-EFAULT`（P0-6）。 */
+[[nodiscard]] bool read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[Arg_max_len]) noexcept
 {
-    if (uptr == 0) { return; }
+    if (uptr == 0) { return true; }
     for (lib::u64 i = 0; i < Max_args; ++i) {
         lib::u8 p[8]{};
+        /* 指针数组本身也要校验（旧实现直接把 `uptr + i*8` 交给 copy_from_user） */
+        if (!vm::user_ok(uptr + i * 8, 8, false)) {
+            return i > 0;                       // 数组中途断了 ⇒ 当结束；一个都没有 ⇒ -EFAULT
+        }
         arch::copy_from_user(p, uptr + i * 8, 8);
         const lib::u64 str_va = rd_le64(p);
         if (str_va == 0) { break; }                    // NULL 结束
 
-        /* ★ **逐字节读到 NUL 为止**，不是"固定读 N 字节"。
+        /* ★ **逐字节读到 NUL 为止**（且跨页时先校验），不是"固定读 N 字节"。
          *   固定读会**越过用户字符串的末尾** —— 实测踩到：字符串正好在栈顶附近，
          *   多读的那几十字节越过了栈的最后一页，`scause=0xd stval=0x24000`（load page fault）。 */
+        if (!read_user_cstr_checked(str_va, store[i], Arg_max_len)) { return false; }
         lib::u64 n = 0;
-        while (n + 1 < sizeof(store[0])) {
-            lib::u8 c = 0;
-            arch::copy_from_user(&c, str_va + n, 1);
-            if (c == 0) { break; }
-            store[i][n] = static_cast<char>(c);
-            ++n;
-        }
-        store[i][n] = 0;
+        while (n + 1 < Arg_max_len && store[i][n] != 0) { ++n; }
         out.item[i] = store[i];
         out.len[i] = n;
         out.count = i + 1;
     }
+    return true;
 }
 
 [[nodiscard]] bool exec_into(lib::Span<const lib::u8> img, arch::Trap_frame& f,
@@ -218,13 +280,14 @@ void read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[48]) noexcept
 
     /* ★★ **内核栈水位自检（R2 的守门人）。**
      *    `execve` 是内核里最深的一条调用链：到这里为止已经压了
-     *    `arch_trap_entry` 的 272 B 帧 + `arch_dispatch_trap` 16 B +
-     *    `on_user_ecall` 2432 B + 本函数的帧 —— 而 1 页 trap 栈只给 3824 B。
-     *    （实测：把 `Trap_stack_pages` 临时改回 1，这个断言立刻炸，
-     *      自检点上的 `sp` 比 trap 栈下界低 192 B；2 页时余量 3904 B。）
+     *    `arch_trap_entry` 的 544 B 帧 + `arch_dispatch_trap` 16 B +
+     *    `on_user_ecall` ≈2976 B + 本函数的帧 —— 而 trap 栈只有
+     *    `Trap_stack_pages` 页。
      *    这不是"探测症状"，而是把"trap 栈够用"变成**每次 execve 都检查的不变式**：
-     *    真不够时立刻死在这里，而不是悄悄地改写下面那一帧（可能是页表）。 */
-    KASSERT(arch::read_sp() >= snap.value().frame_va + 272
+     *    真不够时立刻死在这里，而不是悄悄地改写下面那一帧（可能是页表）。
+     *    ★ 判据写成 `+ sizeof(arch::Trap_frame)` 而不是写死字节数 —— 这样帧再变大时
+     *      这个账**自动**跟着走（ADR-0020 把帧从 272 改到 544 就是一次实例）。 */
+    KASSERT(arch::read_sp() >= snap.value().frame_va + sizeof(arch::Trap_frame)
                                   - proc::Trap_stack_pages * vm::PAGE_SIZE);
 
     /* ★ **先切 `satp`，再回收旧地址空间。**
@@ -243,8 +306,24 @@ void read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[48]) noexcept
     proc::free_user_pages(old_as);             // 旧空间（含它的根表）此刻已不在 satp 上
 
     f.sepc = loaded.value().entry;
-    /* ★ B1：真的摆 argv/envp（原来这里写死 `argc = 0`） */
-    if (!push_arg_block(stop.value(), args, envs, f)) { return false; }
+
+    /* ★★ **ADR-0020 / POSIX：`execve` 必须重置浮点环境。**
+     *   现在整份 `Trap_frame`（含 f0–f31 与 fcsr）就是"进程上下文"，`sret` 会把
+     *   它恢复出去 —— 不复位的话，新映像会**继承上一个映像的 F 寄存器与舍入模式**
+     *   （Linux 的 `flush_thread()` 做的正是清零整个 FP 状态）。
+     *   这一处漏掉，症状是"exec 之后浮点值诡异"，且**只在 FP 上看得见**，极难归因。 */
+    for (lib::u64 i = 0; i < 32; ++i) { f.f[i] = 0; }
+    f.fcsr = 0;
+
+    /* ★ P0-2：`auxv` 的来源就是这一次 `load_elf` 的结果（`AT_PHDR/PHNUM/PHENT/ENTRY`）。 */
+    vm::Auxv_inputs aux_in{};
+    aux_in.phdr  = loaded.value().phdr;
+    aux_in.phent = loaded.value().phent;
+    aux_in.phnum = loaded.value().phnum;
+    aux_in.entry = loaded.value().entry;
+
+    /* ★ B1：真的摆 argv/envp + auxv**（原来这里写死 `argc = 0`） */
+    if (!push_arg_block(stop.value(), args, envs, aux_in, f)) { return false; }
 
     return true;
 }
@@ -276,14 +355,24 @@ void read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[48]) noexcept
     }
 
     /* ---- 调用处理器 ----
-     * 把**当前上下文**（272 字节 = 一个 `Trap_frame`）压到用户栈上，
+     * 把**当前上下文**（`sizeof(Trap_frame)` = 544 字节，含 FP）压到用户栈上，
      * 然后让 `sret` 落到处理器；`ra` 指向用户提供的蹦床，它 `ecall rt_sigreturn`。 */
     const lib::u64 fv = snap.value().frame_va;
     const lib::u64 old_sp = arch::load_u64(fv + 16);
-    const lib::u64 new_sp = (old_sp - 272) & ~0xFull;        // 16 字节对齐
+    const lib::u64 new_sp = (old_sp - sizeof(arch::Trap_frame)) & ~0xFull;   // 16 字节对齐
 
-    lib::u8 ctx[272]{};
-    for (lib::u64 i = 0; i < 34; ++i) { wr_le64(ctx + i * 8, arch::load_u64(fv + i * 8)); }
+    lib::u8 ctx[sizeof(arch::Trap_frame)]{};
+    for (lib::u64 i = 0; i < sizeof(arch::Trap_frame) / 8; ++i) {
+        wr_le64(ctx + i * 8, arch::load_u64(fv + i * 8));
+    }
+    /* ★ P0-6：信号帧要写进**用户栈**，先校验那一段；用户把 sp 掰到不可写处时
+     *   不能由内核替它写坏内存（旧实现直接 `copy_to_user`）。 */
+    if (!vm::user_ok(new_sp, sizeof(ctx), true)) {
+        lib::kprintf("[m0] sig: pid=%u 的用户栈不可写（sp=0x%x），按默认动作终止\n",
+                     static_cast<unsigned long>(pid), static_cast<unsigned long>(old_sp));
+        proc::mark_signalled(pid, sig);
+        return false;
+    }
     arch::copy_to_user(new_sp, ctx, sizeof(ctx));            // 存到**用户栈**
 
     arch::store_u64(fv + 16, new_sp);                        // sp  = 上下文之上
@@ -296,16 +385,177 @@ void read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[48]) noexcept
     return true;
 }
 
+/* ★ B3 §0.3 / §8.1：让 `ENOSYS` 日志**自解释**。
+ * 只印编号的话，读日志的人还要回去查表 —— 而 B3 整条方法链就是"读日志决定下一个做什么"。
+ * 表里是本任务单点过名的那些编号（承诺集 + 范围外但实测有位点的）。 */
+[[nodiscard]] const char* syscall_name(lib::u64 nr) noexcept
+{
+    switch (nr) {
+    case 48:  return "faccessat";
+    case 73:  return "ppoll";
+    case 78:  return "readlinkat";
+    case 98:  return "futex";
+    case 101: return "nanosleep";
+    case 116: return "syslog";
+    case 123: return "sched_getaffinity";
+    case 130: return "tkill";
+    case 131: return "tgkill";
+    case 153: return "times";
+    case 154: return "setpgid";
+    case 157: return "setsid";
+    case 160: return "uname";
+    case 163: return "getrlimit";
+    case 164: return "setrlimit";
+    case 167: return "prctl";
+    case 174: return "getuid";
+    case 175: return "geteuid";
+    case 176: return "getgid";
+    case 177: return "getegid";
+    case 179: return "sysinfo";
+    case 226: return "mprotect";
+    case 276: return "renameat2";
+    default:  return "?";
+    }
+}
+
+/* ================= ★ V14/B3-1：可复用的 fd 读写与 stat =================
+ *
+ * `write`/`read` 与 `writev`/`readv` 必须**共用同一份语义**（短写、分块、管道/文件/控制台
+ * 三条分派、能力运行期检查）—— 复制第二份就是"第二份真相"，本项目反复踩过。
+ * 这两个 helper 返回"写了/读了多少字节"，或**负的 errno**。 */
+
+[[nodiscard]] lib::i64 fd_write(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
+{
+    if (len == 0) { return 0; }
+    if (!vm::user_ok(uva, len, false)) { return -14; }                 // -EFAULT
+
+    const auto d = proc::fd_get(me, fd);
+    const bool table_used = d.has_value() && d.value().used;
+
+    /* ★ V14：**先看 fd 表**。0/1/2 可以是真表项（`dup3` 把文件/管道接上去），
+     *   只有"表里没有"时才回落到"1/2 = 控制台"这个 v1 默认。
+     *   （B3-2 的"fd 0/1/2 成为真表项"正是这一步；重定向 `> file` 依赖它。） */
+    if (table_used && d.value().kind == 2) {
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
+                                           static_cast<lib::u16>(ipc::Channel::R::Send),
+                                           lib::GAll.mask)) {
+            return -9;                                                 // -EBADF
+        }
+        lib::u8 chunk[kChunk]{};
+        lib::u64 done = 0;
+        while (done < len) {
+            const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+            arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
+            const auto w = ipc::pipe_write(static_cast<lib::usize>(d.value().object), chunk,
+                                           static_cast<lib::usize>(n));
+            if (!w.has_value()) { return (done > 0) ? static_cast<lib::i64>(done) : -5; }
+            done += w.value();
+            if (w.value() < n) { break; }                              // 短写
+        }
+        return static_cast<lib::i64>(done);
+    }
+    if (table_used && d.value().kind == 1) {
+        /* 文件写：v1 的 fs 是**只读** initramfs ⇒ `EROFS`（**不是** ENOSYS，也不是假成功） */
+        return -30;
+    }
+    if (table_used) { return -9; }                                     // 目录/未知 ⇒ -EBADF
+
+    if (fd != 1 && fd != 2) { return -9; }                             // -EBADF
+    lib::u8 chunk[kChunk]{};
+    lib::u64 done = 0;
+    while (done < len) {
+        const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+        arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
+        for (lib::u64 k = 0; k < n; ++k) { lib::putc(static_cast<char>(chunk[k])); }
+        done += n;
+    }
+    return static_cast<lib::i64>(done);
+}
+
+[[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
+{
+    if (len == 0) { return 0; }
+    if (!vm::user_ok(uva, len, true)) { return -14; }                  // -EFAULT
+
+    const auto d = proc::fd_get(me, fd);
+    if (!d.has_value() || !d.value().used) { return -9; }              // -EBADF（含 0/1/2 无表项）
+
+    lib::u8 buf[kChunk]{};
+    if (d.value().kind == 3) { return -21; }                           // -EISDIR
+    if (d.value().kind == 2) {
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
+                                           static_cast<lib::u16>(ipc::Channel::R::Recv),
+                                           lib::GAll.mask)) {
+            return -9;
+        }
+        const lib::u64 n = (len < kChunk) ? len : kChunk;
+        const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
+                                      static_cast<lib::usize>(n));
+        if (!r.has_value()) { return -5; }
+        if (r.value() > 0) { arch::copy_to_user(uva, buf, r.value()); }
+        return static_cast<lib::i64>(r.value());
+    }
+
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                       static_cast<lib::u16>(fs::File_obj::R::Read),
+                                       lib::GAll.mask)) {
+        return -9;
+    }
+    lib::u64 done = 0;
+    while (done < len) {
+        const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+        const auto r = fs::read_at(d.value().object, d.value().offset + done, buf,
+                                   static_cast<lib::usize>(n));
+        if (!r.has_value()) { return (done > 0) ? static_cast<lib::i64>(done) : -5; }
+        if (r.value() == 0) { break; }                                 // EOF
+        arch::copy_to_user(uva + done, buf, r.value());
+        done += r.value();
+        if (r.value() < n) { break; }
+    }
+    if (done > 0) {
+        auto nd = d.value();
+        nd.offset += done;
+        proc::fd_set(me, fd, nd);
+    }
+    return static_cast<lib::i64>(done);
+}
+
+/* 找一个**最小可用**的 fd（`from` 起）。0 表示没有空位。 */
+[[nodiscard]] lib::u64 alloc_fd(proc::Pid me, lib::u64 from) noexcept
+{
+    for (lib::u64 k = from; k < proc::Max_fds; ++k) {
+        const auto d = proc::fd_get(me, k);
+        if (!d.has_value() || !d.value().used) { return k; }
+    }
+    return 0;
+}
+
+/* `struct stat`（asm-generic/riscv64 的布局）——`fstat` 与 `newfstatat` 共用。
+ * 偏移依据：dev@0 ino@8 mode@16 nlink@20 uid@24 gid@28 rdev@32 pad@40
+ *           size@48 blksize@56 pad2@60 blocks@64 atime@72 mtime@88 ctime@104 */
+void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
+               lib::u64 size, lib::u64 now_sec) noexcept
+{
+    for (lib::u64 k = 0; k < 128; ++k) { st[k] = 0; }
+    wr_le64(st + 0, 1);                        // st_dev：合成的"这一个"设备
+    wr_le64(st + 8, ino);
+    wr_le32(st + 16, mode);
+    wr_le32(st + 20, static_cast<lib::u32>(nlink));
+    wr_le64(st + 32, 1);                       // st_rdev
+    wr_le64(st + 48, size);
+    wr_le32(st + 56, 4096);                    // st_blksize
+    wr_le64(st + 64, (size + 511) / 512);      // st_blocks
+    const lib::u64 t = now_sec;
+    for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, t); }   // atime/mtime/ctime（秒）
+}
+
 constinit bool     g_exited = false;
 constinit lib::u64 g_exit_code = 0;
 
-[[nodiscard]] bool user_range_ok(u64 uva, u64 len) noexcept
-{
-    if (len > kMax_write) { return false; }
-    if (len == 0) { return false; }
-    if (!vm::in_user_window(uva)) { return false; }
-    return vm::in_user_window(uva + len - 1);       // 不跨出用户窗口
-}
+/* 旧的 `user_range_ok(uva,len)`（P0-6 之前）只查"数值在用户窗口内"，
+ * 于是 `read(fd, 0x4000_0000 以外的未映射地址, n)` 直接把内核写坏（U=0 的内核页
+ * 本来就允许 S 模式访问，`SUM` 拦不住它）。它已被 `vm::user_ok(uva,len,write)` 取代：
+ * **逐页查叶 PTE，要求 U=1**（写访问还要可写）。 */
 
 } // namespace
 
@@ -319,8 +569,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
     switch (nr) {
     case Nr_execve: {
-        char path[64]{};
-        read_user_cstr(a0, path, sizeof(path));
+        char path[fs::Cpio_max_name]{};
+        if (!read_user_cstr_checked(a0, path, sizeof(path))) {
+            f.x[10] = static_cast<u64>(-14); break;                          // -EFAULT
+        }
 
         const auto e = fs::open(path);
         if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }        // -ENOENT
@@ -328,50 +580,62 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (!span.has_value()) { f.x[10] = static_cast<u64>(-8); break; }     // -ENOEXEC
 
         /* ★ B1：真的把 `argv`/`envp` 读进来 —— 必须**趁现在**（旧地址空间还在） */
-        char arg_buf[Max_args][48]{};
-        char env_buf[Max_args][48]{};
         Arg_list args{};
         Arg_list envs{};
-        read_arg_list(a1, args, arg_buf);
-        read_arg_list(a2, envs, env_buf);
+        if (!read_arg_list(a1, args, g_arg_store)) { f.x[10] = static_cast<u64>(-14); break; }
+        if (!read_arg_list(a2, envs, g_env_store)) { f.x[10] = static_cast<u64>(-14); break; }
 
         if (!exec_into(span.value(), f, args, envs)) { f.x[10] = static_cast<u64>(-8); break; }
+        /* 自解释日志（B3 §8.1）：哪条路径被 exec、进了哪个入口、argc 是多少。 */
+        lib::kprintf("[m0] execve: pid=%u -> %s (entry=0x%x argc=%u)\n",
+                     static_cast<unsigned long>(proc::current()), path,
+                     static_cast<unsigned long>(f.sepc),
+                     static_cast<unsigned long>(args.count));
         return;                                     // 成功：sepc/sp 已改，正常 sret
     }
 
     case Nr_write: {
-        /* a0 = fd、a1 = buf、a2 = count */
-        if (!user_range_ok(a1, a2)) { f.x[10] = static_cast<u64>(-14); break; }   // -EFAULT
-
-        if (a0 >= 3) {
-            /* fd >= 3：只可能是**管道的写端**（v1 的 fs 是只读的，没有可写的文件）。
-             * 编译期的权利类型在 fd 这一层被擦掉了，所以这里做**运行期**检查。 */
-            const auto me = proc::current();
-            const auto d = proc::fd_get(me, a0);
-            if (!d.has_value() || !d.value().used || d.value().kind != 2 ||
-                !proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
-                                               static_cast<lib::u16>(ipc::Channel::R::Send),
-                                               lib::GAll.mask)) {
-                f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
-            }
-            lib::u8 tmp[kMax_write]{};
-            const u64 want = (a2 < kMax_write) ? a2 : kMax_write;
-            arch::copy_from_user(tmp, a1, static_cast<lib::usize>(want));
-            const auto w = ipc::pipe_write(static_cast<lib::usize>(d.value().object), tmp,
-                                           static_cast<lib::usize>(want));
-            f.x[10] = w.has_value() ? w.value() : static_cast<u64>(-5);
-            break;
+        /* a0 = fd、a1 = buf、a2 = count
+         * ★ P0-5：分块流式（不再有"256 字节上限 ⇒ EFAULT"的语义错误）
+         * ★ P0-6：整段 `vm::user_ok` 校验 */
+        f.x[10] = static_cast<u64>(fd_write(proc::current(), a0, a1, a2));
+        break;
+    }
+    case Nr_writev: {
+        /* writev(fd, iov, iovcnt) —— 逐项写，返回**累计**字节数（POSIX 允许短写） */
+        const auto me = proc::current();
+        if (a2 > 8) { f.x[10] = static_cast<u64>(-22); break; }              // -EINVAL
+        lib::i64 total = 0;
+        for (lib::u64 i = 0; i < a2; ++i) {
+            if (!vm::user_ok(a1 + i * 16, 16, false)) { total = -14; break; }
+            lib::u8 iov[16]{};
+            arch::copy_from_user(iov, a1 + i * 16, sizeof(iov));
+            const lib::u64 base = rd_le64(iov + 0);
+            const lib::u64 len  = rd_le64(iov + 8);
+            const lib::i64 r = fd_write(me, a0, base, len);
+            if (r < 0) { total = (total > 0) ? total : r; break; }
+            total += r;
+            if (r < static_cast<lib::i64>(len)) { break; }                   // 短写
         }
-
-        /* 1/2 = stdout/stderr ⇒ 控制台 */
-        if (a0 != 1 && a0 != 2) { f.x[10] = static_cast<u64>(-9); break; }       // -EBADF
-        lib::u8 tmp[kMax_write]{};
-        const u64 want = (a2 < kMax_write) ? a2 : kMax_write;
-        arch::copy_from_user(tmp, a1, static_cast<lib::usize>(want));
-        char s[kMax_write + 1]{};
-        for (u64 k = 0; k < want; ++k) { s[k] = static_cast<char>(tmp[k]); }
-        lib::kprintf("%s", s);
-        f.x[10] = want;
+        f.x[10] = static_cast<u64>(total);
+        break;
+    }
+    case Nr_readv: {
+        const auto me = proc::current();
+        if (a2 > 8) { f.x[10] = static_cast<u64>(-22); break; }
+        lib::i64 total = 0;
+        for (lib::u64 i = 0; i < a2; ++i) {
+            if (!vm::user_ok(a1 + i * 16, 16, false)) { total = -14; break; }
+            lib::u8 iov[16]{};
+            arch::copy_from_user(iov, a1 + i * 16, sizeof(iov));
+            const lib::u64 base = rd_le64(iov + 0);
+            const lib::u64 len  = rd_le64(iov + 8);
+            const lib::i64 r = fd_read(me, a0, base, len);
+            if (r < 0) { total = (total > 0) ? total : r; break; }
+            total += r;
+            if (r < static_cast<lib::i64>(len)) { break; }                   // 短读/EOF
+        }
+        f.x[10] = static_cast<u64>(total);
         break;
     }
     case Nr_brk: {
@@ -406,6 +670,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto me = proc::current();
         auto ms = proc::get(me);
         if (!ms.has_value()) {
+            lib::kprintf("[m0] clone: pid=%u 无快照\n", static_cast<unsigned long>(me));
             f.x[10] = static_cast<u64>(-11); break;                          // -EAGAIN
         }
         auto s0 = ms.value();
@@ -414,21 +679,28 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
          * 不能再 `map_user_stack`：那会往同一个 `USER_STACK_BASE` 再映射一次，必然失败。 */
         auto as = proc::copy_user_pages(s0.as);
         if (!as.has_value()) {
+            lib::kprintf("[m0] clone: 复制用户页失败（frames_free=%u）\n",
+                         static_cast<unsigned long>(vm::frames_free()));
             f.x[10] = static_cast<u64>(-12); break;                          // -ENOMEM
         }
 
-        /* 子进程的 trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 272 字节。
-         * （1 页不够：execve 路径实测要 ≈4560 B，见 `proc.hpp` 的说明。） */
+        /* 子进程的 trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下
+         * `sizeof(Trap_frame)` 字节。（1 页不够：execve 路径实测要 ≈5400 B，见 `proc.hpp`。） */
         const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
         if (!tstack.has_value()) {
+            lib::kprintf("[m0] clone: trap 栈分配失败（frames_free=%u）\n",
+                         static_cast<unsigned long>(vm::frames_free()));
             proc::free_user_pages(as.value());       // ★ 刚复制出来的地址空间不能泄漏
             f.x[10] = static_cast<u64>(-12); break;
         }
         const u64 ttop     = proc::trap_stack_top(tstack.value());
-        const u64 frame_va = ttop - 272;
+        const u64 frame_va = ttop - sizeof(arch::Trap_frame);
 
-        /* 把**当前帧**整份抄到子进程的 trap 栈上，再把 `a0` 改成 0 */
-        for (lib::u64 k = 0; k < 34; ++k) {
+        /* 把**当前帧**整份抄到子进程的 trap 栈上，再把 `a0` 改成 0。
+         * ★ ADR-0020：抄的是 `sizeof(Trap_frame)` 字节（68 个字），**不再只抄 34 个字** ——
+         *   fork 必须**继承** FP 状态（POSIX），只抄到 `sstatus` 就会让子进程的
+         *   f0–f31 全是**它自己那块新帧的残值**。 */
+        for (lib::u64 k = 0; k < sizeof(arch::Trap_frame) / 8; ++k) {
             arch::store_u64(frame_va + k * 8, arch::load_u64(s0.frame_va + k * 8));
         }
         arch::store_u64(frame_va + 80, 0);              // a0 = 0 ⇒ 子进程从 clone 返回 0
@@ -442,6 +714,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto cpid = proc::create_child(me, as.value(), s0.entry, s0.stack_top,
                                              frame_va, tstack.value().raw);
         if (cpid == proc::No_pid) {
+            lib::kprintf("[m0] clone: 进程表满（Max_procs=%u）\n",
+                         static_cast<unsigned long>(proc::Max_procs));
             /* 进程表满：把刚建的地址空间与 trap 栈还回去（登记本身也失败了，没有 dtor）。 */
             proc::free_user_pages(as.value());
             vm::free_frame_run(tstack.value(), proc::Trap_stack_pages);
@@ -456,6 +730,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
              *   trap 栈、能力空间都建好了），直接返回会**永久**泄漏它们；
              *   更糟的是 `has_children(me)` 恒为真 ⇒ 父进程的 `wait4` 会一直空转。
              *   `abandon` 把这条路径上的东西全部收回来。 */
+            lib::kprintf("[m0] clone: sched::spawn 失败（Max_entities=%u）\n",
+                         static_cast<unsigned long>(sched::Max_entities));
             proc::abandon(cpid);
             f.x[10] = static_cast<u64>(-11); break;
         }
@@ -477,8 +753,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
     case Nr_openat: {
         /* a0 = dirfd（v1 忽略）、a1 = 路径、a2 = flags、a3 = mode */
-        char path[64]{};
-        read_user_cstr(a1, path, sizeof(path));
+        char path[fs::Cpio_max_name]{};
+        if (!read_user_cstr_checked(a1, path, sizeof(path))) {
+            f.x[10] = static_cast<u64>(-14); break;                           // -EFAULT
+        }
 
         /* ---- B2：目录 ----
          * 目录没有归档条目，所以先判断；fd 里存**目录号**而不是路径。 */
@@ -542,45 +820,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_read: {
-        /* a0 = fd、a1 = buf、a2 = count */
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }  // -EBADF
-
-        lib::u8 buf[128]{};
-        const lib::u64 want = (a2 < sizeof(buf)) ? a2 : sizeof(buf);
-
-        if (d.value().kind == 2) {                                            // 管道端
-            if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
-                                              static_cast<lib::u16>(ipc::Channel::R::Recv),
-                                              lib::GAll.mask)) {
-                f.x[10] = static_cast<u64>(-9); break;                        // -EBADF
-            }
-            const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
-                                          static_cast<lib::usize>(want));
-            if (!r.has_value()) { f.x[10] = static_cast<u64>(-5); break; }
-            if (r.value() > 0) { arch::copy_to_user(a1, buf, r.value()); }
-            f.x[10] = r.value();
-            break;
-        }
-
-        /* 文件：**运行期**再检查一次能力（fd 层擦掉了编译期类型） */
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
-                                          static_cast<lib::u16>(fs::File_obj::R::Read),
-                                          lib::GAll.mask)) {
-            f.x[10] = static_cast<u64>(-9); break;                            // -EBADF
-        }
-        const auto r = fs::read_at(d.value().object, d.value().offset, buf,
-                                   static_cast<lib::usize>(want));
-        if (!r.has_value()) { f.x[10] = static_cast<u64>(-5); break; }        // -EIO
-
-        if (r.value() > 0) {
-            arch::copy_to_user(a1, buf, r.value());
-            auto nd = d.value();
-            nd.offset += r.value();
-            proc::fd_set(me, a0, nd);
-        }
-        f.x[10] = r.value();
+        /* a0 = fd、a1 = buf、a2 = count（P0-5 分块 + P0-6 校验，见 `fd_read`） */
+        f.x[10] = static_cast<u64>(fd_read(proc::current(), a0, a1, a2));
         break;
     }
     case Nr_pipe2: {
@@ -611,6 +852,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         proc::fd_set(me, fd_w, dw);
 
         const lib::u32 pair[2] = { static_cast<lib::u32>(fd_r), static_cast<lib::u32>(fd_w) };
+        if (!vm::user_ok(a0, sizeof(pair), true)) { f.x[10] = static_cast<u64>(-14); break; }
         arch::copy_to_user(a0, pair, sizeof(pair));
         f.x[10] = 0;
         break;
@@ -639,6 +881,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         proc::fd_set(me, fd_b, db);
 
         const lib::u32 sv[2] = { static_cast<lib::u32>(fd_a), static_cast<lib::u32>(fd_b) };
+        if (!vm::user_ok(a3, sizeof(sv), true)) { f.x[10] = static_cast<u64>(-14); break; }
         arch::copy_to_user(a3, sv, sizeof(sv));
         f.x[10] = 0;
         break;
@@ -651,6 +894,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
         }
 
+        if (!vm::user_ok(a1, 56, false)) { f.x[10] = static_cast<u64>(-14); break; }
         lib::u8 hdr[56]{};
         arch::copy_from_user(hdr, a1, sizeof(hdr));
         const lib::u64 iov_ptr = rd_le64(hdr + 16);
@@ -659,20 +903,21 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const lib::u64 ctl_len = rd_le64(hdr + 40);
 
         ipc::Message msg{};
-        if (iov_cnt > 0 && iov_ptr != 0) {
+        if (iov_cnt > 0 && iov_ptr != 0 && vm::user_ok(iov_ptr, 16, false)) {
             lib::u8 iov[16]{};
             arch::copy_from_user(iov, iov_ptr, sizeof(iov));
             const lib::u64 base = rd_le64(iov + 0);
             const lib::u64 len  = rd_le64(iov + 8);
             const lib::u64 n = (len < 16) ? len : 16;
             lib::u8 tmp[16]{};
+            if (n > 0 && !vm::user_ok(base, n, false)) { f.x[10] = static_cast<u64>(-14); break; }
             arch::copy_from_user(tmp, base, n);
             msg.w0 = rd_le64(tmp);
             if (n > 8) { msg.w1 = rd_le64(tmp + 8); }
         }
 
         /* SCM_RIGHTS：`cmsghdr { size_t len; int level; int type; }` + int fd[] */
-        if (ctl_len >= 20 && ctl_ptr != 0) {
+        if (ctl_len >= 20 && ctl_ptr != 0 && vm::user_ok(ctl_ptr, 20, false)) {
             lib::u8 ctl[32]{};
             arch::copy_from_user(ctl, ctl_ptr, sizeof(ctl));
             if (rd_le64(ctl + 0) >= 20 && rd_le32(ctl + 8) == 1 /*SOL_SOCKET*/ &&
@@ -709,23 +954,26 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
         if (!r.has_value()) { f.x[10] = static_cast<u64>(-11); break; }      // -EAGAIN
 
+        if (!vm::user_ok(a1, 56, false)) { f.x[10] = static_cast<u64>(-14); break; }
         lib::u8 hdr[56]{};
         arch::copy_from_user(hdr, a1, sizeof(hdr));
         const lib::u64 iov_ptr = rd_le64(hdr + 16);
         const lib::u64 iov_cnt = rd_le64(hdr + 24);
         const lib::u64 ctl_ptr = rd_le64(hdr + 32);
 
-        if (iov_cnt > 0 && iov_ptr != 0) {
+        if (iov_cnt > 0 && iov_ptr != 0 && vm::user_ok(iov_ptr, 16, false)) {
             lib::u8 iov[16]{};
             arch::copy_from_user(iov, iov_ptr, sizeof(iov));
             lib::u8 tmp[16]{};
             wr_le64(tmp + 0, r.value().w0);
             wr_le64(tmp + 8, r.value().w1);
+            /* ★ P0-6：`iov[0].base` 也要校验（旧实现可写任意内核地址 16 字节） */
+            if (!vm::user_ok(rd_le64(iov + 0), 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
             arch::copy_to_user(rd_le64(iov + 0), tmp, 16);
         }
 
         /* 收到能力 ⇒ 在**接收方**的 fd 表里装一个新 fd —— 这就是 fd 传递 */
-        if (r.value().has_cap && ctl_ptr != 0) {
+        if (r.value().has_cap && ctl_ptr != 0 && vm::user_ok(ctl_ptr, 20, true)) {
             lib::u64 fd = 0;
             for (lib::u64 k = 3; k < proc::Max_fds; ++k) {
                 const auto x = proc::fd_get(me, k);
@@ -798,6 +1046,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         proc::handler_of(me, sig, oh, orr);
 
         if (a2 != 0) {                                    // 回写旧动作
+            if (!vm::user_ok(a2, 32, true)) { f.x[10] = static_cast<u64>(-14); break; }
             lib::u8 ob[32]{};
             wr_le64(ob + 0, oh);
             wr_le64(ob + 8, 0);                           // sa_mask
@@ -806,6 +1055,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             arch::copy_to_user(a2, ob, sizeof(ob));
         }
         if (a1 != 0) {
+            if (!vm::user_ok(a1, 32, false)) { f.x[10] = static_cast<u64>(-14); break; }
             lib::u8 nb[32]{};
             arch::copy_from_user(nb, a1, sizeof(nb));
             /* riscv64 走 asm-generic 的**非** `__ARCH_HAS_SA_RESTORER` 布局：
@@ -822,12 +1072,14 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const lib::u32 old = proc::blocked_of(me);
         lib::u32 set = 0;
         if (a1 != 0) {
+            if (!vm::user_ok(a1, 8, false)) { f.x[10] = static_cast<u64>(-14); break; }
             lib::u8 sb[8]{};
             arch::copy_from_user(sb, a1, sizeof(sb));
             set = rd_le32(sb);
         }
         proc::set_blocked(me, set, static_cast<lib::u32>(a0));
         if (a2 != 0) {
+            if (!vm::user_ok(a2, 8, true)) { f.x[10] = static_cast<u64>(-14); break; }
             lib::u8 ob[8]{};
             wr_le32(ob, old);
             arch::copy_to_user(a2, ob, sizeof(ob));
@@ -837,13 +1089,27 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
     case Nr_rt_sigreturn: {
         /* ★ **信号返回的唯一路径**（S5.3 第 633 行原文）。
-         *   恢复的上下文**就是一个 `Trap_frame`**（272 字节），所以这里只是整份抄回去 ——
-         *   不需要任何地址换算，也没有第二套布局要维护。 */
-        lib::u8 ctx[272]{};
+         *   恢复的上下文**就是一个 `Trap_frame`**（`sizeof` = 544 字节，含 FP），
+         *   所以这里只是整份抄回去 —— 不需要任何地址换算，也没有第二套布局要维护。 */
+        lib::u8 ctx[sizeof(arch::Trap_frame)]{};
+        /* ★ P0-6：上下文指针来自**用户栈上的 `sp`**，先校验（否则用户可以指着内核内存
+         *   让内核替它把 544 字节"恢复"进寄存器）。 */
+        if (!vm::user_ok(f.x[2], sizeof(ctx), false)) { f.x[10] = static_cast<u64>(-14); break; }
         arch::copy_from_user(ctx, f.x[2], sizeof(ctx));      // 从**用户栈**读
         for (lib::u64 i = 0; i < 32; ++i) { f.x[i] = rd_le64(ctx + i * 8); }
         f.sepc    = rd_le64(ctx + 256);
-        f.sstatus = rd_le64(ctx + 264);
+        /* ★ **净化 `sstatus`**（t1 审计 §六 的安全项）：只接受"回 U 模式"。
+         *   原样写回的话用户能把 SPP 置 1 ⇒ `sret` 落到 **S 模式** ⇒ 特权逃逸。
+         *   Linux 的 `restore_sigcontext` 同样重整 `mstatus`（只接受用户可见的位）。 */
+        {
+            lib::u64 ss = rd_le64(ctx + 264);
+            ss &= ~(1ull << 8);                              // SPP = 0 ⇒ 必修回 U
+            ss |= (3ull << 13);                              // FS = Dirty（ADR-0020）
+            f.sstatus = ss;
+        }
+        /* ★ ADR-0020：FP 也属于"被保存/恢复的上下文"，跟着帧长一起搬。 */
+        for (lib::u64 i = 0; i < 32; ++i) { f.f[i] = rd_le64(ctx + 272 + i * 8); }
+        f.fcsr = rd_le64(ctx + 528);
         return;                                              // **不推进 sepc**
     }
     case Nr_getdents64: {
@@ -882,7 +1148,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             used += reclen;
             ++cursor;
         }
-        if (used > 0) { arch::copy_to_user(a1, out, used); }
+        if (used > 0) {
+            if (!vm::user_ok(a1, used, true)) { f.x[10] = static_cast<u64>(-14); break; }
+            arch::copy_to_user(a1, out, used);
+        }
         {
             auto nd = d.value();
             nd.offset = cursor;
@@ -894,9 +1163,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     case Nr_newfstatat: {
         /* newfstatat(dirfd, path, statbuf, flags) —— v1 只填 mode/size/ino，
          * 其余留 0（`struct stat` 布局按 asm-generic）。 */
-        char path[64]{};
-        read_user_cstr(a1, path, sizeof(path));
-        if (a2 == 0) { f.x[10] = static_cast<u64>(-14); break; }             // -EFAULT
+        char path[fs::Cpio_max_name]{};
+        if (!read_user_cstr_checked(a1, path, sizeof(path)) || a2 == 0) {
+            f.x[10] = static_cast<u64>(-14); break;                           // -EFAULT
+        }
+        if (!vm::user_ok(a2, 128, true)) { f.x[10] = static_cast<u64>(-14); break; }
 
         const bool dir = fs::is_dir(path);
         if (!dir && !fs::open(path).has_value()) {
@@ -916,9 +1187,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_close: {
+        /* ★ V14：0/1/2 **也是合法 fd**（重定向靠 `dup3` 把文件/管道接上去，
+         *   接上去之后当然要能 `close`）。旧实现无条件拒绝 `a0 < 3`，于是一旦
+         *   重定向过 fd 1，就再也关不掉了 —— `b3` 的验收程序实测踩到这一条。 */
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used || a0 < 3) {
+        if (!d.has_value() || !d.value().used) {
             f.x[10] = static_cast<u64>(-9); break;                            // -EBADF
         }
         (void)proc::space_of(me).release(d.value().cap);   // **close = 释放能力**
@@ -949,6 +1223,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                  *   正常退出 ⇒ 码在 8..15 位；**被信号杀死 ⇒ 低 7 位是信号号**（WIFSIGNALED）。 */
                 const u64 code = proc::exit_status_of(z.value());
                 if (a1 != 0) {
+                    if (!vm::user_ok(a1, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }
                     const lib::u8 st[4] = { static_cast<lib::u8>(code & 0xFF),
                                             static_cast<lib::u8>((code >> 8) & 0xFF), 0, 0 };
                     arch::copy_to_user(a1, st, 4);
@@ -962,6 +1237,327 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
         break;
     }
+    /* ================= ★ V14/B3-1：由 busybox 的 ENOSYS 报告驱动补上的一批 ================= */
+
+    case Nr_getpid:
+        f.x[10] = proc::current();
+        break;
+
+    case Nr_getppid:
+        {
+            const auto snap = proc::get(proc::current());
+            f.x[10] = snap.has_value() ? snap.value().parent : 0;
+        }
+        break;
+
+    case Nr_set_tid_address:
+        /* ★ 返回**当前 tid**（不是 0）：musl 的 `__init_tp` 把返回值存进 TCB 的 `td->tid`，
+         *   随后 `raise()` 从 `tp-168` 读它再发 `tkill`。回 0 会让信号路径断掉。 */
+        f.x[10] = proc::current();
+        break;
+
+    case Nr_getcwd:
+        /* v1 没有 `chdir`（B3-4 的按观测项），所以 cwd 恒为 `/`。 */
+        if (a0 == 0) { f.x[10] = static_cast<u64>(-22); break; }        // -EINVAL
+        if (!vm::user_ok(a0, a1, true)) { f.x[10] = static_cast<u64>(-14); break; }
+        if (a1 < 2) { f.x[10] = static_cast<u64>(-34); break; }         // -ERANGE
+        {
+            const lib::u8 root[2] = { static_cast<lib::u8>('/'), 0 };
+            arch::copy_to_user(a0, root, 2);
+        }
+        f.x[10] = a0;
+        break;
+
+    case Nr_dup: {
+        const auto me = proc::current();
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+        const lib::u64 nfd = alloc_fd(me, 3);
+        if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }        // -EMFILE
+        const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+        if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
+        auto nd = d.value();
+        nd.cap = copy.value();
+        nd.cloexec = false;                       // `dup` 恒清 CLOEXEC（POSIX）
+        proc::fd_set(me, nfd, nd);
+        f.x[10] = nfd;
+        break;
+    }
+
+    case Nr_dup3: {
+        /* dup3(oldfd, newfd, flags)：可以**覆盖 0/1/2**（这就是重定向的实现基础） */
+        const auto me = proc::current();
+        if ((a2 & ~0x8'0000ull) != 0) { f.x[10] = static_cast<u64>(-22); break; }   // -EINVAL
+        if (a0 == a1) { f.x[10] = static_cast<u64>(-22); break; }                    // -EINVAL
+        if (a1 >= proc::Max_fds) { f.x[10] = static_cast<u64>(-9); break; }          // -EBADF
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+
+        /* 目标位置若已被占用，先释放它的能力（close 的语义） */
+        const auto old = proc::fd_get(me, a1);
+        if (old.has_value() && old.value().used) {
+            if (old.value().kind == 2) {
+                const lib::u64 ch = old.value().object;
+                bool still = (old.value().cap == d.value().cap);
+                for (lib::u64 k = 0; k < proc::Max_fds && !still; ++k) {
+                    const auto x = proc::fd_get(me, k);
+                    if (k != a1 && x.has_value() && x.value().used && x.value().kind == 2 &&
+                        x.value().object == ch) { still = true; }
+                }
+                if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
+            }
+            (void)proc::space_of(me).release(old.value().cap);
+        }
+        const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+        if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }           // -EMFILE
+        auto nd = d.value();
+        nd.cap = copy.value();
+        nd.cloexec = (a2 & 0x8'0000ull) != 0;
+        proc::fd_set(me, a1, nd);
+        f.x[10] = a1;
+        break;
+    }
+
+    case Nr_fcntl: {
+        /* fcntl(fd, cmd, arg) —— v1 只做与 fd 生命周期有关的那几条（busybox 实测调用 23 次）：
+         *   F_DUPFD(0) / F_GETFD(1) / F_SETFD(2) / F_GETFL(3) / F_SETFL(4)；
+         *   其余（F_GETLK/F_SETLK/F_SETLKW/F_GETOWN…）→ `-EINVAL`，不假装支持锁。 */
+        const auto me = proc::current();
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+        switch (a1) {
+        case 0: {                                   // F_DUPFD：最小可用 fd ≥ arg
+            const lib::u64 from = (a2 >= 3) ? a2 : 3;
+            const lib::u64 nfd = alloc_fd(me, from);
+            if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }
+            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+            if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
+            auto nd = d.value();
+            nd.cap = copy.value();
+            nd.cloexec = false;
+            proc::fd_set(me, nfd, nd);
+            f.x[10] = nfd;
+            break;
+        }
+        case 1:                                     // F_GETFD
+            f.x[10] = d.value().cloexec ? 1u : 0u;  // FD_CLOEXEC
+            break;
+        case 2: {                                   // F_SETFD
+            auto nd = d.value();
+            nd.cloexec = (a2 & 1u) != 0;
+            proc::fd_set(me, a0, nd);
+            f.x[10] = 0;
+            break;
+        }
+        case 3:                                     // F_GETFL：v1 只有"读/写"两种能力
+            f.x[10] = (d.value().kind == 2) ? 0x800u   /* O_NONBLOCK（管道是非阻塞的） */
+                     : ((d.value().kind == 1) ? 0u : 0u);
+            break;
+        case 4:                                     // F_SETFL：接受并忽略（非阻塞恒真）
+            f.x[10] = 0;
+            break;
+        default:
+            f.x[10] = static_cast<u64>(-22);        // -EINVAL
+            break;
+        }
+        break;
+    }
+
+    case Nr_lseek: {
+        const auto me = proc::current();
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+        if (d.value().kind == 2) { f.x[10] = static_cast<u64>(-29); break; }         // -ESPIPE（管道）
+        if (d.value().kind == 3) { f.x[10] = static_cast<u64>(-29); break; }         // -ESPIPE（目录）
+        const auto sz = fs::size_of(d.value().object);
+        const lib::u64 size = sz.has_value() ? sz.value() : 0;
+        const auto off = static_cast<lib::i64>(a1);                                  // 有符号
+        lib::i64 base = 0;
+        switch (a2) {
+        case 0: base = 0; break;                                                     // SEEK_SET
+        case 1: base = static_cast<lib::i64>(d.value().offset); break;                // SEEK_CUR
+        case 2: base = static_cast<lib::i64>(size); break;                            // SEEK_END
+        default: base = -1; break;
+        }
+        if (base < 0) { f.x[10] = static_cast<u64>(-22); break; }                     // -EINVAL
+        const lib::i64 nv = base + off;
+        if (nv < 0) { f.x[10] = static_cast<u64>(-22); break; }
+        auto nd = d.value();
+        nd.offset = static_cast<lib::u64>(nv);
+        proc::fd_set(me, a0, nd);
+        f.x[10] = static_cast<lib::u64>(nv);
+        break;
+    }
+
+    case Nr_fstat: {
+        const auto me = proc::current();
+        if (a1 == 0 || !vm::user_ok(a1, 128, true)) { f.x[10] = static_cast<u64>(-14); break; }
+        const lib::u64 now = arch::read_time() / 10'000'000ull;      // 10 MHz ⇒ 秒
+        lib::u8 st[128]{};
+        const auto d = proc::fd_get(me, a0);
+        if (d.has_value() && d.value().used) {
+            if (d.value().kind == 1) {                               // 文件
+                const auto sz = fs::size_of(d.value().object);
+                fill_stat(st, d.value().object, 0o100644u, 1,
+                          sz.has_value() ? sz.value() : 0, now);
+            } else if (d.value().kind == 3) {                        // 目录
+                fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
+            } else {                                                 // 管道
+                fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
+            }
+        } else if (a0 <= 2) {                                        // 0/1/2：控制台（字符设备）
+            fill_stat(st, a0, 0o020600u, 1, 0, now);
+        } else {
+            f.x[10] = static_cast<u64>(-9);                          // -EBADF
+            break;
+        }
+        arch::copy_to_user(a1, st, 128);
+        f.x[10] = 0;
+        break;
+    }
+
+    case Nr_ioctl: {
+        /* ★ B3 §6：**白名单**。没列入的一律 `-ENOTTY` 并**留日志** —— A3 是测量项，
+         *   日志里的 `req=` 就是"busybox 到底要什么"的一手答案。 */
+        const auto me = proc::current();
+        if (a0 > 2) {
+            const auto d = proc::fd_get(me, a0);
+            if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+        }
+        const lib::u32 req = static_cast<lib::u32>(a1);
+        switch (req) {
+        case 0x5401u: {           // TCGETS：零化的 termios（c_lflag 摆成 ICANON|ECHO|ISIG|IEXTEN）
+            if (!vm::user_ok(a2, 60, true)) { f.x[10] = static_cast<u64>(-14); break; }
+            lib::u8 t[60]{};
+            wr_le32(t + 12, 0x800Bu);
+            arch::copy_to_user(a2, t, sizeof(t));
+            f.x[10] = 0;
+            break;
+        }
+        case 0x5402u:             // TCSETS
+        case 0x5403u:             // TCSETSW
+        case 0x5404u:             // TCSETSF
+            if (!vm::user_ok(a2, 60, false)) { f.x[10] = static_cast<u64>(-14); break; }
+            f.x[10] = 0;          // 接受：v1 不建模终端属性（控制台就是控制台）
+            break;
+        case 0x5413u: {           // TIOCGWINSZ：24x80
+            if (!vm::user_ok(a2, 8, true)) { f.x[10] = static_cast<u64>(-14); break; }
+            lib::u8 ws[8]{};
+            ws[0] = 24; ws[2] = 80;
+            arch::copy_to_user(a2, ws, sizeof(ws));
+            f.x[10] = 0;
+            break;
+        }
+        case 0x540Fu: {           // TIOCGPGRP：前台进程组 = 自己
+            if (!vm::user_ok(a2, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }
+            lib::u8 pg[4]{};
+            wr_le32(pg, static_cast<lib::u32>(me));
+            arch::copy_to_user(a2, pg, sizeof(pg));
+            f.x[10] = 0;
+            break;
+        }
+        case 0x5410u:             // TIOCSPGRP：接受（无会话模型）
+        case 0x540Eu:             // TIOCSCTTY
+        case 0x5422u:             // TIOCNOTTY
+            f.x[10] = 0;
+            break;
+        case 0x541Bu: {           // FIONREAD：v1 不报告可读字节数
+            if (!vm::user_ok(a2, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }
+            lib::u8 z[4]{};
+            arch::copy_to_user(a2, z, sizeof(z));
+            f.x[10] = 0;
+            break;
+        }
+        default:
+            lib::kprintf("[m0] ioctl: fd=%u req=0x%x -> ENOTTY\n",
+                         static_cast<unsigned long>(a0), static_cast<unsigned long>(a1));
+            f.x[10] = static_cast<u64>(-25);
+            break;
+        }
+        break;
+    }
+
+    case Nr_clock_gettime: {
+        /* A7：**没有 RTC**，所以只有一个时间源 —— `time` CSR（10 MHz）。
+         *   REALTIME 从 0 起（= 1970 纪元），MONOTONIC/BOOTTIME/RAW 同源。 */
+        const lib::u64 c = a0;
+        if (c != 0 && c != 1 && c != 4 && c != 7) { f.x[10] = static_cast<u64>(-22); break; }  // -EINVAL
+        if (a1 == 0 || !vm::user_ok(a1, 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
+        const lib::u64 ns = arch::read_time() * 100ull;              // 10 MHz ⇒ 100 ns/tick
+        lib::u8 ts[16]{};
+        wr_le64(ts + 0, ns / 1'000'000'000ull);
+        wr_le64(ts + 8, ns % 1'000'000'000ull);
+        arch::copy_to_user(a1, ts, sizeof(ts));
+        f.x[10] = 0;
+        break;
+    }
+
+    case Nr_uname: {
+        /* A7/§9 D3 的"合成视图"：libc 与 applet 用它做显示与分支判断。
+         * ⚠️ 明确标注：这是一份**合成的** utsname（v1 不是 Linux），
+         *    `sysname` 取 "Linux" 是因为很多 applet 以它分支（与 `AT_UID=0` 同一类）。 */
+        if (a0 == 0 || !vm::user_ok(a0, 390, true)) { f.x[10] = static_cast<u64>(-14); break; }
+        lib::u8 u[390]{};
+        const char* fields[6] = { "Linux", "dsh", "1.0.0-v14", "#1 v1", "riscv64", "(none)" };
+        for (unsigned i = 0; i < 6; ++i) {
+            lib::u64 n = 0;
+            while (fields[i][n] != 0 && n < 64) { u[i * 65 + n] = static_cast<lib::u8>(fields[i][n]); ++n; }
+        }
+        arch::copy_to_user(a0, u, sizeof(u));
+        f.x[10] = 0;
+        break;
+    }
+
+    case Nr_prlimit64: {
+        /* prlimit64(pid, res, new, old)：v1 **只读查询**（`new != 0` ⇒ `-EPERM`，不假装能改） */
+        if (a0 != 0 && a0 != static_cast<lib::u64>(proc::current())) {
+            f.x[10] = static_cast<u64>(-3); break;                   // -ESRCH
+        }
+        if (a2 != 0) { f.x[10] = static_cast<u64>(-1); break; }      // -EPERM
+        if (a3 == 0 || !vm::user_ok(a3, 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
+        lib::u64 cur = ~0ull, max = ~0ull;
+        switch (a1) {
+        case 2:  cur = max = vm::USER_HEAP_MAX - vm::USER_HEAP_BASE; break;   // RLIMIT_DATA
+        case 3:  cur = max = vm::USER_STACK_PAGES * vm::PAGE_SIZE; break;     // RLIMIT_STACK
+        case 4:  cur = max = 0; break;                                        // RLIMIT_CORE
+        case 7:  cur = max = proc::Max_fds; break;                            // RLIMIT_NOFILE
+        case 9:  cur = max = vm::USER_LIMIT; break;                           // RLIMIT_AS
+        default: break;                                                       // 其余 = 无限
+        }
+        lib::u8 rl[16]{};
+        wr_le64(rl + 0, cur);
+        wr_le64(rl + 8, max);
+        arch::copy_to_user(a3, rl, sizeof(rl));
+        f.x[10] = 0;
+        break;
+    }
+
+    /* ---- `Deny` 表（06-entry §3 的三态：Route / Deny / Unknown）----
+     * `-EPERM` 而不是 `ENOSYS`：这些调用**永远不会**在本内核里成立，
+     * 把它们混进 `ENOSYS` 统计会掩盖真缺口，也会让 busybox 走错分支
+     * （"系统调用不存在" vs "权限不允许"）。 */
+    case 53:   // fchmodat
+    case 54:   // fchownat
+    case 55:   // fchown
+    case 143:  // setregid
+    case 144:  // setgid
+    case 145:  // setreuid
+    case 146:  // setuid
+    case 147:  // setresuid
+    case 149:  // setresgid
+    case 51:   // chroot
+    case 161:  // sethostname
+    case 162:  // setdomainname
+    case 166:  // umask
+        f.x[10] = static_cast<u64>(-1);          // -EPERM
+        break;
+
+    case Nr_exit_group:
+        /* 单线程 ⇒ 与 `exit` 的语义完全相同（busybox 的 musl 出口走的是这条）。
+         * **必须紧挨着 `case Nr_exit:`** —— 它靠 fallthrough 落到同一份实现上；
+         * 中间隔了别的 case 就会静默变成"返回别的值"（t6 实测踩到过：
+         * 插在了 `case Nr_getpid` 前面，于是 `exit_group` 变成了"返回 pid"，
+         * 症状是子进程永远不退出、父进程的 `wait4` 无限自旋）。 */
     case Nr_exit:
         g_exited = true;
         g_exit_code = a0;
@@ -973,7 +1569,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         sched::exit_current();              // **不返回**
         break;
     default:
-        lib::kprintf("[m0] user: ENOSYS nr=%u\n", static_cast<unsigned long>(nr));
+        /* ★ **未知编号必须回 `-ENOSYS`**（不能改成 EINVAL/EPERM）：libc 的降级路径
+         *   依赖它（`clone3`→`clone`、`statx`→`newfstatat`、`openat2`→`openat`…）。 */
+        lib::kprintf("[m0] user: ENOSYS nr=%u (%s)\n", static_cast<unsigned long>(nr),
+                     syscall_name(nr));
         f.x[10] = static_cast<u64>(-38);    // ENOSYS
         break;
     }

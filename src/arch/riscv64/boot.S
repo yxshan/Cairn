@@ -42,9 +42,18 @@ _start:
     j       .Lbss
 .Lbss_done:
 
-    /* ⑤ 关浮点单元（A1 待测；本路径不使用 FP，-mabi=lp64 也不生成） */
+    /* ⑤ **打开浮点单元**（ADR-0020）。
+     *
+     * 原来是 `csrc sstatus, (3<<13)` —— 显式把 FS 清成 Off，而 OpenSBI v1.7 进 S 模式前
+     * 本来已置 `mstatus.FS = Initial`（t1 审计 §1.2）⇒ FS=Off 是**本内核自己造成的**。
+     * 后果（实测，P1）：U 态第一条 FP 指令就是非法指令。t2 交付的静态 busybox 是
+     * **硬浮点**（1686 条 FP 指令），FS=Off 时它一条都跑不了。
+     *
+     * 现在显式置 FS = **Dirty(3)**：S 模式与 U 模式都能执行 F/D 指令，且
+     * `trap.S` 的 `fsd`/`fld` 保存/恢复本身也依赖它（FS=Off 时那些指令同样会陷入）。
+     * `boot_seq.cpp` 的 `sstatus_user` 里**再显式写一次** —— 不依赖"它会不会沿 sstatus 传播"。 */
     li      t0, (3 << 13)
-    csrc    sstatus, t0
+    csrs    sstatus, t0
 
     /* ================= 建页表 ================= */
     la      t0, boot_root_pt

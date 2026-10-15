@@ -72,7 +72,7 @@ CORES    := $(shell find src -name 'core_*.cpp' | sort)
 # 少了这一步，**改头文件不触发重编译** —— 症状是"改了看不到效果"，
 # 或者更糟：链接到**旧的函数签名**（M0-17 实测踩到）。这也是前面几次
 # "陈旧二进制导致追不存在的 bug"的根因之一。
-DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d
+DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d
 -include $(DEPS)
 
 QEMU     := qemu-system-riscv64
@@ -116,7 +116,7 @@ $(ELF): $(OBJS) linker.ld
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
 # 用户程序走同一条流水线：编译 → riscv64-elf-ld → 内嵌进内核镜像
 # `chain` 是"同一进程连续 execve 两次"的最小载体（t6 的 trap 栈越界判据）。
-USER_PROGS := memtest init echo ls chain
+USER_PROGS := memtest init echo ls chain fp b3
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
 	$(LD) -T user/user.ld -nostdlib --no-relax -o $@ 	  $(BUILD)/user_$*.o $(BUILD)/user_rt.o
@@ -150,9 +150,14 @@ $(BUILD)/user/blob.S.o: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS
 # 不可能漂移 —— 这一点由下面那条 blob.S 的依赖关系保证。
 INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf \
                    /bin/ls=$(BUILD)/user_ls.elf /bin/chain=$(BUILD)/user_chain.elf \
+                   /bin/fp=$(BUILD)/user_fp.elf /bin/b3=$(BUILD)/user_b3.elf \
+                   /bin/busybox=user/busybox@755 \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt
 
-$(BUILD)/initramfs.cpio: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS))) user/hello.txt tools/mkcpio.py
+# ★ `user/busybox` 是 t2 交付的**外部产物**（无 `.elf` 后缀、不会被上面的规则误编译），
+#   所以它必须作为显式依赖出现 —— 否则删掉 build/ 之后 make 不知道要不要重建归档。
+$(BUILD)/initramfs.cpio: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS))) \
+                         user/hello.txt user/busybox tools/mkcpio.py
 	@python3 tools/mkcpio.py $@ $(INITRAMFS_ITEMS)
 
 $(BUILD)/fs/initramfs.S.o: $(BUILD)/initramfs.cpio
@@ -215,6 +220,10 @@ test-l1:
 	@$(HOSTCXX) $(HOSTTESTFLAGS) -c test/l1/vm_map_test.cpp -o $(BUILD)/vm_map_test.o
 	@$(HOSTCXX) $(BUILD)/vm_map_test.o $(BUILD)/host_core_map.o -o $(BUILD)/vm_map_test
 	@$(BUILD)/vm_map_test
+	@$(HOSTCXX) $(HOSTCFLAGS) -c src/vm/core_argblock.cpp -o $(BUILD)/host_core_argblock.o
+	@$(HOSTCXX) $(HOSTTESTFLAGS) -c test/l1/argblock_test.cpp -o $(BUILD)/argblock_test.o
+	@$(HOSTCXX) $(BUILD)/argblock_test.o $(BUILD)/host_core_argblock.o -o $(BUILD)/argblock_test
+	@$(BUILD)/argblock_test
 
 ## L2 端到端：QEMU 启动 + 串口匹配
 test-l2: $(BIN) $(DISK)
@@ -234,6 +243,28 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ exec 出来的程序 argv 不对（trap 入口踩了用户的 t0 ⇒ argv[0] 乱码）"; ok=0; }; \
 	grep -q 'chain: 第 1 个镜像' $(BUILD)/run.log \
 	  || { echo "  ✗ 同一进程的第 2 次 execve 没发生（trap 栈越界判据的前提）"; ok=0; }; \
+	grep -q 'fp: f8 + fcsr survived a trap OK' $(BUILD)/run.log \
+	  || { echo "  ✗ f8/fcsr 没能跨 trap 存活（ADR-0020：FP 保存/恢复或帧缺 fcsr）"; ok=0; }; \
+	grep -q 'child inherited f8=42.0 OK' $(BUILD)/run.log \
+	  || { echo "  ✗ fork 没有继承 FP 环境（ADR-0020：clone 的帧拷贝必须 68 个字）"; ok=0; }; \
+	grep -q 'fp: execve reset f8=0x0000000000000000 -> RESET OK' $(BUILD)/run.log \
+	  || { echo "  ✗ execve 没有重置 FP 环境（ADR-0020：exec_into 必须复位 f/fcsr）"; ok=0; }; \
+	grep -q 'fp: fork child exit=0 U-mode FP OK' $(BUILD)/run.log \
+	  || { echo "  ✗ U 态浮点总判据没通过（ADR-0020）"; ok=0; }; \
+	grep -q 'hostile: read(kernel addr) -> .* (EFAULT) OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 用户指针校验缺了内核地址那一格（P0-6）"; ok=0; }; \
+	grep -q 'hostile: read(unmapped) -> .* (EFAULT) OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 用户指针校验缺了未映射地址那一格（P0-6）"; ok=0; }; \
+	grep -q 'hostile: read(valid buf) -> 4 OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 合法指针被误挡（P0-6 的门禁把好路径也挡了）"; ok=0; }; \
+	grep -q 'b3: 全部系统调用语义判据通过' $(BUILD)/run.log \
+	  || { echo "  ✗ /bin/b3 的系统调用语义判据没全过（V14/B3-1）"; ok=0; }; \
+	grep -q 'b3: child exit=0' $(BUILD)/run.log \
+	  || { echo "  ✗ /bin/b3 自己没以 0 退出（V14/B3-1）"; ok=0; }; \
+	grep -q 'execve: pid=.* -> /bin/busybox' $(BUILD)/run.log \
+	  || { echo "  ✗ 静态 busybox 没有被 execve（V14/B6 的最小判据）"; ok=0; }; \
+	grep -q 'hi-from-busybox-sh' $(BUILD)/run.log \
+	  || { echo "  ✗ busybox sh -c 'echo' 没有输出（V14/B6）"; ok=0; }; \
 	grep -q 'file: read' $(BUILD)/run.log || { echo "  ✗ 用户程序没有读文件"; ok=0; }; \
 	grep -q 'pipe: read' $(BUILD)/run.log || { echo "  ✗ 管道没通"; ok=0; }; \
 	grep -q 'fdpass: child read the file it never opened' $(BUILD)/run.log \
@@ -255,6 +286,7 @@ test-l2: $(BIN) $(DISK)
 	    || { echo "  ✗ 第 2 趟没读到第 1 趟写下的计数器"; ok=0; }; \
 	  [ $$ok -eq 1 ] && echo "  ✓ 重启后数据仍在：第 1 趟留下的计数器被第 2 趟读到（1 → 2）"; \
 	if [ $$ok -eq 1 ]; then echo "  ✓ V0 + higher-half + pte 一致性 + vm core + lib + 帧分配 + 能力表 + sstc + 页表映射 + 时钟 + 调度 + 通道 + 用户态 + 内存系统调用 + 进程 + 文件系统 + 块设备 + 管道与能力传递 + 信号 + 目录（内核侧）"; \
+	echo "  ✓ V14 新增：U 态浮点（ADR-0020 544 B 帧）+ 用户指针校验（P0-6）+ 18 个系统调用语义（/bin/b3）+ 静态 busybox 的 sh -c 真实跑通"; \
 	else echo "  —— 实际输出："; sed -n '/\[m0\]/p' $(BUILD)/run.log; exit 1; fi
 
 ## S4.2 二进制体检（标准要求"每次构建强制"）

@@ -18,8 +18,10 @@
 
 namespace kernel::ipc {
 
-inline constexpr lib::usize Max_channels = 4;
-inline constexpr lib::usize Pipe_bytes = 4096;   // 一个管道的字节环容量
+inline constexpr lib::usize Max_channels = 16;   // ★ P0-3：管道/套接字槽位
+/* ★ P0-3：环容量。16 通道 × 4 KiB = 64 KiB `.bss`（旧值 4 通道 × 4 KiB = 16 KiB）
+ * —— 仍然够小，而且让 `echo | cat` 这类"写满再读"的路径不会挤在半页里。 */
+inline constexpr lib::usize Pipe_bytes = 4096;
 inline constexpr lib::usize Queue_len    = 4;
 
 enum class Err : lib::u8 {
