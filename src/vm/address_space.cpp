@@ -93,6 +93,14 @@ lib::Result<lib::u64, Map_err> brk_set(Address_space& as, lib::u64 new_brk) noex
                 rollback(as, cur, va);                    // ★ 耗尽就回到原值
                 return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
             }
+            /* ★★ F2 的根因（t10）：**新页必须清零**。Linux 的 `brk` 与 `mmap(MAP_ANON)`
+             *   保证返回零页，而 musl 的 mallocng **依赖**这一点：它 mmap 出一组新页后
+             *   直接把这些字节当 `struct meta` 读（`avail_mask`/位域/`next`）。
+             *   帧池里的帧是**复用**的 —— 不清零就会读到上一个使用者（另一个进程的
+             *   堆/页表/栈）的残值 ⇒ mallocng 的不变式被破坏 ⇒ 它自己的 `a_crash()`
+             *   （实测 PC 0xac1d8，正好落在 mmap 新组的那个函数里）。
+             *   顺带堵住一条**跨进程信息泄漏**：不清零的栈/堆会把别人的数据交给新进程。 */
+            arch::zero_page_pa(f.value().raw);
             const auto m = map(as, va, f.value(), Map_flags{ true, true, false, true });
             if (!m.has_value()) {
                 free_frame(f.value());
@@ -126,6 +134,8 @@ lib::Result<lib::u64, Map_err> mmap_anon(Address_space& as, lib::u64 len) noexce
             rollback(as, base, va);
             return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
         }
+        /* ★★ F2 的根因：`MAP_ANONYMOUS` **必须**返回零页（见 `brk_set` 的说明）。 */
+        arch::zero_page_pa(f.value().raw);
         const auto m = map(as, va, f.value(), Map_flags{ true, true, false, true });
         if (!m.has_value()) {
             free_frame(f.value());
@@ -158,6 +168,9 @@ lib::Result<lib::u64, Map_err> map_user_stack(Address_space& as) noexcept
         if (!f.has_value()) {
             return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
         }
+        /* ★ 同一条纪律：新栈页清零（否则新进程能读到**上一个进程**的栈残值，
+         *   而且 musl 起动时对栈尾的若干假设会踩到非零垃圾）。 */
+        arch::zero_page_pa(f.value().raw);
         const auto m = map(as, USER_STACK_BASE + i * PAGE_SIZE, f.value(),
                            Map_flags{ true, true, false, true });
         if (!m.has_value()) {

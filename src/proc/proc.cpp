@@ -14,7 +14,8 @@ using lib::u64;
 struct Proc {
     Snapshot  snap{};             // 含 `vm::Address_space`
     cap::Space caps{};            // ★ **每个进程一张能力表**
-    File_desc fds[Max_fds]{};     // fd 3..7 是文件；0/1/2 留给标准流
+    File_desc fds[Max_fds]{};     // 0/1/2 可以是真表项（重定向）；其余按需分配
+    Ofd       ofds[Max_ofds]{};   // ★ F3：打开文件描述（`dup` 共享偏移的宿主）
     bool      used = false;
 };
 
@@ -157,6 +158,32 @@ void fd_set(Pid pid, lib::u64 fd, File_desc d) noexcept
     if (p != nullptr && fd < Max_fds) { p->fds[fd] = d; }
 }
 
+/* ★ F3：打开文件描述的表操作。编号从 1 开始（0 = "没有"）。 */
+lib::u64 ofd_alloc(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr) { return 0; }
+    for (lib::u64 i = 1; i <= Max_ofds; ++i) {
+        if (!p->ofds[i - 1].used) { p->ofds[i - 1].used = true; return i; }
+    }
+    return 0;
+}
+
+lib::Optional<Ofd> ofd_get(Pid pid, lib::u64 id) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || id == 0 || id > Max_ofds) { return lib::Optional<Ofd>{}; }
+    if (!p->ofds[id - 1].used) { return lib::Optional<Ofd>{}; }
+    return lib::Optional<Ofd>{ p->ofds[id - 1] };
+}
+
+void ofd_set(Pid pid, lib::u64 id, Ofd v) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || id == 0 || id > Max_ofds) { return; }
+    p->ofds[id - 1] = v;
+}
+
 
 lib::u32 take_pending(Pid pid) noexcept
 {
@@ -291,26 +318,45 @@ copy_user_pages(vm::Address_space const& src) noexcept
     }
     vm::Address_space out = fresh.value();
 
-    for (u64 va = 0; va < vm::USER_LIMIT; va += vm::PAGE_SIZE) {
-        const auto pte = vm::pte_at(src, va);
-        if (!pte.has_value()) { continue; }                  // 没映射的页不复制
-        const u64 flags = pte.value();
+    /* ★★ **遍历页表，不要遍历地址**（与 `free_user_pages` 同一条纪律，t10 补）。
+     *
+     * 旧实现按 4 KiB 步长走满 `USER_LIMIT`（256 GiB）= **6700 万次** `pte_at`，
+     * 而绝大多数地址根本没有映射。真实代价 = `vpn2` 的 256 项 + 实际存在的 L1/L0，
+     * 大约两千次。t10 在给 `busybox sleep 1` 做墙钟判据时量到了这个代价
+     * （一次 `fork` 要好几个**秒**的墙上时间），顺手按 O3 的纪律改掉。 */
+    const u64 user_vpn2 = vm::USER_LIMIT >> 30;
+    for (u64 vpn2 = 0; vpn2 < user_vpn2; ++vpn2) {
+        const u64 l1 = arch::pte_load(src.root.raw, vpn2);
+        if (!arch::pte_is_valid(l1) || arch::pte_is_leaf(l1)) { continue; }   // 内核半张不复制
+        const u64 l1_pa = arch::pte_pa(l1);
+        for (u64 vpn1 = 0; vpn1 < arch::Pte_per_table; ++vpn1) {
+            const u64 l0 = arch::pte_load(l1_pa, vpn1);
+            if (!arch::pte_is_valid(l0) || arch::pte_is_leaf(l0)) { continue; }
+            const u64 l0_pa = arch::pte_pa(l0);
+            for (u64 vpn0 = 0; vpn0 < arch::Pte_per_table; ++vpn0) {
+                const u64 pte = arch::pte_load(l0_pa, vpn0);
+                if (!arch::pte_is_valid(pte) || !arch::pte_is_leaf(pte)) { continue; }
+                if (!arch::pte_is_user(pte)) { continue; }        // 只复制用户页
+                const u64 va = (vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12);
 
-        const auto nf = vm::alloc_frame();
-        if (!nf.has_value()) {
-            return lib::Result<vm::Address_space, vm::Map_err>{
-                lib::unexpected(vm::Map_err::No_frame) };
-        }
-        arch::copy_page_pa(nf.value().raw, arch::pte_pa(flags));
+                const auto nf = vm::alloc_frame();
+                if (!nf.has_value()) {
+                    return lib::Result<vm::Address_space, vm::Map_err>{
+                        lib::unexpected(vm::Map_err::No_frame) };
+                }
+                arch::copy_page_pa(nf.value().raw, arch::pte_pa(pte));
 
-        const vm::Map_flags mf{ true,
-                                arch::pte_is_writable(flags),
-                                arch::pte_is_executable(flags),
-                                arch::pte_is_user(flags) };
-        const auto m = vm::map(out, va, nf.value(), mf);
-        if (!m.has_value()) {
-            vm::free_frame(nf.value());
-            return lib::Result<vm::Address_space, vm::Map_err>{ lib::unexpected(m.error()) };
+                const vm::Map_flags mf{ true,
+                                        arch::pte_is_writable(pte),
+                                        arch::pte_is_executable(pte),
+                                        arch::pte_is_user(pte) };
+                const auto m = vm::map(out, va, nf.value(), mf);
+                if (!m.has_value()) {
+                    vm::free_frame(nf.value());
+                    return lib::Result<vm::Address_space, vm::Map_err>{
+                        lib::unexpected(m.error()) };
+                }
+            }
         }
     }
 
@@ -380,6 +426,7 @@ void release_process(Proc& p) noexcept
     p.snap = Snapshot{};
     p.caps.clear();          // 原地清空（不能用 `= Space{}`，栈装不下）
     for (usize i = 0; i < Max_fds; ++i) { p.fds[i] = File_desc{}; }
+    for (usize i = 0; i < Max_ofds; ++i) { p.ofds[i] = Ofd{}; }
     p.used = false;
 }
 
@@ -393,13 +440,14 @@ void mark_zombie(Pid pid, u64 code) noexcept
     p->snap.exit_code = code;
 }
 
-lib::Optional<Pid> find_zombie_child(Pid parent) noexcept
+lib::Optional<Pid> find_zombie_child(Pid parent, Pid wanted) noexcept
 {
     for (usize i = 0; i < Max_procs; ++i) {
         const auto& p = g_procs[i];
-        if (p.used && p.snap.parent == parent && p.snap.state == State::Zombie) {
-            return lib::Optional<Pid>{ p.snap.pid };
-        }
+        if (!p.used || p.snap.parent != parent || p.snap.state != State::Zombie) { continue; }
+        /* ★ F4：指定了 pid 就只认它（`wait4(9999)` 不该返回别的孩子）。 */
+        if (wanted != No_pid && p.snap.pid != wanted) { continue; }
+        return lib::Optional<Pid>{ p.snap.pid };
     }
     return lib::Optional<Pid>{};
 }

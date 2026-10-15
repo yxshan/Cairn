@@ -60,14 +60,39 @@ inline constexpr lib::u64 Max_fds = 32;
 
 /* 一个打开的文件（v1 只读）。**存归档条目偏移**而不是裸指针 ——
  * `Snapshot` 会按值跨模块传出，裸指针会违反 F10。 */
+/* ★ F3（t8）：**打开文件描述**（Linux `struct file` 的 v1 替身）。
+ *
+ * POSIX 的 `dup`/`dup3`/`F_DUPFD` 共享的是**打开文件描述**（⇒ 偏移共享），
+ * 而不是"再复制一份偏移"。旧实现把 `offset` 直接放进 `File_desc` ⇒ 每个 fd 一份偏移
+ * （t8 实测：父 fd 读到偏移 3，`dup` 出来的 fd 仍从 0 读）。
+ *
+ * 现在偏移住在这里，`File_desc.ofd` 是它的句柄：
+ *   · `openat` 分配一个新 ofd；
+ *   · `dup`/`dup3`/`F_DUPFD` 只复制句柄 ⇒ **自动共享**；
+ *   · 最后一个引用它的 fd 被 `close` 时回收（按 fd 表扫描引用，与通道同一套做法）；
+ *   · `ofd == 0`（表满 / SCM_RIGHTS 传进来的 fd / 目录游标）退回 `File_desc.offset`
+ *     这个**私有偏移** —— 那是明确登记的 v1 降级路径，不是静默成功。 */
+inline constexpr lib::u64 Max_ofds = 32;
+
+struct Ofd {
+    bool     used   = false;   // F14
+    lib::u64 offset = 0;
+};
+
 struct File_desc {
     bool         used    = false;  // F14
-    lib::u8      kind    = 0;      // 0=未用 1=文件(fs 条目) 2=通道端(ipc 下标) 3=目录
+    lib::u8      kind    = 0;      // 0=未用 1=文件 2=通道端 3=目录 4=控制台（无输入源）
     bool         cloexec = false;  // ★ B3-1：`O_CLOEXEC`/`FD_CLOEXEC`（`dup3`/`fcntl`）
-    lib::u64     offset  = 0;      // 文件的读位置
+    lib::u64     ofd     = 0;      // ★ F3：打开文件描述编号（0 = 用下面的私有偏移）
+    lib::u64     offset  = 0;      // 私有偏移（目录游标 / 无 ofd 的降级路径）
     lib::u64     object  = 0;      // 对象标识（`fs` 条目偏移 / `ipc` 通道下标）
     lib::Slot_id cap{};            // ★ **后端的能力**（C5：fd 是能力的视图）
 };
+
+/* ---- 打开文件描述的表（每个进程一张）---- */
+[[nodiscard]] lib::u64 ofd_alloc(Pid pid) noexcept;                       // 0 = 表满
+[[nodiscard]] lib::Optional<Ofd> ofd_get(Pid pid, lib::u64 id) noexcept;
+void ofd_set(Pid pid, lib::u64 id, Ofd v) noexcept;
 
 [[nodiscard]] lib::Optional<File_desc> fd_get(Pid pid, lib::u64 fd) noexcept;
 void fd_set(Pid pid, lib::u64 fd, File_desc d) noexcept;
@@ -137,6 +162,10 @@ void inherit_caps(Pid parent, Pid child) noexcept;
 /* 按 pid 找一个**子进程**；找不到返回 `No_pid`。 */
 [[nodiscard]] Pid find_child(Pid parent, Pid wanted) noexcept;
 
+/* ★ F4（t8）：`wait4` 的 `pid` 过滤。`wanted == No_pid`（或 0）表示"任意子进程"。
+ * 旧接口没有 `wanted` ⇒ `wait4(a0=9999)` 会返回**任意**一个僵尸子进程的 pid（t8 实测）。 */
+[[nodiscard]] lib::Optional<Pid> find_zombie_child(Pid parent, Pid wanted = No_pid) noexcept;
+
 /* 记下"被信号杀死"（`wait4` 要能报出来）。 */
 void mark_signalled(Pid pid, lib::u32 sig) noexcept;
 [[nodiscard]] lib::u64 exit_status_of(Pid pid) noexcept;
@@ -174,7 +203,6 @@ void free_user_pages(vm::Address_space& as) noexcept;
 /* ---- 生命周期 ---- */
 
 void mark_zombie(Pid pid, lib::u64 code) noexcept;
-[[nodiscard]] lib::Optional<Pid> find_zombie_child(Pid parent) noexcept;
 void reap(Pid pid) noexcept;
 
 /* 丢弃一个**已登记但从未开始运行**的进程（`sched::spawn` 失败时的收尾）：

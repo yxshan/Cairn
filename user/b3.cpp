@@ -64,6 +64,40 @@ void report(const char* what, bool ok, i64 got) noexcept
 
 struct Iovec { u64 base; u64 len; };
 
+/* 跑一个 busybox **applet**：`busybox <a1> [a2] [a3]`，返回退出码；负 = 被信号杀死。
+ *
+ * ⚠️ 为什么不用 `busybox sh -c '…'`：busybox 的 `sh` 把 `rm`/`sleep` 当**外部命令**，
+ *   按 PATH 找 `/bin/rm` —— 而我们的 initramfs 里只有 `/bin/busybox`（没有 applet 的别名
+ *   条目，也没有符号链接）⇒ `sh: rm: not found`（exit 127）。
+ *   直接按 applet 名分派才是"真的跑到那个 applet"，也是 t8 探针用的形式。 */
+[[nodiscard]] i64 run_busybox_applet(const char* a1, const char* a2, const char* a3) noexcept
+{
+    const i64 kid = usr::sys0(usr::Nr_clone);
+    if (kid < 0) { return -1; }
+    if (kid == 0) {
+        static char b0[] = "busybox";
+        static char buf[4][64] = { { ' ' }, { ' ' }, { ' ' }, { ' ' } };  // 非零初值 ⇒ .data
+        const char* src[3] = { a1, a2, a3 };
+        static char* av[5] = { b0, nullptr, nullptr, nullptr, nullptr };
+        unsigned n = 1;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (src[i] == 0) { break; }
+            unsigned k = 0;
+            while (src[i][k] != 0 && k < 63) { buf[i][k] = src[i][k]; ++k; }
+            buf[i][k] = 0;
+            av[n++] = buf[i];
+        }
+        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                        reinterpret_cast<u64>(av), 0, 0);
+        (void)usr::sys1(usr::Nr_exit_group, 253);
+        for (;;) { }
+    }
+    u64 st = 0;
+    (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+    if ((st & 0x7F) != 0) { return -static_cast<i64>(st & 0x7F); }
+    return static_cast<i64>((st >> 8) & 0xFF);
+}
+
 } // namespace
 
 extern "C" void _start(long argc, char** argv) noexcept
@@ -192,6 +226,109 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 c4 = usr::sys1(usr::Nr_close, static_cast<u64>(pfd[1]));
     report("四个 fd 全部 close 成功", c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0,
            c1 + c2 + c3 + c4);
+
+    /* ---- ㉑ F3（t8）：`dup`/`dup3` 必须**共享文件偏移**（POSIX：共享打开文件描述） ---- */
+    {
+        const i64 f = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        char a[4] = {};
+        const i64 r1 = usr::sys3(usr::Nr_read, static_cast<u64>(f),
+                                 reinterpret_cast<u64>(a), 3);        // 前进到偏移 3
+        const i64 d = usr::sys1(usr::Nr_dup, static_cast<u64>(f));
+        char b[4] = {};
+        const i64 r2 = usr::sys3(usr::Nr_read, static_cast<u64>(d),
+                                 reinterpret_cast<u64>(b), 1);        // 必须从偏移 3 读
+        report("dup 共享文件偏移（第二个 fd 从偏移 3 读到 'l'）",
+               r1 == 3 && d >= 3 && r2 == 1 && b[0] == 'l', r2);
+        /* lseek 也要共享：在 dup 出来的 fd 上 SEEK_END，原 fd 跟着变 */
+        (void)usr::sys3(usr::Nr_lseek, static_cast<u64>(d), 0, 2);
+        const i64 pos = usr::sys3(usr::Nr_lseek, static_cast<u64>(f), 0, 1);
+        report("dup 共享偏移（一边 lseek(END)，另一边 SEEK_CUR 也到 25）", pos == 25, pos);
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(f));
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(d));
+    }
+
+    /* ---- ㉒ F4（t8）：`wait4` 必须读 pid 与 options ---- */
+    {
+        /* WNOHANG 在没有僵尸时**不得阻塞**，回 0 */
+        const i64 k1 = usr::sys0(usr::Nr_clone);
+        if (k1 == 0) { for (int i = 0; i < 40; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }
+                       (void)usr::sys1(usr::Nr_exit, 0); for (;;) { } }
+        u64 st = 0xFFFF;
+        const i64 w0 = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
+                                 reinterpret_cast<u64>(&st), 1 /*WNOHANG*/, 0);
+        report("wait4(存在的子进程, WNOHANG) 未阻塞且回 0", w0 == 0, w0);
+        /* 不存在的 pid ⇒ -ECHILD（Linux 语义），而不是"随便收一个" */
+        const i64 w1 = usr::sys4(usr::Nr_wait4, 9999, reinterpret_cast<u64>(&st), 1, 0);
+        report("wait4(9999) == -ECHILD（按 pid 过滤）", w1 == -10, w1);
+        /* 指定 pid 的阻塞式收尸仍然可用 */
+        const i64 w2 = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
+                                 reinterpret_cast<u64>(&st), 0, 0);
+        report("wait4(成立的 pid) 收尸成功且状态为 0", w2 == k1 && ((st >> 8) & 0xFF) == 0, w2);
+    }
+
+    /* ---- ㉓ F5（t8）：`openat` 必须读 flags ⇒ 写意图在只读 fs 上回 -EROFS ---- */
+    {
+        const i64 w1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/hello.txt"), 1 /*O_WRONLY*/, 0);
+        report("openat(已存在文件, O_WRONLY) == -EROFS（不返回只读 fd）", w1 == -30, w1);
+        const i64 w2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/v14v-new"),
+                                 0x40 | 1 /*O_CREAT|O_WRONLY*/, 0o644);
+        report("openat(O_CREAT) == -EROFS（不是 -ENOENT 那种误导）", w2 == -30, w2);
+        const i64 w3 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/hello.txt"), 0x200 /*O_TRUNC*/, 0);
+        report("openat(O_TRUNC) == -EROFS", w3 == -30, w3);
+    }
+
+    /* ---- ㉔ F6（t8）：**范围外 applet 的退出码不能当判据** ---- */
+    {
+        /* `rm -rf`（带 -f ⇒ 不走交互提示）会真的去调 unlinkat(35) ⇒ 必须失败 */
+        const i64 rf = run_busybox_applet("rm", "-rf", "/bin");
+        report("busybox rm -rf /bin 非 0 退出（unlinkat 范围外 ⇒ 真失败）",
+               rf != 0, rf);
+        /* 而"东西真的还在"才是**能抓到**的判据（退出码可能被 applet 自己的提示吃掉） */
+        const i64 still = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                    reinterpret_cast<u64>("/bin/echo"), 0, 0);
+        report("rm -rf 之后 /bin/echo 仍然打得开（只读 fs 未被删）", still >= 3, still);
+        if (still >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(still)); }
+        /* 反例留档：`rm -r`（无 -f）会先撞 faccessat(48)=ENOSYS，然后在交互提示上读到
+         * EOF（默认 "no"）⇒ **exit 0**。只看退出码的门禁会假通过 —— 这一行就是证据。 */
+        const i64 r = run_busybox_applet("rm", "-r", "/bin");
+        es("b3: INFO busybox rm -r /bin（无 -f）的退出码 = ");
+        en(r);
+        es("  ← 只看退出码会**假通过**（见 docs/v1/子代理-t10-修复说明.md §F6）\n");
+        const i64 still2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                     reinterpret_cast<u64>("/bin/echo"), 0, 0);
+        report("rm -r 之后 /bin/echo 仍然打得开（这才是能抓到的判据）", still2 >= 3, still2);
+        if (still2 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(still2)); }
+    }
+
+    /* ---- ㉕ F8（t8）：`busybox sleep 1` 必须**真的睡**（墙钟判据） ----
+     *
+     * ⚠️ 判据要**减去一次 exec 的固有开销**：在 QEMU/TCG 上装载 1 MiB 的 busybox +
+     *    musl 起动本身就要若干秒墙上时间。只量"sleep 前后"会把 exec 的耗时算成"睡了"。
+     *    所以先量一次同构的 applet（`uname -m`，不睡），再量 `sleep 1`，比差值。 */
+    {
+        u8 a0[16] = {};
+        u8 a1[16] = {};
+        (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(a0));
+        (void)run_busybox_applet("uname", "-m", 0);
+        (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(a1));
+        const i64 exec_sec = static_cast<i64>(rd64(a1)) - static_cast<i64>(rd64(a0));
+
+        u8 t0[16] = {};
+        u8 t1[16] = {};
+        (void)usr::sys2(usr::Nr_clock_gettime, 1 /*MONOTONIC*/, reinterpret_cast<u64>(t0));
+        const i64 rc = run_busybox_applet("sleep", "1", 0);
+        (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(t1));
+        const i64 el = static_cast<i64>(rd64(t1)) - static_cast<i64>(rd64(t0));
+        es("b3: INFO 一次 applet exec 的固有墙钟秒数 = "); en(exec_sec);
+        es("；sleep 1 全程 = "); en(el); es("\n");
+        report("busybox sleep 1 比同构 exec 多花 >=1 秒（墙钟，不看退出码）",
+               el - exec_sec >= 1, el - exec_sec);
+        report("busybox sleep 1 退出码为 0（实现后不再是假成功）", rc == 0, rc);
+    }
 
     /* ---- ⑫ exit_group：在**子进程**里走一次（单线程 ⇒ 与 exit 同义） ---- */
     const i64 kid = usr::sys0(usr::Nr_clone);

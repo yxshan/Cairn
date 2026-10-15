@@ -92,6 +92,18 @@ using Ecall_hook = void (*)(Trap_frame&);
 [[nodiscard]] bool register_external_hook(Hook fn) noexcept;
 [[nodiscard]] bool register_ecall_hook(Ecall_hook fn) noexcept;
 
+/* ★ F1（t8 的 blocker）：**U 态无法处理的异常**（页错误/访问故障/非法指令/断点）的钩子。
+ *
+ * 为什么是钩子而不是直接在这里杀进程：**`arch` 不认识 `proc`/`sched`**（ADR-0017 §2 的
+ * 方向：`arch` 定义钩子、消费者注册）。"杀哪个进程、投什么信号、什么时候让出"是
+ * 组合根（`syscall`）的事。
+ *
+ * 不注册时的行为保持旧样（`panic`）—— 引导早期还没有任何进程可言。
+ * **注册过之后，U 态的这类异常不再 panic 内核**：t8 实测 `sb zero,0(zero)`
+ * （musl 的 `a_crash()`）能 100% 打死整个系统，这在一个多进程内核里是不可接受的。 */
+using Fault_hook = void (*)(Trap_frame&, lib::u64 scause, lib::u64 stval);
+[[nodiscard]] bool register_fault_hook(Fault_hook fn) noexcept;
+
 /* 统计（验收与诊断用）。 */
 [[nodiscard]] lib::u64 trap_count() noexcept;
 [[nodiscard]] lib::u64 timer_irq_count() noexcept;

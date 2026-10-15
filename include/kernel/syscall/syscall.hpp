@@ -57,6 +57,8 @@ inline constexpr lib::u64 Nr_fstat         = 80;   // __NR_fstat
 inline constexpr lib::u64 Nr_exit_group    = 94;   // __NR_exit_group
 inline constexpr lib::u64 Nr_set_tid_address = 96; // __NR_set_tid_address
 inline constexpr lib::u64 Nr_clock_gettime = 113;  // __NR_clock_gettime
+/* ★ F8（t8）：`busybox sleep` 走的是它（实测 ENOSYS nr=101）；t2 的静态画像当时没找到位点 */
+inline constexpr lib::u64 Nr_nanosleep     = 101;  // __NR_nanosleep
 inline constexpr lib::u64 Nr_uname         = 160;  // __NR_uname
 inline constexpr lib::u64 Nr_getpid        = 172;  // __NR_getpid
 inline constexpr lib::u64 Nr_getppid       = 173;  // __NR_getppid
@@ -64,6 +66,15 @@ inline constexpr lib::u64 Nr_prlimit64     = 261;  // __NR_prlimit64
 
 /* U 态 `ecall` 的入口（由 `arch` 的钩子调用）。 */
 void on_user_ecall(arch::Trap_frame& f) noexcept;
+
+/* ★ F1（t8 的 blocker）：**U 态无法处理的异常**（页错误/非法指令/断点/访问故障）。
+ *
+ * 旧实现里这类异常一律 `panic("unhandled exception in S-mode")` —— 于是用户态一条
+ * `sb zero,0(zero)`（musl 的 `a_crash()`）就能停掉整个系统（t8 100% 复现，`scause=0xf`）。
+ * 现在按 Linux 的映射投信号并**终止该进程**，内核继续服务别人：
+ *   13/15/12/1/5/7 → SIGSEGV(11)；2 → SIGILL(4)；3 → SIGTRAP(5)；0/4/6 → SIGBUS(7)。
+ * **不返回**（`sched::exit_current`）。 */
+void on_user_fault(arch::Trap_frame& f, lib::u64 scause, lib::u64 stval) noexcept;
 
 /* 执行体的入口：把**自己 pid** 对应的用户空间装进 `satp` 并进用户态，**不返回**。
  * `clone` 出的子进程与引导起的第一个进程用的是同一个函数 ——

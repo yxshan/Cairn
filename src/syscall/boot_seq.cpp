@@ -283,6 +283,13 @@ struct User_run {
     /* trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 `sizeof(Trap_frame)` 字节
      * （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。 */
     const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
+    /* ★ 清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
+     *   会是**上一个使用者**的残值（防御性清零，代价 2 页）。 */
+    if (tstack.has_value()) {
+        for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
+            arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
+        }
+    }
     if (!tstack.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
     const u64 ttop     = proc::trap_stack_top(tstack.value());
     const u64 frame_va = ttop - sizeof(arch::Trap_frame);
@@ -778,6 +785,8 @@ extern "C" void kernel_main() noexcept
 
     /* 系统调用的入口：`arch` 定义钩子，本模块（组合根）注册 —— ADR-0017 §2 的方向 */
     if (!arch::register_ecall_hook(&syscall::on_user_ecall)) { lib::panic("ecall hook busy"); }
+    /* ★ F1：U 态无法处理的异常 ⇒ 杀该进程（不 panic 内核）。见 `syscall::on_user_fault`。 */
+    if (!arch::register_fault_hook(&syscall::on_user_fault)) { lib::panic("fault hook busy"); }
     if (!sched::register_switch_hook(&syscall::switch_to_process)) { lib::panic("switch hook busy"); }
 
     lib::puts("\n[m0] v1 kernel: boot ok\n");

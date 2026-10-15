@@ -13,6 +13,7 @@ constinit tcb::Id    g_ents[Max_entities]{};
 constinit usize      g_count    = 0;
 constinit usize      g_cursor   = 0;
 constinit bool       g_preempt  = false;
+constinit usize      g_peak     = 0;      // ★ F7：批次内"在册执行体"的水位
 constinit Switch_hook g_switch_hook = nullptr;
 
 /* 执行体结束时的出口钩子 —— `tcb` 不认识 `sched`，所以由 `sched` 在创建时交给它。 */
@@ -65,6 +66,30 @@ void on_entity_exit() noexcept
 
 } // namespace
 
+lib::usize reclaim_dead() noexcept
+{
+    const tcb::Id me = tcb::current();
+    usize freed = 0;
+    for (usize i = 0; i < g_count;) {
+        const tcb::Id id = g_ents[i];
+        /* 只碰**已经死掉**的：当前执行体当然不能动；idle 也不动（它是常驻的）。 */
+        if (id != me && id != g_idle && tcb::state_of(id) == tcb::State::Dead) {
+            tcb::destroy(id);
+            g_ents[i] = g_ents[g_count - 1];       // 压实（顺序只影响公平性，不影响正确性）
+            --g_count;
+            g_ents[g_count] = tcb::No_id;
+            if (g_cursor >= g_count) { g_cursor = 0; }
+            ++freed;
+        } else {
+            ++i;
+        }
+    }
+    return freed;
+}
+
+lib::usize entities_in_use() noexcept { return g_count; }
+lib::usize entities_peak() noexcept { return g_peak; }
+
 void init() noexcept
 {
     if (g_idle != tcb::No_id) { return; }
@@ -78,6 +103,7 @@ lib::Optional<tcb::Id> spawn(tcb::Entry fn, const char* name) noexcept
     if (!id.has_value()) { return lib::Optional<tcb::Id>{}; }
     g_ents[g_count] = id.value();
     ++g_count;
+    if (g_count > g_peak) { g_peak = g_count; }        // ★ F7 的水位
     return id;
 }
 

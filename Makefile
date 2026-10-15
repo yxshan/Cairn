@@ -72,7 +72,7 @@ CORES    := $(shell find src -name 'core_*.cpp' | sort)
 # 少了这一步，**改头文件不触发重编译** —— 症状是"改了看不到效果"，
 # 或者更糟：链接到**旧的函数签名**（M0-17 实测踩到）。这也是前面几次
 # "陈旧二进制导致追不存在的 bug"的根因之一。
-DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d
+DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d
 -include $(DEPS)
 
 QEMU     := qemu-system-riscv64
@@ -116,7 +116,7 @@ $(ELF): $(OBJS) linker.ld
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
 # 用户程序走同一条流水线：编译 → riscv64-elf-ld → 内嵌进内核镜像
 # `chain` 是"同一进程连续 execve 两次"的最小载体（t6 的 trap 栈越界判据）。
-USER_PROGS := memtest init echo ls chain fp b3
+USER_PROGS := memtest init echo ls chain fp b3 fault
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
 	$(LD) -T user/user.ld -nostdlib --no-relax -o $@ 	  $(BUILD)/user_$*.o $(BUILD)/user_rt.o
@@ -151,6 +151,7 @@ $(BUILD)/user/blob.S.o: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS
 INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf \
                    /bin/ls=$(BUILD)/user_ls.elf /bin/chain=$(BUILD)/user_chain.elf \
                    /bin/fp=$(BUILD)/user_fp.elf /bin/b3=$(BUILD)/user_b3.elf \
+                   /bin/fault=$(BUILD)/user_fault.elf \
                    /bin/busybox=user/busybox@755 \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt
 
@@ -261,6 +262,22 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ /bin/b3 的系统调用语义判据没全过（V14/B3-1）"; ok=0; }; \
 	grep -q 'b3: child exit=0' $(BUILD)/run.log \
 	  || { echo "  ✗ /bin/b3 自己没以 0 退出（V14/B3-1）"; ok=0; }; \
+	grep -q 'dup 共享文件偏移.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ dup/dup3 没有共享文件偏移（F3：POSIX 的打开文件描述）"; ok=0; }; \
+	grep -q 'wait4(9999) == -ECHILD（按 pid 过滤）.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ wait4 没有按 pid 过滤（F4）"; ok=0; }; \
+	grep -q 'wait4(存在的子进程, WNOHANG) 未阻塞且回 0.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ wait4 的 WNOHANG 语义不对（F4）"; ok=0; }; \
+	grep -q 'openat(已存在文件, O_WRONLY) == -EROFS.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ openat 没有读 flags（F5：只读 fs 上的写意图应回 -EROFS）"; ok=0; }; \
+	grep -q 'busybox rm -rf /bin 非 0 退出.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 范围外的 rm -rf 假成功（F6）"; ok=0; }; \
+	grep -q 'rm -rf 之后 /bin/echo 仍然打得开.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 只读 fs 被删了内容（F6 的「东西还在」判据）"; ok=0; }; \
+	grep -q 'busybox sleep 1 比同构 exec 多花 >=1 秒.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ busybox sleep 1 没睡（F8：墙钟判据）"; ok=0; }; \
+	grep -q 'b3: INFO busybox rm -r /bin.*只看退出码会\*\*假通过\*\*' $(BUILD)/run.log \
+	  || { echo "  ✗ 没有留下「rm -r 退出码不可作判据」的证据行（F6）"; ok=0; }; \
 	grep -q 'execve: pid=.* -> /bin/busybox' $(BUILD)/run.log \
 	  || { echo "  ✗ 静态 busybox 没有被 execve（V14/B6 的最小判据）"; ok=0; }; \
 	grep -q 'hi-from-busybox-sh' $(BUILD)/run.log \
@@ -271,6 +288,12 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ busybox 的 uname applet 没有输出 riscv64（uname(160) 没生效）"; ok=0; }; \
 	grep -q 'busybox: applet uname child exit=0' $(BUILD)/run.log \
 	  || { echo "  ✗ busybox 的 applet 没有以 0 退出"; ok=0; }; \
+	grep -q 'fault: 全部判据通过（内核没有被用户故障打死）' $(BUILD)/run.log \
+	  || { echo "  ✗ U 态故障打死了内核或没投 SIGSEGV/SIGILL（F1 / t8 的 blocker）"; ok=0; }; \
+	grep -q 'fault: child exit=0' $(BUILD)/run.log \
+	  || { echo "  ✗ /bin/fault 自己没以 0 退出"; ok=0; }; \
+	[ "$$(grep -c PANIC $(BUILD)/run.log)" = "0" ] \
+	  || { echo "  ✗ 运行日志里出现了 PANIC（内核不该 panic）"; ok=0; }; \
 	grep -q 'file: read' $(BUILD)/run.log || { echo "  ✗ 用户程序没有读文件"; ok=0; }; \
 	grep -q 'pipe: read' $(BUILD)/run.log || { echo "  ✗ 管道没通"; ok=0; }; \
 	grep -q 'fdpass: child read the file it never opened' $(BUILD)/run.log \

@@ -399,6 +399,25 @@ extern "C" void _start(long argc, char** argv) noexcept
         usr::write_str("\n");
     }
 
+    /* ---- ★ F1（t8 的 blocker）回归判据：U 态故障只杀该进程 ---- */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char f0[] = "fault";
+            static char* fav[2] = { f0, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/fault"),
+                            reinterpret_cast<u64>(fav), 0, 0);
+            usr::write_str("fault: execve FAILED\n");
+            (void)usr::sys1(usr::Nr_exit, 6);
+        }
+        u64 fst = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&fst), 0, 0);
+        usr::write_str("fault: child exit=");
+        usr::write_num((fst >> 8) & 0xFF);
+        usr::write_str("\n");
+    }
+
     /* ---- ★ V14/B6：把 t2 交付的**静态 busybox 真跑起来** ----
      *
      * 方法是标准文档 §2.2 明写的：**不要预先猜缺什么** —— 让 busybox 自己报

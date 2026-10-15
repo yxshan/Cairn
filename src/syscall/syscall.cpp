@@ -392,7 +392,9 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 {
     switch (nr) {
     case 48:  return "faccessat";
+    case 71:  return "sendfile";
     case 73:  return "ppoll";
+    case 88:  return "utimensat";
     case 78:  return "readlinkat";
     case 98:  return "futex";
     case 101: return "nanosleep";
@@ -482,6 +484,12 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
     lib::u8 buf[kChunk]{};
     if (d.value().kind == 3) { return -21; }                           // -EISDIR
+    if (d.value().kind == 4) {
+        /* ★ F6（t8）：fd 0 是"控制台输入"，而 v1 **没有输入源** ⇒ 回 `0`（EOF），
+         * 而不是旧行为的 `-EBADF`（那会让 `read(0)` 变成"fd 没打开"这种非 Linux 语义，
+         * 也是 busybox 的 `rm -r` 在没有 tty 时静默取默认答案的原因之一）。 */
+        return 0;
+    }
     if (d.value().kind == 2) {
         if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
                                            static_cast<lib::u16>(ipc::Channel::R::Recv),
@@ -501,10 +509,16 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
                                        lib::GAll.mask)) {
         return -9;
     }
+    /* ★ F3（t8）：偏移的**真正宿主**是打开文件描述。`dup` 出来的 fd 与原来那个
+     * 共享同一个 `ofd` ⇒ 在任一边 `read`/`lseek` 都会移动另一个 fd 看到的偏移（POSIX）。
+     * `ofd == 0` 时退回 fd 的私有偏移（SCM_RIGHTS 传进来的 fd、或表满的降级路径）。 */
+    const auto ofd = proc::ofd_get(me, d.value().ofd);
+    const lib::u64 start = ofd.has_value() ? ofd.value().offset : d.value().offset;
+
     lib::u64 done = 0;
     while (done < len) {
         const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
-        const auto r = fs::read_at(d.value().object, d.value().offset + done, buf,
+        const auto r = fs::read_at(d.value().object, start + done, buf,
                                    static_cast<lib::usize>(n));
         if (!r.has_value()) { return (done > 0) ? static_cast<lib::i64>(done) : -5; }
         if (r.value() == 0) { break; }                                 // EOF
@@ -513,9 +527,15 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         if (r.value() < n) { break; }
     }
     if (done > 0) {
-        auto nd = d.value();
-        nd.offset += done;
-        proc::fd_set(me, fd, nd);
+        if (ofd.has_value()) {
+            auto o = ofd.value();
+            o.offset += done;
+            proc::ofd_set(me, d.value().ofd, o);
+        } else {
+            auto nd = d.value();
+            nd.offset += done;
+            proc::fd_set(me, fd, nd);
+        }
     }
     return static_cast<lib::i64>(done);
 }
@@ -687,6 +707,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* 子进程的 trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下
          * `sizeof(Trap_frame)` 字节。（1 页不够：execve 路径实测要 ≈5400 B，见 `proc.hpp`。） */
         const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
+    /* ★ 清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
+     *   会是**上一个使用者**的残值（防御性清零，代价 2 页）。 */
+    if (tstack.has_value()) {
+        for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
+            arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
+        }
+    }
         if (!tstack.has_value()) {
             lib::kprintf("[m0] clone: trap 栈分配失败（frames_free=%u）\n",
                          static_cast<unsigned long>(vm::frames_free()));
@@ -730,8 +757,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
              *   trap 栈、能力空间都建好了），直接返回会**永久**泄漏它们；
              *   更糟的是 `has_children(me)` 恒为真 ⇒ 父进程的 `wait4` 会一直空转。
              *   `abandon` 把这条路径上的东西全部收回来。 */
-            lib::kprintf("[m0] clone: sched::spawn 失败（Max_entities=%u）\n",
-                         static_cast<unsigned long>(sched::Max_entities));
+            lib::kprintf("[m0] clone: sched::spawn 失败（在册 %u/%u，峰 %u）\n",
+                         static_cast<unsigned long>(sched::entities_in_use()),
+                         static_cast<unsigned long>(sched::Max_entities),
+                         static_cast<unsigned long>(sched::entities_peak()));
             proc::abandon(cpid);
             f.x[10] = static_cast<u64>(-11); break;
         }
@@ -752,7 +781,20 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
 
     case Nr_openat: {
-        /* a0 = dirfd（v1 忽略）、a1 = 路径、a2 = flags、a3 = mode */
+        /* a0 = dirfd（v1 忽略：没有 cwd，只支持绝对路径）、a1 = 路径、a2 = flags、a3 = mode
+         *
+         * ★ F5（t8）：旧实现**从不读 `a2`** ⇒ `open(path, O_WRONLY)` 会成功返回一个只读 fd，
+         *   调用方要到 `write` 才知道不行（`-EROFS`）。现在**在 open 阶段**就按意图判定：
+         *   本内核的 `fs` 是**只读** initramfs，所以"写意图"必须在这里回 `-EROFS`(-30)。
+         *   （`O_CREAT` 也属于写意图：只读 fs 里创建不了文件，回 `-ENOENT` 是**误导**，
+         *     它会让调用方以为"路径打错"而不是"文件系统只读"。） */
+        const lib::u64 flags = a2;
+        constexpr lib::u64 kO_WRONLY = 1, kO_RDWR = 2, kO_CREAT = 0x40,
+                          kO_TRUNC = 0x200, kO_APPEND = 0x400;
+        constexpr lib::u64 k_write_intent = kO_WRONLY | kO_RDWR | kO_CREAT | kO_TRUNC | kO_APPEND;
+        if ((flags & k_write_intent) != 0) { f.x[10] = static_cast<u64>(-30); break; }   // -EROFS
+        const bool o_cloexec = (flags & 0x8'0000ull) != 0;
+
         char path[fs::Cpio_max_name]{};
         if (!read_user_cstr_checked(a1, path, sizeof(path))) {
             f.x[10] = static_cast<u64>(-14); break;                           // -EFAULT
@@ -787,6 +829,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             }
             proc::File_desc dd{};
             dd.used = true; dd.kind = 3; dd.object = did; dd.cap = minted.value().id();
+            dd.cloexec = o_cloexec;
             proc::fd_set(me, dfd, dd);
             f.x[10] = dfd;
             break;
@@ -815,6 +858,14 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
         proc::File_desc d{};
         d.used = true; d.kind = 1; d.object = e.value(); d.cap = minted.value().id();
+        d.cloexec = o_cloexec;
+        /* ★ F3（t8）：**打开文件描述**（偏移的真正宿主）。`dup`/`dup3`/`F_DUPFD`
+         *   复制 `File_desc` 就自然共享它 ⇒ 偏移按 POSIX 共享。分配失败时退回
+         *   "私有偏移"（`ofd == 0`）—— 那是 v1 的兼容路径，**不是**静默成功。 */
+        {
+            const lib::u64 od = proc::ofd_alloc(me);
+            if (od != 0) { d.ofd = od; proc::ofd_set(me, od, proc::Ofd{ true, 0 }); }
+        }
         proc::fd_set(me, fd, d);
         f.x[10] = fd;
         break;
@@ -1102,8 +1153,15 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
          *   原样写回的话用户能把 SPP 置 1 ⇒ `sret` 落到 **S 模式** ⇒ 特权逃逸。
          *   Linux 的 `restore_sigcontext` 同样重整 `mstatus`（只接受用户可见的位）。 */
         {
-            lib::u64 ss = rd_le64(ctx + 264);
-            ss &= ~(1ull << 8);                              // SPP = 0 ⇒ 必修回 U
+            /* ★ F10（t8 的纵深防御）：**白名单掩码**，不是"只清 SPP"。
+             *   旧写法 `ss & ~SPP` 会把用户写回的**任意** sstatus 位（例如 `SUM`）照单全收；
+             *   Linux 的 `restore_sigcontext` 只接受用户可见的那几位。这里承诺的子集：
+             *     SPIE(1<<5)、FS(3<<13)、SUM(1<<18)、MXR(1<<19)、UXL(3<<32)。
+             *   `SPP` **不在掩码里** ⇒ 恒为 0 ⇒ `sret` 必回 U 模式（特权逃逸的根因）。 */
+            constexpr lib::u64 k_user_visible = (1ull << 5) | (3ull << 13) | (1ull << 18)
+                                              | (1ull << 19) | (3ull << 32);
+            lib::u64 ss = rd_le64(ctx + 264) & k_user_visible;
+            ss |= (1ull << 5);                               // SPIE：回到 U 后 S 模式中断仍开着
             ss |= (3ull << 13);                              // FS = Dirty（ADR-0020）
             f.sstatus = ss;
         }
@@ -1210,14 +1268,44 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             }
             if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
         }
+        /* ★ F3：若这个 fd 是某个打开文件描述的**最后一个**引用，回收它
+         *   （与通道的引用计数同一套做法：扫 fd 表）。 */
+        if (d.value().ofd != 0) {
+            bool still = false;
+            for (lib::u64 k = 0; k < proc::Max_fds && !still; ++k) {
+                if (k == a0) { continue; }
+                const auto x = proc::fd_get(me, k);
+                if (x.has_value() && x.value().used && x.value().ofd == d.value().ofd) { still = true; }
+            }
+            if (!still) { proc::ofd_set(me, d.value().ofd, proc::Ofd{}); }
+        }
         proc::fd_set(me, a0, proc::File_desc{});          // used = false
         f.x[10] = 0;
         break;
     }
     case Nr_wait4: {
+        /* ★ F4（t8）：**必须读 a0(pid) 与 a2(options)**。旧实现两个都不读 ⇒
+         *   `wait4(9999)` 会返回别的子进程（实测回到 2）、`WNOHANG` 会阻塞。
+         * 语义（Linux）：
+         *   · `a0 > 0` ⇒ 只等那个 pid；不是自己的孩子 ⇒ `-ECHILD`；已经收过 ⇒ `-ECHILD`；
+         *   · `a0 == -1` 或 `0` ⇒ 任意子进程（v1 没有进程组，`0` 与 `-1` 等价）；
+         *   · `a0 < -1` ⇒ 进程组等待，v1 **不支持** ⇒ `-EINVAL`（不假装支持）；
+         *   · `a2 & WNOHANG(1)` ⇒ 有僵尸立刻收，没有立刻回 `0`（不阻塞）；
+         *     `WUNTRACED(2)`/`WCONTINUED(8)` v1 接受并忽略（我们从不停止/继续子进程，
+         *     语义上等价于"没有可报告的状态变化"）；其它位 ⇒ `-EINVAL`。 */
         const auto me = proc::current();
+        const auto want = static_cast<lib::i64>(a0);
+        const lib::u64 opts = a2;
+        if (want < -1 || (opts & ~(1ull | 2ull | 8ull)) != 0) {
+            f.x[10] = static_cast<u64>(-22); break;                              // -EINVAL
+        }
+        const proc::Pid target = (want > 0) ? static_cast<proc::Pid>(want) : proc::No_pid;
+        const bool nohang = (opts & 1ull) != 0;
+        if (target != proc::No_pid && proc::find_child(me, target) == proc::No_pid) {
+            f.x[10] = static_cast<u64>(-10); break;                              // -ECHILD
+        }
         for (;;) {
-            const auto z = proc::find_zombie_child(me);
+            const auto z = proc::find_zombie_child(me, target);
             if (z.has_value()) {
                 /* ★ POSIX 的 wait 状态统一由 `exit_status_of` 给出：
                  *   正常退出 ⇒ 码在 8..15 位；**被信号杀死 ⇒ 低 7 位是信号号**（WIFSIGNALED）。 */
@@ -1229,10 +1317,24 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                     arch::copy_to_user(a1, st, 4);
                 }
                 proc::reap(z.value());
+                /* ★ F7（t8）：收尸之后**立刻**回收已死的执行体槽位 ——
+                 *   不然一个批次里 fork 超过 `Max_entities` 就开始失败
+                 *   （t8 实测容量探针卡在第 15 次）。 */
+                {
+                    const lib::usize freed = sched::reclaim_dead();
+                    if (freed != 0) {
+                        lib::kprintf("[m0] sched: 回收 %u 个已死执行体（在册 %u/%u，峰值 %u）\n",
+                                     static_cast<unsigned long>(freed),
+                                     static_cast<unsigned long>(sched::entities_in_use()),
+                                     static_cast<unsigned long>(sched::Max_entities),
+                                     static_cast<unsigned long>(sched::entities_peak()));
+                    }
+                }
                 f.x[10] = z.value();
                 break;
             }
             if (!proc::has_children(me)) { f.x[10] = static_cast<u64>(-10); break; }  // -ECHILD
+            if (nohang) { f.x[10] = 0; break; }      // ★ F4：WNOHANG 不阻塞，无事回 0
             sched::yield();                         // v1 的"阻塞"：让出，稍后再看
         }
         break;
@@ -1367,24 +1469,34 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-        if (d.value().kind == 2) { f.x[10] = static_cast<u64>(-29); break; }         // -ESPIPE（管道）
-        if (d.value().kind == 3) { f.x[10] = static_cast<u64>(-29); break; }         // -ESPIPE（目录）
+        if (d.value().kind == 2 || d.value().kind == 3 || d.value().kind == 4) {
+            f.x[10] = static_cast<u64>(-29); break;                                  // -ESPIPE
+        }
         const auto sz = fs::size_of(d.value().object);
         const lib::u64 size = sz.has_value() ? sz.value() : 0;
         const auto off = static_cast<lib::i64>(a1);                                  // 有符号
+        /* ★ F3：`SEEK_CUR` 与结果的落点都必须用**共享的**打开文件描述 */
+        const auto ofd = proc::ofd_get(me, d.value().ofd);
+        const lib::u64 cur = ofd.has_value() ? ofd.value().offset : d.value().offset;
         lib::i64 base = 0;
         switch (a2) {
         case 0: base = 0; break;                                                     // SEEK_SET
-        case 1: base = static_cast<lib::i64>(d.value().offset); break;                // SEEK_CUR
+        case 1: base = static_cast<lib::i64>(cur); break;                             // SEEK_CUR
         case 2: base = static_cast<lib::i64>(size); break;                            // SEEK_END
         default: base = -1; break;
         }
         if (base < 0) { f.x[10] = static_cast<u64>(-22); break; }                     // -EINVAL
         const lib::i64 nv = base + off;
         if (nv < 0) { f.x[10] = static_cast<u64>(-22); break; }
-        auto nd = d.value();
-        nd.offset = static_cast<lib::u64>(nv);
-        proc::fd_set(me, a0, nd);
+        if (ofd.has_value()) {
+            auto o = ofd.value();
+            o.offset = static_cast<lib::u64>(nv);
+            proc::ofd_set(me, d.value().ofd, o);
+        } else {
+            auto nd = d.value();
+            nd.offset = static_cast<lib::u64>(nv);
+            proc::fd_set(me, a0, nd);
+        }
         f.x[10] = static_cast<lib::u64>(nv);
         break;
     }
@@ -1402,6 +1514,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                           sz.has_value() ? sz.value() : 0, now);
             } else if (d.value().kind == 3) {                        // 目录
                 fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
+            } else if (d.value().kind == 4) {                        // 控制台（字符设备）
+                fill_stat(st, a0, 0o020600u, 1, 0, now);
             } else {                                                 // 管道
                 fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
             }
@@ -1474,6 +1588,31 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = static_cast<u64>(-25);
             break;
         }
+        break;
+    }
+
+    case Nr_nanosleep: {
+        /* ★ F8（t8）：`busybox sleep 1` 曾以 exit 0 结束且**根本没睡**（`nanosleep` → ENOSYS）。
+         *   这不是"范围外就可以不管"：`sleep` 被用作门禁/节拍时会**静默假通过**。
+         *   v1 的实现是"让出 + 看 `time` CSR"（10 MHz）：它真的等到墙上时间过去，
+         *   而且 `sched::yield()` 让时钟中断/别的进程照常跑（不是忙等独占 hart）。 */
+        if (a0 == 0 || !vm::user_ok(a0, 16, false)) { f.x[10] = static_cast<u64>(-14); break; }
+        lib::u8 ts[16]{};
+        arch::copy_from_user(ts, a0, sizeof(ts));
+        const lib::u64 sec  = rd_le64(ts + 0);
+        const lib::u64 nsec = rd_le64(ts + 8);
+        /* 上限 1 小时 + nsec 合法域检查：挡住"回绕成 584 年"的输入 */
+        if (nsec >= 1'000'000'000ull || sec > 3600ull) { f.x[10] = static_cast<u64>(-22); break; }
+        const lib::u64 ticks = sec * 10'000'000ull + nsec / 100ull;     // 10 MHz ⇒ 100 ns/tick
+        const lib::u64 until = arch::read_time() + ticks;
+        while (arch::read_time() < until) { sched::yield(); }
+        /* 没睡满也回 0？——**不**：v1 不用信号打断睡眠，所以走到这里就是睡满了。
+         * `rem`（a1）只在被信号打断时才有意义，这里显式清零。 */
+        if (a1 != 0 && vm::user_ok(a1, 16, true)) {
+            const lib::u8 z[16]{};
+            arch::copy_to_user(a1, z, sizeof(z));
+        }
+        f.x[10] = 0;
         break;
     }
 
@@ -1591,6 +1730,32 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     if (!deliver_signal(proc::current())) {
         sched::exit_current();          // **不返回**
     }
+}
+
+/* ★ F1：U 态故障 ⇒ 投信号 + 终止该进程（**不 panic 内核**）。
+ * 由 `arch` 的 `Fault_hook` 调用（组合根在 `boot_seq` 里注册）。 */
+void on_user_fault(arch::Trap_frame& f, lib::u64 scause, lib::u64 stval) noexcept
+{
+    const auto me = proc::current();
+
+    /* Linux 的映射：页错误/访问故障 ⇒ SIGSEGV；非法指令 ⇒ SIGILL；
+     * `ebreak` ⇒ SIGTRAP；未对齐 ⇒ SIGBUS。 */
+    lib::u32 sig = 11;                                      // SIGSEGV
+    switch (scause) {
+    case 2:  sig = 4;  break;                               // SIGILL
+    case 3:  sig = 5;  break;                               // SIGTRAP
+    case 0: case 4: case 6: sig = 7; break;                 // SIGBUS（取指/未对齐）
+    default: sig = 11; break;                               // 12/13/14/15/1/5/7 ⇒ SIGSEGV
+    }
+
+    lib::kprintf("[m0] user: pid=%u 的 U 态故障 scause=0x%x stval=0x%x sepc=0x%x"
+                 " ⇒ 投 SIG%u 并终止该进程（内核继续）\n",
+                 static_cast<unsigned long>(me), static_cast<unsigned long>(scause),
+                 static_cast<unsigned long>(stval), static_cast<unsigned long>(f.sepc),
+                 static_cast<unsigned long>(sig));
+
+    proc::mark_signalled(me, sig);      // 父进程的 wait4 会看到"被信号杀死"
+    sched::exit_current();              // **不返回**
 }
 
 bool exit_happened() noexcept { return g_exited; }

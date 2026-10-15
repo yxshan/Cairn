@@ -1,0 +1,736 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe0802051b6
+[m0] satp = 0x8000000000080352
+[m0] stvec = 0xffffffe08020bdf0
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=857 free=130215 (kernel_end=0x80359000)
+[m0] alloc/free 256 frames -> free=130215 (expect 130215)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x80359000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=20 (was 9), ticks=4
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1046816 bytes, 9 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+hello from U-mode
+1 MiB
+16 MiB
+128 MiB
+memtest OK
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 6160 bytes, entry=0x10000 end=0x11000
+V14CAP: 开始数 clone 容量（PID 1 视角；每轮 clone 后立刻 wait4 回收进程）
+[m0] user: exit(0), ecalls=24, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=1
+[m0] user: exit(0), ecalls=30, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=2
+[m0] user: exit(0), ecalls=36, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=3
+[m0] user: exit(0), ecalls=42, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=4
+[m0] user: exit(0), ecalls=48, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=5
+[m0] user: exit(0), ecalls=54, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=6
+[m0] user: exit(0), ecalls=60, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=7
+[m0] user: exit(0), ecalls=66, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=8
+[m0] user: exit(0), ecalls=72, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=9
+[m0] user: exit(0), ecalls=78, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=10
+[m0] user: exit(0), ecalls=84, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=11
+[m0] user: exit(0), ecalls=90, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=12
+[m0] user: exit(0), ecalls=96, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=13
+[m0] user: exit(0), ecalls=102, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=14
+[m0] user: exit(0), ecalls=108, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=15
+[m0] user: exit(0), ecalls=114, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=16
+[m0] user: exit(0), ecalls=120, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=17
+[m0] user: exit(0), ecalls=126, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=18
+[m0] user: exit(0), ecalls=132, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=19
+[m0] user: exit(0), ecalls=138, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=20
+[m0] user: exit(0), ecalls=144, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=21
+[m0] user: exit(0), ecalls=150, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=22
+[m0] user: exit(0), ecalls=156, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=23
+[m0] user: exit(0), ecalls=162, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=24
+[m0] user: exit(0), ecalls=168, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=25
+[m0] user: exit(0), ecalls=174, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=26
+[m0] user: exit(0), ecalls=180, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=27
+[m0] user: exit(0), ecalls=186, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=28
+[m0] user: exit(0), ecalls=192, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=29
+[m0] user: exit(0), ecalls=198, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=30
+[m0] user: exit(0), ecalls=204, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=31
+[m0] user: exit(0), ecalls=210, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=32
+[m0] user: exit(0), ecalls=216, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=33
+[m0] user: exit(0), ecalls=222, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=34
+[m0] user: exit(0), ecalls=228, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=35
+[m0] user: exit(0), ecalls=234, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=36
+[m0] user: exit(0), ecalls=240, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=37
+[m0] user: exit(0), ecalls=246, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=38
+[m0] user: exit(0), ecalls=252, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=39
+[m0] user: exit(0), ecalls=258, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=40
+[m0] user: exit(0), ecalls=264, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=41
+[m0] user: exit(0), ecalls=270, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=42
+[m0] user: exit(0), ecalls=276, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=43
+[m0] user: exit(0), ecalls=282, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=44
+[m0] user: exit(0), ecalls=288, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=45
+[m0] user: exit(0), ecalls=294, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=46
+[m0] user: exit(0), ecalls=300, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=47
+[m0] user: exit(0), ecalls=306, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=48
+[m0] user: exit(0), ecalls=312, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=49
+[m0] user: exit(0), ecalls=318, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=50
+[m0] user: exit(0), ecalls=324, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=51
+[m0] user: exit(0), ecalls=330, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=52
+[m0] user: exit(0), ecalls=336, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=53
+[m0] user: exit(0), ecalls=342, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=54
+[m0] user: exit(0), ecalls=348, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=55
+[m0] user: exit(0), ecalls=354, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=56
+[m0] user: exit(0), ecalls=360, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=57
+[m0] user: exit(0), ecalls=366, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=58
+[m0] user: exit(0), ecalls=372, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=59
+[m0] user: exit(0), ecalls=378, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=60
+[m0] user: exit(0), ecalls=384, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=61
+[m0] user: exit(0), ecalls=390, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=62
+[m0] user: exit(0), ecalls=396, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=63
+[m0] user: exit(0), ecalls=402, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=64
+[m0] user: exit(0), ecalls=408, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=65
+[m0] user: exit(0), ecalls=414, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=66
+[m0] user: exit(0), ecalls=420, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=67
+[m0] user: exit(0), ecalls=426, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=68
+[m0] user: exit(0), ecalls=432, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=69
+[m0] user: exit(0), ecalls=438, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=70
+[m0] user: exit(0), ecalls=444, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=71
+[m0] user: exit(0), ecalls=450, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=72
+[m0] user: exit(0), ecalls=456, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=73
+[m0] user: exit(0), ecalls=462, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=74
+[m0] user: exit(0), ecalls=468, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=75
+[m0] user: exit(0), ecalls=474, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=76
+[m0] user: exit(0), ecalls=480, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=77
+[m0] user: exit(0), ecalls=486, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=78
+[m0] user: exit(0), ecalls=492, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=79
+[m0] user: exit(0), ecalls=498, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=80
+[m0] user: exit(0), ecalls=504, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=81
+[m0] user: exit(0), ecalls=510, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=82
+[m0] user: exit(0), ecalls=516, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=83
+[m0] user: exit(0), ecalls=522, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=84
+[m0] user: exit(0), ecalls=528, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=85
+[m0] user: exit(0), ecalls=534, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=86
+[m0] user: exit(0), ecalls=540, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=87
+[m0] user: exit(0), ecalls=546, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=88
+[m0] user: exit(0), ecalls=552, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=89
+[m0] user: exit(0), ecalls=558, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=90
+[m0] user: exit(0), ecalls=564, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=91
+[m0] user: exit(0), ecalls=570, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=92
+[m0] user: exit(0), ecalls=576, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=93
+[m0] user: exit(0), ecalls=582, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=94
+[m0] user: exit(0), ecalls=588, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=95
+[m0] user: exit(0), ecalls=594, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=96
+[m0] user: exit(0), ecalls=600, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=97
+[m0] user: exit(0), ecalls=606, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=98
+[m0] user: exit(0), ecalls=612, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=99
+[m0] user: exit(0), ecalls=618, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=100
+[m0] user: exit(0), ecalls=624, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=101
+[m0] user: exit(0), ecalls=630, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=102
+[m0] user: exit(0), ecalls=636, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=103
+[m0] user: exit(0), ecalls=642, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=104
+[m0] user: exit(0), ecalls=648, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=105
+[m0] user: exit(0), ecalls=654, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=106
+[m0] user: exit(0), ecalls=660, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=107
+[m0] user: exit(0), ecalls=666, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=108
+[m0] user: exit(0), ecalls=672, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=109
+[m0] user: exit(0), ecalls=678, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=110
+[m0] user: exit(0), ecalls=684, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=111
+[m0] user: exit(0), ecalls=690, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=112
+[m0] user: exit(0), ecalls=696, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=113
+[m0] user: exit(0), ecalls=702, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=114
+[m0] user: exit(0), ecalls=708, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=115
+[m0] user: exit(0), ecalls=714, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=116
+[m0] user: exit(0), ecalls=720, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=117
+[m0] user: exit(0), ecalls=726, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=118
+[m0] user: exit(0), ecalls=732, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=119
+[m0] user: exit(0), ecalls=738, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=120
+[m0] user: exit(0), ecalls=744, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=121
+[m0] user: exit(0), ecalls=750, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=122
+[m0] user: exit(0), ecalls=756, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=123
+[m0] user: exit(0), ecalls=762, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=124
+[m0] user: exit(0), ecalls=768, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=125
+[m0] user: exit(0), ecalls=774, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=126
+[m0] user: exit(0), ecalls=780, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=127
+[m0] user: exit(0), ecalls=786, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=128
+[m0] user: exit(0), ecalls=792, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=129
+[m0] user: exit(0), ecalls=798, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=130
+[m0] user: exit(0), ecalls=804, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=131
+[m0] user: exit(0), ecalls=810, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=132
+[m0] user: exit(0), ecalls=816, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=133
+[m0] user: exit(0), ecalls=822, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=134
+[m0] user: exit(0), ecalls=828, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=135
+[m0] user: exit(0), ecalls=834, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=136
+[m0] user: exit(0), ecalls=840, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=137
+[m0] user: exit(0), ecalls=846, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=138
+[m0] user: exit(0), ecalls=852, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=139
+[m0] user: exit(0), ecalls=858, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=140
+[m0] user: exit(0), ecalls=864, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=141
+[m0] user: exit(0), ecalls=870, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=142
+[m0] user: exit(0), ecalls=876, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=143
+[m0] user: exit(0), ecalls=882, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=144
+[m0] user: exit(0), ecalls=888, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=145
+[m0] user: exit(0), ecalls=894, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=146
+[m0] user: exit(0), ecalls=900, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=147
+[m0] user: exit(0), ecalls=906, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=148
+[m0] user: exit(0), ecalls=912, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=149
+[m0] user: exit(0), ecalls=918, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=150
+[m0] user: exit(0), ecalls=924, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=151
+[m0] user: exit(0), ecalls=930, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=152
+[m0] user: exit(0), ecalls=936, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=153
+[m0] user: exit(0), ecalls=942, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=154
+[m0] user: exit(0), ecalls=948, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=155
+[m0] user: exit(0), ecalls=954, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=156
+[m0] user: exit(0), ecalls=960, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=157
+[m0] user: exit(0), ecalls=966, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=158
+[m0] user: exit(0), ecalls=972, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=159
+[m0] user: exit(0), ecalls=978, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=160
+[m0] user: exit(0), ecalls=984, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=161
+[m0] user: exit(0), ecalls=990, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=162
+[m0] user: exit(0), ecalls=996, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=163
+[m0] user: exit(0), ecalls=1002, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=164
+[m0] user: exit(0), ecalls=1008, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=165
+[m0] user: exit(0), ecalls=1014, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=166
+[m0] user: exit(0), ecalls=1020, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=167
+[m0] user: exit(0), ecalls=1026, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=168
+[m0] user: exit(0), ecalls=1032, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=169
+[m0] user: exit(0), ecalls=1038, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=170
+[m0] user: exit(0), ecalls=1044, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=171
+[m0] user: exit(0), ecalls=1050, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=172
+[m0] user: exit(0), ecalls=1056, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=173
+[m0] user: exit(0), ecalls=1062, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=174
+[m0] user: exit(0), ecalls=1068, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=175
+[m0] user: exit(0), ecalls=1074, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=176
+[m0] user: exit(0), ecalls=1080, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=177
+[m0] user: exit(0), ecalls=1086, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=178
+[m0] user: exit(0), ecalls=1092, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=179
+[m0] user: exit(0), ecalls=1098, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=180
+[m0] user: exit(0), ecalls=1104, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=181
+[m0] user: exit(0), ecalls=1110, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=182
+[m0] user: exit(0), ecalls=1116, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=183
+[m0] user: exit(0), ecalls=1122, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=184
+[m0] user: exit(0), ecalls=1128, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=185
+[m0] user: exit(0), ecalls=1134, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=186
+[m0] user: exit(0), ecalls=1140, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=187
+[m0] user: exit(0), ecalls=1146, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=188
+[m0] user: exit(0), ecalls=1152, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=189
+[m0] user: exit(0), ecalls=1158, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=190
+[m0] user: exit(0), ecalls=1164, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=191
+[m0] user: exit(0), ecalls=1170, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=192
+[m0] user: exit(0), ecalls=1176, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=193
+[m0] user: exit(0), ecalls=1182, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=194
+[m0] user: exit(0), ecalls=1188, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=195
+[m0] user: exit(0), ecalls=1194, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=196
+[m0] user: exit(0), ecalls=1200, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=197
+[m0] user: exit(0), ecalls=1206, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=198
+[m0] user: exit(0), ecalls=1212, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=199
+[m0] user: exit(0), ecalls=1218, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14CAP ok=200
+V14CAP total_ok=200 first_fail_at=-1 DONE
+[m0] user: exit(0), ecalls=1227, exceptions=0
+[m0] init: pid=1 exit=0
+[m0] proc: fork inherited 205 slots (dup-only cap present: 0); init exit=0
+[m0] proc OK
+[m0] V0 reached. halting.
+qemu-system-riscv64: terminating on signal 15 from pid 21336 (<unknown process>)

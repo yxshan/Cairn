@@ -13,6 +13,7 @@ namespace kernel::arch {
 namespace {
 
 /* F4 的单一命名的所有者 */
+constinit Fault_hook g_fault_hook  = nullptr;   // ★ F1：U 态异常 → 组合根杀进程
 constinit Hook     g_timer_hook    = nullptr;
 constinit Hook     g_external_hook = nullptr;
 constinit Ecall_hook g_ecall_hook  = nullptr;
@@ -107,6 +108,40 @@ bool register_ecall_hook(Ecall_hook fn) noexcept
     return true;
 }
 
+/* ★ F1：U 态异常（页错误等）的注册。与 `ecall` 同一个模式。 */
+bool register_fault_hook(Fault_hook fn) noexcept
+{
+    if (fn == nullptr || g_fault_hook != nullptr) { return false; }
+    g_fault_hook = fn;
+    return true;
+}
+
+/* ★ F1：**这些异常在 U 态下应当"杀掉这个进程"，而不是打死内核**。
+ *
+ * 为什么把 2（非法指令）/0（取指未对齐）/3（断点）也算进来：
+ *   · `2` = 用户执行了非法指令（FP 未开、或真的非法）⇒ SIGILL，Linux 也是杀进程；
+ *   · `3` = 用户执行 `ebreak`（RISC-V 的调试陷阱）⇒ SIGTRAP；
+ *   · `0` = 取指未对齐 ⇒ SIGBUS。
+ * 12/13/15 = 取指/载入/存储页错误 ⇒ SIGSEGV（F1 的原始场景）。
+ * 1/5/7 = 取指/载入/存储**访问**故障（权限位不允许）。**MEDELEG 没有委派它们**
+ *   （t1 审计 §1.2 复核过），所以今天在 S 模式里看不到；但如果哪天委派了、
+ *   或者 OpenSBI 像 `scause=2` 那样把它重定向回来，走的是同一条"杀进程"路径。
+ * 4/6 = 未对齐的载入/存储，同理。 */
+[[nodiscard]] constexpr bool user_fault_kills_process(lib::u64 scause) noexcept
+{
+    switch (scause) {
+    case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7:
+    case 12: case 13: case 14: case 15:
+        return true;
+    default:
+        return false;
+    }
+}
+static_assert(user_fault_kills_process(13) && user_fault_kills_process(15));
+static_assert(user_fault_kills_process(2) && user_fault_kills_process(5));
+static_assert(!user_fault_kills_process(8));    // ecall 不是"故障"（单独一条路径）
+static_assert(!user_fault_kills_process(63));
+
 lib::u64 trap_count() noexcept { return g_trap_count; }
 lib::u64 timer_irq_count() noexcept { return g_timer_irqs; }
 lib::u64 exception_count() noexcept { return g_exceptions; }
@@ -133,8 +168,20 @@ extern "C" void arch_dispatch_trap(Trap_frame* frame) noexcept
         else { lib::panic("ecall from U-mode but no handler registered"); }
     } else {
         ++g_exceptions;
+        const bool from_u = ((frame->sstatus >> 8) & 1) == 0;      // SPP == 0 ⇒ 来自 U 模式
         lib::kprintf("EXCEPTION scause=0x%x stval=0x%x sepc=0x%x spp=%u\n", scause, stval,
                      frame->sepc, static_cast<unsigned long>((frame->sstatus >> 8) & 1));
+
+        /* ★★ F1（t8 的 blocker）：**来自 U 模式的故障不能 panic 内核**。
+         *   旧实现在这里无条件 panic ⇒ 用户态一条 `sb zero,0(zero)`（musl 的 `a_crash()`）
+         *   就能停掉整个系统（t8 100% 复现）。正常语义是"杀掉这个进程"（SIGSEGV/SIGILL…），
+         *   内核继续服务其他进程。内核自己的故障（SPP==1）仍然 panic —— 那才是真 bug。 */
+        if (from_u && user_fault_kills_process(scause) && g_fault_hook != nullptr) {
+            lib::kprintf("  ↑ 来自 U 模式的故障 ⇒ 交给组合根**杀掉该进程**（不 panic 内核）\n");
+            g_fault_hook(*frame, scause, stval);
+            /* 钩子不返回（`sched::exit_current` 不返回）。走到了说明钩子违约了。 */
+            lib::panic("fault hook returned (它必须杀掉进程并不返回)");
+        }
         /* ★ 诊断档（t1 审计 (e)）：`scause=2` 经 OpenSBI 重定向回来 —— 说清它是什么。
          *   `stval` 是故障指令的编码，用 `riscv64-elf-objdump -d` 在该 `sepc` 附近
          *   可以直接对上那一条指令。 */

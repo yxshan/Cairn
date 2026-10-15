@@ -51,6 +51,8 @@ inline constexpr u64 Nr_clock_gettime  = 113;
 inline constexpr u64 Nr_uname          = 160;
 inline constexpr u64 Nr_getppid        = 173;
 inline constexpr u64 Nr_prlimit64      = 261;
+/* ★ F8（t8）：`busybox sleep` 走的就是它（实测 ENOSYS nr=101） */
+inline constexpr u64 Nr_nanosleep      = 101;
 /* 范围外/Deny（用来验三态） */
 inline constexpr u64 Nr_setuid         = 146;
 inline constexpr u64 Nr_umask          = 166;

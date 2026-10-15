@@ -26,6 +26,20 @@ void exit_current() noexcept;
 /* 主动让出：切给下一个就绪者（没有别的就切回 idle）。 */
 void yield() noexcept;
 
+/* ★ F7（t8）：**回收已死的执行体槽位**。
+ *
+ * 背景：`tcb` 的槽位要到 `run_all` 收尾才释放，而 `sched::spawn` 的上限
+ * （`Max_entities`）是**整批**的 ⇒ 一个批次里 fork 超过上限就开始失败
+ * （t8 实测：`/init` 批次已用 11/16，容量探针在第 15 次 clone 卡住）。
+ * `wait4` 成功收尸之后调用它：此刻"已经有人死了"，把 `Dead` 且**不是当前执行体**
+ * 的记录 `tcb::destroy` 掉并压实 `g_ents` ⇒ 槽位立刻可复用。
+ * 返回回收了几个。 */
+[[nodiscard]] lib::usize reclaim_dead() noexcept;
+
+/* 在册执行体数（水位观测用）。 */
+[[nodiscard]] lib::usize entities_in_use() noexcept;
+[[nodiscard]] lib::usize entities_peak() noexcept;
+
 /* 在 idle 上下文里依次跑完所有执行体，然后回收它们。
  * **返回"是否全部结束"** —— 因为回收之后状态已重置，
  * 调用方再问 `all_finished()` 就太晚了（M0-9 实测的顺序错）。 */
