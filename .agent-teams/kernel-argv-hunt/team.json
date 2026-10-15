@@ -1,0 +1,290 @@
+{
+  "name": "kernel-argv-hunt",
+  "id": "kernel-argv-hunt",
+  "description": "查清并修复 /Users/a1-6/Desktop/chat 这个从零写的纯宏内核（C++20 / RISC-V64 / QEMU virt）里 echo 的 argv[0] 损坏问题。核心线索：clone 出来的子进程其陷入帧地址 &f 每次陷入精确增长 0x4000（= USER_STACK_PAGES(4)*PAGE_SIZE），而非克隆进程的帧恒定。",
+  "captainSessionId": "session-caaffe94-cdea-4ee7-b044-77700167ee31",
+  "createdAt": 1792062722526,
+  "members": [
+    {
+      "id": "ddf4f259-b152-4342-aad4-2efb80bae6ef",
+      "name": "trap-auditor",
+      "role": "researcher",
+      "provider": "deepseek-official",
+      "model": "deepseek-flash",
+      "reasoningEffort": "high",
+      "joinedAt": 1792062722526,
+      "status": "idle"
+    },
+    {
+      "id": "831d91be-af37-4b8f-b5e8-090402b190ed",
+      "name": "arg-auditor",
+      "role": "researcher",
+      "provider": "deepseek-official",
+      "model": "deepseek-flash",
+      "reasoningEffort": "high",
+      "joinedAt": 1792062722526,
+      "status": "idle"
+    },
+    {
+      "id": "d3cc0555-4dd6-464d-ac09-497e49d329ae",
+      "name": "proc-probe",
+      "role": "engineer",
+      "provider": "deepseek-official",
+      "model": "deepseek-flash",
+      "reasoningEffort": "high",
+      "joinedAt": 1792062722526,
+      "status": "working"
+    },
+    {
+      "id": "",
+      "name": "fixer",
+      "role": "engineer",
+      "provider": "deepseek-official",
+      "model": "deepseek-flash",
+      "reasoningEffort": "high",
+      "joinedAt": 1792062722526,
+      "status": "idle"
+    },
+    {
+      "id": "",
+      "name": "verifier",
+      "role": "verifier",
+      "provider": "deepseek-official",
+      "model": "deepseek-flash",
+      "reasoningEffort": "high",
+      "joinedAt": 1792062722526,
+      "status": "idle"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t1",
+      "profileSeedId": "t1",
+      "subject": "静态审计 clone 的 trap 栈与陷入帧基址路径",
+      "description": "仓库：/Users/a1-6/Desktop/chat（从零写的纯宏内核，C++20，RISC-V64，QEMU virt + OpenSBI，S 模式）。只读审计，不要修改任何文件、不要构建、不要运行 QEMU。\n\n【已确立的关键事实】clone 出来的子进程，其陷入帧地址 `&f`（即 C++ 侧 on_user_ecall 收到的 Trap_frame& 地址）在连续陷入之间精确增长 0x4000；而同一内核里非克隆进程（pid=1）的 `&f` 恒定。0x4000 = USER_STACK_PAGES(4) * PAGE_SIZE(4096)，是一个语义量而非随机值。\n\n【要审计的路径】\n1. src/syscall/syscall.cpp 的 `case Nr_clone`：`vm::alloc_frame()` 取 trap 栈帧、`ttop = vm::direct_kva(tstack.raw) + vm::PAGE_SIZE`、`frame_va = ttop - 272`、`proc::create_child(..., frame_va, tstack.raw)`。\n2. src/proc/proc.cpp 的 `create_child` / `create_common`：`snap.frame_va` 与 `snap.trap_stack_pa` 如何存。\n3. src/syscall/syscall.cpp 的 `user_entry_fn`：它用 `proc::get(proc::current()).frame_va` 调 `arch::arch_enter_user`。\n4. src/arch/riscv64/trap.S 的 `arch_enter_user`（设置 sscratch = frame_va + 272）与 `arch_trap_entry`（csrrw sp,sscratch,sp；addi sp,sp,-272；恢复时 .Lret_to_u 设 sscratch = sp+272）。\n5. src/arch/riscv64/mem.cpp 的 `install_satp`：切换地址空间时 satp 与 sscratch 的关系。\n\n【必须回答】0x4000 这个增量从哪个表达式来？为什么只出现在 clone 的子进程上？是否存在\"同一个进程被分配了多个 trap 栈帧\"或\"sscratch 被写成用户栈相关地址\"的路径？给出最可能的 1-3 个根因排序，每条都附代码行引用与推理链。\n\n【已知约束/前车之鉴】上一轮有人在 arch_trap_entry 的寄存器保存之前插入使用 t2/t3 的代码，导致内核 PANIC: unhandled exception in S-mode —— 审计时请注意寄存器的生命周期。\n\n【交付】写入 docs/v1/子代理-t1-审计.md，包含：代码行引用、根因排序、每个候选根因的\"可验证预测\"（做完某个改动后应当观察到什么）。",
+      "status": "completed",
+      "assignee": "trap-auditor",
+      "dependencies": [],
+      "attempt": 1,
+      "createdAt": 1792062722526,
+      "updatedAt": 1792063598094,
+      "attemptId": "b2e60443-14b8-4758-9a4a-37571ef74bea",
+      "reassigning": false,
+      "output": "静态审计完成，交付 docs/v1/子代理-t1-审计.md（311 行；只新增该文档，未改任何源码、未构建、未跑 QEMU）。\n\n【必答项】\n① 0x4000 = 4×PAGE_SIZE，来自**每次 clone 净消耗 4 帧**：alloc = 1(根表)+N(用户叶)+2(L1/L0)+1(trap 栈)+1(tcb 栈)=N+5；reap 只还 N(叶)+1(trap 栈)=N+1（free_user_pages 只回收叶 proc.cpp:323-332；tcb 栈迟至 sched.cpp:96 才还）⇒ 净 +4，与 N 无关。trap 栈是每次 clone 的第 10 次分配（9 个 AS 帧之后、tcb 栈之前，syscall.cpp:385 vs 412），故 trapstack(k+1)−trapstack(k)=(F_k+3)−(F_k−1)=4 帧。\n② 只在 clone 子进程上：只有 clone 新分配 trap 栈；且 reap 回收 pid 槽位（proc.cpp:361-364）+ create_common 取首空槽（:60-68）⇒ init 的每个子进程都是 pid=2（init.cpp:57/71/91/129/293 各自的 wait4）⇒ SWEEP 的 4 个 +0x4000 样本是 4 个不同子进程，不是同一进程的 4 次陷入。单进程 &f 可静态证明恒定（sscratch 在两次 U 陷入间是\"帧基址+272\"的不动点：trap.S:20-24/93-94）。\n③ \"一个进程多个 trap 栈帧\"：不存在（proc.cpp:72-73 一次写 / syscall.cpp:201-205 保留 / proc.cpp:358-360 一次释放）。\"sscratch 写成用户栈地址\"：现状不存在（写点仅 trap.S:37/90/94/144，值来自 0 或帧基址+272；mem.cpp:118-122 的 install_satp 与 sscratch 无耦合）；但 trap.S:20-37 有\"sscratch 短暂=用户 sp\"的危险窗口，仅靠陷入时硬件清 SIE 保命。\n\n【根因排序】\nR1（决定性）trap.S:27-30/40 在保存之前就用 t0(x5) 算 SPP/x[2]，trap.S:48 才 sd x5,40(sp) ⇒ 每次陷入把\"用户 sp\"写进 x[5]，trap.S:104 再装回 t0 ⇒ 内核破坏 \"syscall 只改 a0\" 契约；用户包装（sys.hpp:57-119）只声明 a0+memory，编译器合法让 x5 跨 ecall 存活。铁证在已有产物 build/user_init.elf：clone 子进程拼 \"echo\" 时 lui t0,0x6f686(0x10d16) 在 write 的 ecall(0x10d26) 之前，addi a2,t0,869(0x10d3a)+sw a2,192(sp)(0x10d4a) 在之后 ⇒ a0s 成短乱码串；a1s 由 ecall 后的独立 load(0x10d3e/0x10d42/0x10d5c) 拼出 ⇒ **argv[0] 坏 argv[1] 好**，与 run.log 逐字吻合；且该代码只在子分支，故\"只在 clone 子进程出现\"。\nR2（高危，独立）trap 栈仅 1 页而 execve 路径实测需 272+16+2432+1568+240+80+16=4624B > 可用 3824B ⇒ 越界 ≥192B（含 callee ≈800B），写进 trap 栈页下方物理相邻帧（按分配顺序即该进程自己最后分配的叶=用户栈顶页 0x23000 段，正是参数块/字符串所在的 0x23f00–0x23fff）。\nR3（中）4 帧泄漏是 0x4000 的来源、也使帧复用/别名难推理；push_arg_block 的 16B 余量（syscall.cpp:124-128）是掩盖症状而非定位。\n\n【预测】P1-1 打印 &f/x[2]/x[5]，`f.x[5]==f.x[2]` 恒成立即证实 R1；P1-2 用户侧声明 x5 被破坏（不改内核）⇒ argv[0] 立刻恢复；P1-3 入口重排为\"先存 x1..x31 再用 t0 回填 x[2]\"（文档给代码骨架，须保持 S 态 sscratch=0 不变量；临时寄存器只能在保存之后用——t2/t3 那次 PANIC 的教训）。P2-1 execve 分支 sp < ttop−PAGE_SIZE；P2-2 改 2 页 trap 栈后越界消失。P3-1 同进程 trap_stack_pa 恒定、4 样本属 4 个不同 tcb；P3-2 回收页表+提前还 tcb 栈后不再有 0x4000 步长。\n\n【顺带】syscall.cpp:412-415 spawn 失败即 break ⇒ pid/AS/trap 栈永久泄漏且 wait4 恒有子进程；tcb.cpp:96-104 不清 t->user ⇒ 复用槽位带上一个 pid（开抢占后可能让 user_entry_fn 用别的进程 frame_va）。",
+      "changedPaths": [
+        "docs/v1/子代理-t1-审计.md"
+      ],
+      "acceptanceResults": [
+        {
+          "criterion": "回答 0x4000 增量来自哪个表达式、为什么只在 clone 子进程上（附代码行引用与推理链）",
+          "status": "passed",
+          "evidence": "文档 §2：净帧消耗 4 帧/次 clone 的推导（alloc N+5 vs 回收 N+1；proc.cpp:323-332、proc.cpp:358-360、sched.cpp:96、tcb.cpp:79-82）+ trap 栈是第 10 次分配（syscall.cpp:385 vs 412）+ pid 回收使每个子进程都是 pid=2（proc.cpp:60-68、361-364）"
+        },
+        {
+          "criterion": "回答是否存在\"一个进程多个 trap 栈帧\"或\"sscratch 写成用户栈地址\"的路径",
+          "status": "passed",
+          "evidence": "文档 §1.3/§5：frame_va/trap_stack_pa 一次写（proc.cpp:72-73）、exec_into 整份 update 保留（syscall.cpp:201-205）、reap 一次释放（proc.cpp:358-360）⇒ 否；sscratch 全仓库 4 个写点（trap.S:37/90/94/144）均来自 0 或帧基址+272 ⇒ 否（附 trap.S:20-37 危险窗口）"
+        },
+        {
+          "criterion": "给出 1-3 个最可能根因排序，每条附代码行引用与推理链",
+          "status": "passed",
+          "evidence": "文档 §3：R1=trap.S:27-48 先前破坏用户 x5（附 build/user_init.elf 0x10d16/0x10d26/0x10d3a/0x10d4a 的二进制证据）；R2=1 页 trap 栈 vs execve 路径实测 4624B > 3824B；R3=4 帧泄漏 + 16B 余量掩盖（syscall.cpp:124-128）"
+        },
+        {
+          "criterion": "每个候选根因给出可验证预测",
+          "status": "passed",
+          "evidence": "文档 §4：P1-1（f.x[5]==f.x[2] 恒成立）/P1-2（用户侧声明 t0 破坏即恢复）/P1-3（入口重排后 argv 正确且 x[5]≠x[2]，附代码骨架）；P2-1/P2-2；P3-1/P3-2"
+        },
+        {
+          "criterion": "交付写入 docs/v1/子代理-t1-审计.md，且不改源码/不构建/不跑 QEMU",
+          "status": "passed",
+          "evidence": "文件已创建（311 行）；git status 仅新增该文档；src/ 与 Makefile 零改动；未 make、未 qemu"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "riscv64-elf-objdump -d build/kernel.elf（静态测量各函数栈帧）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "on_user_ecall 2432；exec_into 1568；load_elf 240；map 80；arch_dispatch_trap 16；alloc_frame 16 ⇒ execve 路径 4624 > 3824"
+        },
+        {
+          "command": "riscv64-elf-objdump -d build/user_init.elf（ecall 前后 t 寄存器生命周期）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "0x10d16 lui t0,0x6f686 → 0x10d26 ecall → 0x10d3a addi a2,t0,869 → 0x10d4a sw a2,192(sp)=a0s；a1s 由 0x10d3e/0x10d42/0x10d5c 独立 load 拼出"
+        },
+        {
+          "command": "grep -rn sscratch（全仓库写点枚举）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "仅 trap.S:37/90/94/144；install_satp(mem.cpp:118-122) 只写 satp+sfence.vma"
+        }
+      ]
+    },
+    {
+      "id": "t2",
+      "profileSeedId": "t2",
+      "subject": "静态审计用户侧参数块与 argv 的实际落点",
+      "description": "仓库：/Users/a1-6/Desktop/chat。只读审计，不要修改任何文件、不要构建、不要运行 QEMU。\n\n【症状】用户程序 user/echo.cpp 打印 `echo: argv = <乱码> hello-from-execve` —— argv[1] 的字符串正确，argv[0] 是乱码。\n\n【已确立的事实，不要推翻，要在此基础上推进】\n- Trap_frame 布局 x[32]+sepc+sstatus = 272B，static_assert 已锁；保存路径（arch_trap_entry）与两条恢复路径（.Lset_csrs / arch_enter_user）的偏移已逐条静态核对，全部一致 —— 整类偏移缺陷已排除。\n- exec_into 里 push_arg_block 写入 f.x[2]=base、f.x[10]=args.count、f.x[11]=base+8、f.x[12]=base+(count+2)*8；base=(sp-slots*8-16)&~0xF，sp 从 stack_top（map_user_stack 返回，期望 0x24000）往下放字符串。\n- 实测：用户收到 argc=2（正确），但 argv 的值为 0x147296（落在 0x10000..0x100000 的 ELF/代码区），且早前还测到 sp=0x147328。\n- 反汇编 build/user_echo.elf 的 _start：`10000: mv a6,a1` / `10002: mv a4,a0`，即 argv 就是入口的 a1、argc 就是入口的 a0，中间没有任何环节。\n\n【要审计的重点】\n1. user/user.ld 的段布局：0x10000 起哪里是 text/rodata/data，用户栈（USER_STACK_BASE=0x20000，USER_STACK_PAGES=4）与 ELF 镜像是否重叠或过近。\n2. include/kernel/vm/*.hpp 与 src/vm/address_space.cpp 里 USER_CODE_BASE / USER_STACK_BASE / USER_HEAP_BASE / USER_HEAP_MAX 的取值，以及 map_user_stack 的返回值语义。\n3. docs/v1/待完成清单.md 的 §2.5 与 §2.7（历史证据链，含'入口 sp 比 &argc 高 16 字节'这条旧观测）。\n4. src/syscall/syscall.cpp 的 exec_into：它是否在 push_arg_block 之后又改动了 f 的寄存器（按执行顺序逐条列出所有 f.x[...] 赋值）。\n\n【必须回答】0x147296 / 0x147328 这类地址最可能是从哪个表达式产生的？给出 1-3 个候选，每个附\"如何用一次观测区分\"。\n\n【交付】写入 docs/v1/子代理-t2-审计.md。",
+      "status": "completed",
+      "assignee": "arg-auditor",
+      "dependencies": [],
+      "attempt": 1,
+      "createdAt": 1792062722526,
+      "updatedAt": 1792063633985,
+      "attemptId": "0e585382-9368-4564-9f7e-98c52de745f9",
+      "reassigning": false,
+      "output": "静态审计完成，交付 docs/v1/子代理-t2-审计.md（396 行）。\n\n【必答：0x147296 / 0x147328 的表达式】三候选 + 区分观测（文档 §4）：\nA（几乎确定，进制误读）：用户侧只有十进制打印机 usr::write_num（user/sys.hpp:129-141），诊断把 \"0x\" 写死在格式串里 ⇒ 真值是十进制 147296/147328 = 0x23F60/0x23F80，属用户栈、且在 init 自己的 224B 帧 [0x23F20,0x24000) 内；按十六进制读也 >0x100000，落在 brk 堆窗而非\"ELF/代码区\"（任务前提有误）。佐证：147451/147433 = 0x23FFB/0x23FE9 = 那次 push_arg_block 的 arg_ptr[0]/[1]（唯一能产出 \"echo\"/\"hello-from-execve\" 的两个字符串 VA）；147400 = 0x23FC8 = 同一次运行内核打印的 a1=0x23fc8；147344 = 0x23F90 = init 帧里的 &a1s（user_init.elf 10d32 addi t1,sp,112）。区分观测：同量双打印（write_num 与手写 hex）；基线 write_num(0x23FB0) 必须印 147376。\nB（若坚持 hex）：0x147296 ∈ [USER_HEAP_BASE, USER_HEAP_MAX)（brk 窗），echo 从不调 brk；且观测里 *(argv)=2 是成功读到、exceptions=0 ⇒ 与\"未映射必 scxd\"自相矛盾。区分：内核打 vm::is_mapped(as, argv)。\nC/A′（新确认，真正那一族）：内核唯一能产出 0x2xxxx 参数块地址的表达式只有 base=(sp-slots*8-16)&~0xF（sp 从常量 0x24000 下行，syscall.cpp:128），不可能产出 0x147296/0x147328；\"栈样值出现在用户寄存器里\"的真实来源是 arch_trap_entry 先用 t0 再保存 x5（trap.S:27-48）⇒ 返回用户态时用户 t0 = 该次陷入前的用户 sp。数值闭环：0x23F20 + 869 = 0x24285，其 LE 前 4 字节 = 85 42 02 00 = run2.log:148 里 argv[0] 的 3 字节（与文档 §2.3 的 src=0x24285/len0=3 逐字节吻合，与 t1 的 R1 一致）。\n\n【决定性反推（§3）】把 run2.log:148 原始字节（od -c：`echo: argv =` + 85 42 02 + ` hello-from-execve`）代回 push_arg_block：len0=3 ⇒ arg_ptr=[0x23FFC,0x23FEA]、base=0x23FB0、argv=0x23FB8 —— 输出逐字节复现；len0=4 ⇒ arg_ptr=[0x23FFB,0x23FE9]，与文档四个读数（147451/147433/0x23ffc/0x23ffb）精确吻合。⇒ 内核参数块布局/拷贝/投递全部正确（argc=2 与 argv[1] 都正确到达用户），唯一坏的是 argv[0] 的\"源数据\"。\n\n【审计重点逐条】1. user.ld：镜像固定 0x10000，echo=[0x10000,0x100e0)、init=[0x10000,0x112d2]，栈=[0x20000,0x24000) ⇒ 当前不重叠、余量约 59KiB；缺口：user.ld 与 vm::load_elf（elf.cpp:28-35）都只查用户窗口，没有\"镜像末端 < USER_STACK_BASE\"断言/检查（程序长过 0x20000 会 load_elf 先占栈窗、map_user_stack 失败 ⇒ execve 静默 -ENOEXEC）。2. 常量与语义：USER_CODE_BASE=0x10000 / USER_STACK_BASE=0x20000 / USER_STACK_PAGES=4 / USER_HEAP_BASE=0x100000 / USER_HEAP_MAX=0x400000 / USER_MMAP_BASE=0x1000000；map_user_stack 返回 0x24000（栈顶、exclusive、常量），且不清零新栈帧。3. §2.5/§2.7 逐条引证（274-298、325-421）；指出 SWEEP 4 把 echo 首个 write 的 x11=0x10f98 解读成\"argv 在 ELF 区\"是误读（那是 a1=写缓冲区）。4. exec_into 按序穷举：仅 f.sepc（209）与 push_arg_block 的 x[2]/x[10]/x[11]/x[12]（146-149），其后无写；Nr_execve 302-303 直接 return，跳过 sepc+=4 与 deliver_signal ⇒ 整类偏移/覆盖缺陷排除。\n\n【其他已排除】stale TLB（install_satp 自带 sfence_vma_all，mem.cpp:118-122）、copy_from/to_user（纯逐字节 + SUM 恢复）、a0/a1 互换（user_echo.elf：mv a6,a1/mv a4,a0）、段/栈重叠。\n【脆弱性记录，非根因】user/init.cpp:308-310 仍是栈上局部数组（注释却写\"静态\"；git 全程只有一次提交，M0-18 的 static 修复从未进仓库，当年只是换了寄存器分配掩盖症状）；init 的 argv 数组 VA [0x23F50,0x23FE5) 与 exec 后参数块窗口 [0x23FB0,0x24000) 重叠，只靠调用顺序隔开。\n【修复落点】trap.S 入口必须先保存 x5 再使用（或换用已保存寄存器/sp 相对暂存）。\n未改任何源码、未构建、未跑 QEMU；新增文件仅本审计文档。",
+      "changedPaths": [
+        "docs/v1/子代理-t2-审计.md"
+      ],
+      "acceptanceResults": [
+        {
+          "criterion": "审计 user/user.ld 段布局与 ELF/用户栈是否重叠或过近",
+          "status": "passed",
+          "evidence": "objdump -h/-l build/user_echo.elf：echo=[0x10000,0x100e0)（e_entry=0x10000，单 PT_LOAD 0xe0）；run2.log 明写 init end=0x112d2；栈=[0x20000,0x24000) ⇒ 不重叠、余量约 59KiB。缺口：无 '镜像末端 < USER_STACK_BASE' 断言（user.ld:9-16 / elf.cpp:28-35 只查用户窗口）。"
+        },
+        {
+          "criterion": "核对 USER_CODE/STACK/HEAP_BASE、USER_HEAP_MAX 取值与 map_user_stack 返回值语义",
+          "status": "passed",
+          "evidence": "include/kernel/vm/addr.hpp:49-59 与 src/vm/address_space.cpp:154-169：0x10000 / 0x20000 / 4 页 / 0x100000 / 0x400000 / mmap 0x1000000；map_user_stack 返回 0x24000（栈顶、exclusive、常量、不清零帧）。"
+        },
+        {
+          "criterion": "整理 docs/v1/待完成清单.md §2.5 与 §2.7 的历史证据链",
+          "status": "passed",
+          "evidence": "文档 §4/§8 逐条引证 §2.3 第 126/154/155/170 行、§2.5(274-298)、§2.7(325-421)；并纠正 SWEEP 4 把 echo 首个 write 的 x11=0x10f98 当 argv（实为写缓冲区 rodata 地址）。"
+        },
+        {
+          "criterion": "按执行顺序列出 exec_into 全部 f.x[...] 赋值",
+          "status": "passed",
+          "evidence": "仅 f.sepc（syscall.cpp:209）+ push_arg_block 的 x[2]=base/x[10]=count/x[11]=base+8/x[12]=base+(count+2)*8（146-149），其后无写；Nr_execve 302-303 提前 return 跳过 f.sepc+=4 与 deliver_signal。"
+        },
+        {
+          "criterion": "给出 0x147296/0x147328 的 1-3 个候选表达式及区分观测",
+          "status": "passed",
+          "evidence": "§4 候选 A（十进制误标 0x ⇒ 真值 0x23F60/0x23F80，佐证 147451/147433=0x23FFB/0x23FE9、147400=0x23FC8、147344=0x23F90=&a1s）、候选 B（hex 读法落入 brk 堆窗且必 scxd，自相矛盾）、候选 C/A′（内核唯一表达式 base=(sp-slots*8-16)&~0xF 不可能产出该值；真实机制 trap.S 先污染 t0 ⇒ 用户 t0=自己的 sp；0x23F20+869=0x24285 与 run2.log:148 字节一致）；每个候选附一次观测的区分方法。"
+        },
+        {
+          "criterion": "交付 docs/v1/子代理-t2-审计.md（只读审计，不改源码、不构建、不跑 QEMU）",
+          "status": "passed",
+          "evidence": "docs/v1/子代理-t2-审计.md（396 行，新增文件）；git status 除两份子代理审计文档外工作区无改动。"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "riscv64-elf-objdump -h -l build/user_echo.elf",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": ".text 0x10000+0xba、.rodata 0x100ba+0x26、单 PT_LOAD MemSiz 0xe0、e_entry=0x10000 ⇒ 镜像 [0x10000,0x100e0)"
+        },
+        {
+          "command": "riscv64-elf-objdump -d build/user_echo.elf build/user_init.elf",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "echo _start：mv a6,a1/mv a4,a0（无 a0/a1 互换）；init：sp=0x23F20、&av=0x23F50、&a1s=0x23F90、&a0s=0x23FE0，execve ecall 在 10d66；lui t0,0x6f686(10d16)→ecall(10d26)→addi a2,t0,869(10d3a)→sw a2,192(sp)(10d4a)"
+        },
+        {
+          "command": "od -c build/run2.log",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "run2.log:148 = 'echo: argv = ' + \\x85 B \\x02 + ' hello-from-execve'（argv[0] 为 3 字节串 85 42 02）"
+        },
+        {
+          "command": "python3 数值复核 0x23F20+869 与 (0x24285).to_bytes 字节序",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "0x23F20+0x365 = 0x24285；LE 前 4 字节 = 85 42 02 00 = run2.log:148 的 argv[0] 三字节 + NUL"
+        }
+      ]
+    },
+    {
+      "id": "t3",
+      "profileSeedId": "t3",
+      "subject": "安全埋点，一次捕获帧漂移的成因",
+      "description": "仓库：/Users/a1-6/Desktop/chat。\n\n★★ t1 已经给出决定性根因，你的任务不再是\"找漂移成因\"，而是**快速证实/证伪 R1**。t1 的完整报告在 docs/v1/子代理-t1-审计.md，务必先读。\n\n【R1（要证实的目标）】arch_trap_entry 在保存 x5 之前就用了 x5：trap.S:27 起用 t0(=x5) 算 SPP 与 x[2]，但 sd x5,40(sp) 在 trap.S:48 —— 于是**每次陷入都把\"陷入时的用户 sp\"写进用户的 t0**。而 user/sys.hpp 的 syscall 包装只声明 a0+memory 被破坏 ⇒ 编译器合法让 x5 跨 ecall 存活。\n\n【最快证伪路径（t1 建议，任选其一或都做）】\n- P1-1（一行判据，最省事）：在内核侧打印 f.x[5] 与 f.x[2]。**若同一陷入里 f.x[5]==f.x[2] 恒成立，则 R1 成立**（因为 x[2] 就是由 t0 写入的，而 x5 本应是用户自己的值）。\n- P1-2（用户侧一步证伪）：只改 user/sys.hpp 的 sysN 内联汇编破坏集，把 \"t0\" 加进去（不改内核），重编后看 echo 的 argv[0] 是否立刻恢复。若恢复 ⇒ R1 成立。\n\n【范围】可以修改代码、构建、跑 QEMU。\n【安全约束 —— 违反会直接 PANIC】\n1. 绝对不要在 arch_trap_entry 的寄存器保存序列（sd x1..x31）之前插入任何使用通用寄存器的代码。上一轮这么干导致内核 PANIC: unhandled exception in S-mode。\n2. 不要按内容锚点删除代码；改坏了用 git checkout -- <file> 恢复（t1 报告里说 git 可用）。\n3. 构建 `make FAST=1`；运行前必须先 `make FAST=1 build/disk.img`，否则 QEMU 因缺 disk.img 起不来（表现为\"运行了但无输出\"）。\n4. 运行命令：qemu-system-riscv64 -machine virt -m 512M -nographic -bios default -kernel build/kernel.bin -drive if=none,file=build/disk.img,format=raw,id=hd0 -device virtio-blk-device,drive=hd0 -global virtio-mmio.force-legacy=false（重定向后 grep；完整启动 150-200 秒，用循环等关键字再 kill）。\n5. **收尾必须让 make test 回到退出码 0**：先 git checkout 掉所有诊断代码，再跑 make test 确认。\n\n【交付】docs/v1/子代理-t3-证据.md：原始日志行、R1 成立/不成立的判定、以及\"若 R1 成立，内核侧正确修法应当在改哪些行、为什么\"。同时报告 make test 的退出码。",
+      "status": "in_progress",
+      "assignee": "proc-probe",
+      "dependencies": [
+        "t1",
+        "t2"
+      ],
+      "attempt": 1,
+      "createdAt": 1792062722526,
+      "updatedAt": 1792063636922,
+      "attemptId": "5cc3e506-1e15-469e-898a-1d4a67cfe2d0",
+      "reassigning": false
+    },
+    {
+      "id": "t4",
+      "subject": "修复 clone 子进程陷入帧漂移导致的 argv[0] 损坏",
+      "status": "pending",
+      "assignee": "fixer",
+      "dependencies": [
+        "t3"
+      ],
+      "attempt": 0,
+      "createdAt": 1792062729384,
+      "updatedAt": 1792063628013,
+      "kind": "implementation",
+      "objective": "在 /Users/a1-6/Desktop/chat 这个纯宏内核里，修掉「clone 出来的子进程其陷入帧地址每次陷入精确增长 0x4000」这一缺陷，并因此恢复 echo 的 argv[0] 正确性。判据是内核与用户两侧同时成立，不能只改用户侧绕过。",
+      "inScope": [
+        "src/",
+        "include/",
+        "user/",
+        "Makefile"
+      ],
+      "outOfScope": [
+        ".agent-teams/",
+        "docs/research/"
+      ],
+      "acceptance": [
+        "make test 退出码为 0（V0–V13 全绿），且比修复前不减少任何一项",
+        "QEMU 单次运行中，用户程序 echo 输出 `echo: argv = echo hello-from-execve` —— argv[0] 与 argv[1] 都正确",
+        "同一 pid 连续两次陷入所观察到的陷入帧地址不再增长 0x4000（诊断代码需在提交前清除）",
+        "修复是最小且针对根因的；不得通过在 push_arg_block 里加偏移余量、或改 echo 的输出格式来掩盖症状",
+        "所有临时诊断代码已清除，`git status --short` 干净"
+      ],
+      "verify": [
+        "make",
+        "make test"
+      ],
+      "deliverables": [
+        "修好的源码改动（工作区）",
+        "docs/v1/子代理-t4-修复说明.md：根因、改动点逐条、为什么不是绕过"
+      ],
+      "nonGoals": [
+        "不新增功能",
+        "不改动 docs/research/（已冻结）",
+        "不使用跳过 memtest 的 FAST 构建去跑 make test"
+      ],
+      "description": "仓库：/Users/a1-6/Desktop/chat。\n\n★★ t1 已给出决定性根因（完整报告 docs/v1/子代理-t1-审计.md），t3 会再做一次快速证实。你先读这两份再动手。\n\n【要修的根因 R1】arch_trap_entry 在保存 x5 之前就用了 x5：trap.S:27 起用 t0(=x5) 计算 SPP 与 x[2]，而 sd x5,40(sp) 在 trap.S:48 —— 于是每次陷入都把\"陷入时的用户 sp\"写进用户的 t0。用户侧 syscall 包装只声明 a0+memory 被破坏，编译器因此合法地让 x5 跨 ecall 存活，导致用户程序里跨系统调用保存在 t0 的值被打坏（正是 echo 的 argv[0] 乱码、argv[1] 正常的成因）。\n\n【正确修法方向（t1 给了骨架，见其文档 §3）】把顺序改成：**先原样保存 x1..x31（含 x5）**，再用一个**已经保存过的**寄存器回填 x[2]，并保持\"S 模式期间 sscratch = 0\"这个不变量。核心纪律：**任何临时寄存器只能在对应寄存器被保存之后使用**（这正是上一轮在保存前用 t2/t3 导致 PANIC 的教训）。\n\n【同时报告但不一定在本任务修】t1 结论三：trap 栈仅 1 页而 execve 路径实测需 4624B > 可用 3824B ⇒ 越界写进相邻帧（含用户栈顶页 0x23000 段，正是参数块所在）。请在修复说明里评估它是否也参与 argv[0] 损坏；若参与，一并修；若不参与，写清依据。\n\n【验收】见本任务的 acceptance 字段。特别注意：**不得用\"给 push_arg_block 加偏移余量\"或\"改 echo 输出格式\"之类方式掩盖症状**。\n【构建与运行】make / make FAST=1；跑 QEMU 前必须 make FAST=1 build/disk.img；运行命令：qemu-system-riscv64 -machine virt -m 512M -nographic -bios default -kernel build/kernel.bin -drive if=none,file=build/disk.img,format=raw,id=hd0 -device virtio-blk-device,drive=hd0 -global virtio-mmio.force-legacy=false（完整启动 150-200 秒）。收尾必须 make test 退出码 0 且工作区干净。"
+    },
+    {
+      "id": "t5",
+      "subject": "独立验证 argv[0] 修复",
+      "status": "pending",
+      "assignee": "verifier",
+      "dependencies": [
+        "t4"
+      ],
+      "attempt": 0,
+      "createdAt": 1792062734310,
+      "updatedAt": 1792062734310,
+      "kind": "verification",
+      "objective": "独立验证 t4 对「clone 子进程陷入帧漂移 / argv[0] 损坏」的修复是否真实成立。必须自己重新构建并运行，不接受 t4 的转述。若未通过，给出可复现的失败证据与具体 findings。",
+      "acceptance": [
+        "实测 make test 退出码为 0，且汇总行列出 V0–V13 全部通过（附原始日志片段）",
+        "实测 QEMU 运行中 echo 的输出为 `echo: argv = echo hello-from-execve`（附原始日志行）",
+        "独立核对 t4 的改动：逐个文件读 diff，确认没有用「加偏移余量」「改输出格式」之类的方式掩盖症状；若发现，判定 needs_revision",
+        "确认工作区无残留诊断代码（git status --short 干净）",
+        "对 t4 声称的根因，核对其改动是否真的落在该根因上；若根因解释与改动不符，判定 needs_revision"
+      ],
+      "verify": [
+        "make clean && make",
+        "make test"
+      ]
+    }
+  ],
+  "taskSeq": 5
+}
