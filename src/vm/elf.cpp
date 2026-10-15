@@ -24,8 +24,15 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
         if (s.type != Pt_load || s.memsz == 0) { continue; }   // PT_GNU_STACK 等一律忽略
         any_load = true;
 
+        /* ★ **先查回绕**（O4）：`vaddr + memsz` 一旦溢出，后面所有窗口检查都会
+         *   被回绕后的值骗过去。镜像虽然来自构建期 initramfs，但解析器不该依赖这一点。 */
+        if (s.memsz > (~lib::u64{ 0 }) - s.vaddr) {
+            return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Out_of_window) };
+        }
+        const lib::u64 seg_end = s.vaddr + s.memsz - 1;      // 段末字节（含）
+
         /* 段必须完整落在用户窗口内 —— 与 `map` 的正向检查同一条边界 */
-        if (!in_user_window(s.vaddr) || !in_user_window(s.vaddr + s.memsz - 1)) {
+        if (!in_user_window(s.vaddr) || !in_user_window(seg_end)) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Out_of_window) };
         }
         /* ★★ **镜像不得压到用户栈窗口。**

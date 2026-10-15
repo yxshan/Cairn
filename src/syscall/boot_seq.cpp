@@ -267,6 +267,9 @@ struct User_run {
     if (!loaded.has_value()) {
         lib::kprintf("[m0] %s: ELF load FAILED err=%u\n", name,
                      static_cast<unsigned long>(loaded.error()));
+        /* ★ 失败路径必须回收**半装**的地址空间（O2）：`exec_into` 早已修，
+         *   引导路径原先直接 return，把根表/页表/已映射的叶帧全漏在帧池里。 */
+        proc::free_user_pages(as.value());
         return out;
     }
     lib::kprintf("[m0] %s: %s -> ELF %u bytes, entry=0x%x end=0x%x\n", name, path,
@@ -275,12 +278,12 @@ struct User_run {
                  static_cast<unsigned long>(loaded.value().end));
 
     const auto stop = vm::map_user_stack(as.value());
-    if (!stop.has_value()) { return out; }
+    if (!stop.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
 
     /* trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 272 字节
      * （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。 */
     const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
-    if (!tstack.has_value()) { return out; }
+    if (!tstack.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
     const u64 ttop     = proc::trap_stack_top(tstack.value());
     const u64 frame_va = ttop - 272;
 

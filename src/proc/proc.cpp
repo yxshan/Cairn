@@ -327,18 +327,15 @@ copy_user_pages(vm::Address_space const& src) noexcept
  *    trap 栈地址漂移）。调用约束见头文件：`as` 不能是当前 `satp`。 */
 void free_user_pages(vm::Address_space& as) noexcept
 {
-    for (u64 va = 0; va < vm::USER_LIMIT; va += vm::PAGE_SIZE) {
-        const auto pte = vm::pte_at(as, va);
-        if (!pte.has_value()) { continue; }
-        const u64 pa = arch::pte_pa(pte.value());
-        (void)vm::unmap(as, va);
-        if (pa != 0) { vm::free_frame(vm::Phys_addr{ pa }); }
-    }
-
     const u64 root = as.root.raw;
     if (root == 0) { return; }
 
-    /* 只回收**下半天**（用户窗口）的表。上半天那几百项是从引导根表整段搬过来的
+    /* ★★ **遍历页表，不要遍历地址**（O3）。
+     * 原先按 4 KiB 步长走满 `USER_LIMIT`(256 GiB) ⇒ 每次 reap/exec 要
+     * **6400 万次** `pte_at`。改成走表后只访问实际存在的 L1/L0，
+     * 而且叶帧回收与中间表回收合成**同一次遍历**。
+     *
+     * 只走下半天（用户窗口）：上半天那几百项是从引导根表整段搬过来的
      * 共享内核页表 —— 动它们等于把内核自己的映射还进帧池。 */
     const u64 user_vpn2 = vm::USER_LIMIT >> 30;
     for (u64 vpn2 = 0; vpn2 < user_vpn2; ++vpn2) {
@@ -349,7 +346,17 @@ void free_user_pages(vm::Address_space& as) noexcept
         for (u64 vpn1 = 0; vpn1 < arch::Pte_per_table; ++vpn1) {
             const u64 l0 = arch::pte_load(l1_pa, vpn1);
             if (!arch::pte_is_valid(l0) || arch::pte_is_leaf(l0)) { continue; }
-            vm::free_frame(vm::Phys_addr{ arch::pte_pa(l0) });
+            const u64 l0_pa = arch::pte_pa(l0);
+
+            /* 先把这张 L0 里的叶帧还掉（先清 PTE 再还帧，避免悬挂），再还表本身 */
+            for (u64 vpn0 = 0; vpn0 < arch::Pte_per_table; ++vpn0) {
+                const u64 pte = arch::pte_load(l0_pa, vpn0);
+                if (!arch::pte_is_valid(pte) || !arch::pte_is_leaf(pte)) { continue; }
+                arch::pte_store(l0_pa, vpn0, 0);
+                const u64 pa = arch::pte_pa(pte);
+                if (pa != 0) { vm::free_frame(vm::Phys_addr{ pa }); }
+            }
+            vm::free_frame(vm::Phys_addr{ l0_pa });
         }
         vm::free_frame(vm::Phys_addr{ l1_pa });
     }
