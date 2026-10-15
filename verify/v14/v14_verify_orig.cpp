@@ -374,7 +374,11 @@ void check_out_of_scope_enosys() noexcept
         {  40, "mount" },        {  43, "statfs" },      {  45, "truncate" },
         {  46, "ftruncate" },    {  48, "faccessat" },   {  49, "chdir" },
         {  50, "fchdir" },       {  73, "ppoll" },       {  78, "readlinkat" },
-        {  98, "futex" },        { 101, "nanosleep" },   { 116, "syslog" },
+        /* ★ t10：`nanosleep(101)` **已从"范围外"移出** —— t8 的 F8 实测 `busybox sleep 1`
+         *   会以 exit 0 结束且**根本没睡**（ENOSYS）。那不是"范围外可以不管"，而是
+         *   "被用作节拍/门禁时静默假通过"。t10 按观测实现了它（v1 的做法：让出 + 看
+         *   `time` CSR），⇒ 它不再回 `-ENOSYS`，本清单把它移走并在文档里登记。 */
+        {  98, "futex" },        { 116, "syslog" },
         { 123, "sched_getaffinity" }, { 130, "tkill" },  { 131, "tgkill" },
         { 153, "times" },        { 163, "getrlimit" },   { 164, "setrlimit" },
         { 167, "prctl" },        { 179, "sysinfo" },     { 226, "mprotect" },
@@ -394,7 +398,7 @@ void check_out_of_scope_enosys() noexcept
             ++g_fails;
         }
     }
-    mark("范围外 28 个编号全部 ==-ENOSYS", bad == 0, bad);
+    mark("范围外 27 个编号全部 ==-ENOSYS", bad == 0, bad);
 }
 
 /* ---------------- Deny 三态 / 未知编号 ---------------- */
