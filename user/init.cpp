@@ -436,6 +436,31 @@ extern "C" void _start(long argc, char** argv) noexcept
         usr::write_str("\n");
     }
 
+    /* ---- ★ V14/B6：一个**基础 applet**（不是 sh 的内建）----
+     * `busybox uname -m` 会把 argv 分派到 `uname` applet ⇒ 走我们新实现的
+     * `uname(160)`（合成视图），输出 `riscv64`。
+     * 与上一条的区别：上一条只到 `sh` 的内建 `echo`，这一条**真的换了 applet**。 */
+    {
+        usr::write_str("busybox: 现在跑 applet `uname -m` ->\n");
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char c0[] = "busybox";
+            static char c1[] = "uname";
+            static char c2[] = "-m";
+            static char* cav[4] = { c0, c1, c2, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(cav), 0, 0);
+            usr::write_str("busybox: applet execve FAILED\n");
+            (void)usr::sys1(usr::Nr_exit, 5);
+        }
+        u64 ast = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&ast), 0, 0);
+        usr::write_str("busybox: applet uname child exit=");
+        usr::write_num((ast >> 8) & 0xFF);
+        usr::write_str("\n");
+    }
+
     (void)usr::sys1(usr::Nr_exit, 0);
     for (;;) { }
 }

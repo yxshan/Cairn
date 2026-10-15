@@ -265,6 +265,12 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ 静态 busybox 没有被 execve（V14/B6 的最小判据）"; ok=0; }; \
 	grep -q 'hi-from-busybox-sh' $(BUILD)/run.log \
 	  || { echo "  ✗ busybox sh -c 'echo' 没有输出（V14/B6）"; ok=0; }; \
+	grep -q 'busybox: 现在跑 applet' $(BUILD)/run.log \
+	  || { echo "  ✗ 没有跑 busybox 的基础 applet（V14/B6 的后半句）"; ok=0; }; \
+	grep -q '^riscv64' $(BUILD)/run.log \
+	  || { echo "  ✗ busybox 的 uname applet 没有输出 riscv64（uname(160) 没生效）"; ok=0; }; \
+	grep -q 'busybox: applet uname child exit=0' $(BUILD)/run.log \
+	  || { echo "  ✗ busybox 的 applet 没有以 0 退出"; ok=0; }; \
 	grep -q 'file: read' $(BUILD)/run.log || { echo "  ✗ 用户程序没有读文件"; ok=0; }; \
 	grep -q 'pipe: read' $(BUILD)/run.log || { echo "  ✗ 管道没通"; ok=0; }; \
 	grep -q 'fdpass: child read the file it never opened' $(BUILD)/run.log \
