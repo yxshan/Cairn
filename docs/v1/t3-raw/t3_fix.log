@@ -1,0 +1,284 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe0802048ee
+[m0] satp = 0x800000000008022d
+[m0] stvec = 0xffffffe08020a2c0
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=564 free=130508 (kernel_end=0x80234000)
+[m0] alloc/free 256 frames -> free=130508 (expect 130508)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x80234000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块有效，**这是第 5 次开机**
+[m0] blk: 已写回；下次开机应当是第 6 次
+[m0] blk OK
+[m0] fs: initramfs 27088 bytes, 5 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x103a8
+[probe] ecall nr=64 x2=0x23fc0 x5=0x0
+hello from U-mode
+[probe] ecall nr=64 x2=0x23fc0 x5=0x102fb
+1[probe] ecall nr=64 x2=0x23fc0 x5=0x102fb
+ MiB
+[probe] ecall nr=222 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=215 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=64 x2=0x23fc0 x5=0x102fb
+16[probe] ecall nr=64 x2=0x23fc0 x5=0x102fb
+ MiB
+[probe] ecall nr=222 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=215 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=64 x2=0x23fc0 x5=0x102fb
+16[probe] ecall nr=64 x2=0x23fc0 x5=0x102fb
+ MiB
+[probe] ecall nr=222 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=215 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=214 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=214 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=214 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=214 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=222 x2=0x23fc0 x5=0x102fb
+[probe] ecall nr=64 x2=0x23fc0 x5=0x102fb
+memtest OK
+[probe] ecall nr=93 x2=0x23fc0 x5=0x102fb
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 9880 bytes, entry=0x105be end=0x112d2
+[probe] ecall nr=199 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[probe] ecall nr=220 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[probe] ecall nr=57 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[probe] ecall nr=56 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[probe] ecall nr=211 x2=0x23f20 x5=0x217000
+[probe] ecall nr=260 x2=0x23f20 x5=0x217000
+[probe] ecall nr=57 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[probe] ecall nr=212 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[probe] ecall nr=63 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[probe] ecall nr=64 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+fdpass: child read the file it never opened: "[probe] ecall nr=64 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+hello from the initramfs[probe] ecall nr=64 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+"
+[probe] ecall nr=93 x2=0x23f20 x5=0x1f1e1d1c1b1a1918
+[m0] user: exit(0), ecalls=33, exceptions=0
+[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+fdpass: parent sent fd [probe] ecall nr=64 x2=0x23f20 x5=0x217000
+3[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+, child exit=[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+0[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+
+[probe] ecall nr=220 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=129 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=260 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[m0] sig: pid=2 terminated by signal 15 (default action)
+[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+sig1: reaped=[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+2[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+ status=[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+15[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+ -> KILLED BY SIGTERM
+[probe] ecall nr=220 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=134 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=129 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=260 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+sig2: child survived SIG_IGN
+[probe] ecall nr=93 x2=0x23ee0 x5=0x217000
+[m0] user: exit(0), ecalls=62, exceptions=0
+[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+sig2: parent reaped, status=[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+0[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+ -> SURVIVED
+[probe] ecall nr=220 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=134 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=129 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=260 x2=0x23ee0 x5=0x217000
+[m0] sig: pid=2 -> handler 0x10000 (sig 12, restorer 0x100c4)
+[probe] ecall nr=64 x2=0x23da0 x5=0x217000
+sig3: **handler ran**, sig=[probe] ecall nr=64 x2=0x23da0 x5=0x217000
+12[probe] ecall nr=64 x2=0x23da0 x5=0x217000
+
+[probe] ecall nr=139 x2=0x23dd0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=124 x2=0x23ee0 x5=0x217000
+[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+sig3: child continued AFTER the handler
+[probe] ecall nr=93 x2=0x23ee0 x5=0x217000
+[m0] user: exit(0), ecalls=89, exceptions=0
+[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+sig3: status=[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+0[probe] ecall nr=64 x2=0x23ee0 x5=0x217000
+
+[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+init: start
+[probe] ecall nr=59 x2=0x23f20 x5=0x217000
+[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+[probe] ecall nr=63 x2=0x23f20 x5=0x217000
+[probe] ecall nr=63 x2=0x23f20 x5=0x217000
+[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+pipe: read "[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+through the pipe[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+" ([probe] ecall nr=64 x2=0x23f20 x5=0x217000
+16[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+ bytes)
+[probe] ecall nr=63 x2=0x23f20 x5=0x217000
+[probe] ecall nr=57 x2=0x23f20 x5=0x217000
+[probe] ecall nr=57 x2=0x23f20 x5=0x217000
+[probe] ecall nr=56 x2=0x23f20 x5=0x217000
+[probe] ecall nr=63 x2=0x23f20 x5=0x217000
+[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+file: read "[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+hello from the initramfs[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+"
+[probe] ecall nr=63 x2=0x23f20 x5=0x217000
+[probe] ecall nr=57 x2=0x23f20 x5=0x217000
+[probe] ecall nr=220 x2=0x23f20 x5=0x217000
+[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+parent: wait4
+[probe] ecall nr=260 x2=0x23f20 x5=0x217000
+[probe] ecall nr=64 x2=0x23f20 x5=0x6f686000
+child: execve
+[probe] ecall nr=221 x2=0x23f20 x5=0x76636578652d6d6f
+[probe] ecall nr=64 x2=0x23fb0 x5=0x76636578652d6d6f
+echo: hello from exec
+[probe] ecall nr=64 x2=0x23fb0 x5=0x76636578652d6d6f
+echo: argv =[probe] ecall nr=64 x2=0x23fb0 x5=0x76636578652d6d6f
+ [probe] ecall nr=64 x2=0x23fb0 x5=0x76636578652d6d6f
+echo[probe] ecall nr=64 x2=0x23fb0 x5=0x76636578652d6d6f
+ [probe] ecall nr=64 x2=0x23fb0 x5=0x76636578652d6d6f
+hello-from-execve[probe] ecall nr=64 x2=0x23fb0 x5=0x76636578652d6d6f
+
+[probe] ecall nr=93 x2=0x23fb0 x5=0x76636578652d6d6f
+[m0] user: exit(7), ecalls=125, exceptions=0
+[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+parent: reaped=[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+2[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+ code=[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+7[probe] ecall nr=64 x2=0x23f20 x5=0x217000
+
+[probe] ecall nr=93 x2=0x23f20 x5=0x217000
+[m0] user: exit(0), ecalls=131, exceptions=0
+[m0] init: pid=1 exit=0
+qemu-system-riscv64: terminating on signal 15 from pid 46359 (<unknown process>)
