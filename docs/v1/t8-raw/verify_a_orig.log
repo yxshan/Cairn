@@ -1,0 +1,281 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe080204b72
+[m0] satp = 0x8000000000080354
+[m0] stvec = 0xffffffe08020b350
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=859 free=130213 (kernel_end=0x8035b000)
+[m0] alloc/free 256 frames -> free=130213 (expect 130213)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x8035b000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=20 (was 9), ticks=4
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1066800 bytes, 9 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+hello from U-mode
+1 MiB
+16 MiB
+128 MiB
+memtest OK
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 30000 bytes, entry=0x10068 end=0x16000
+V14V: ==== verifier t8 独立探针开始（探针 A-orig：与 A 第 1 次运行逐句相同的序列（追那次 panic））====
+V14V PASS getpid(/init)==1 = 1
+V14V PASS getppid(/init)==0（init 没有父进程） = 0
+V14V PASS set_tid_address()==getpid 且 !=0 = 1
+V14V PASS getcwd(8) 返回 buf 指针 = 17038680
+V14V PASS getcwd 内容是 "/" = 0
+V14V PASS getcwd 不越界写（NUL 之后不动） = 90
+V14V PASS getcwd(size=1)==-ERANGE = -34
+V14V PASS getcwd(buf=NULL)==-EINVAL = -22
+V14V PASS getcwd(内核地址)==-EFAULT = -14
+V14V PASS openat(/hello.txt)>=3 = 3
+V14V PASS fstat(file)==0 = 0
+V14V PASS fstat.st_size==25 = 25
+V14V PASS fstat.st_mode 是普通文件 = 33188
+V14V PASS fstat.st_nlink>=1 = 1
+V14V PASS fstat.st_dev!=0 = 1
+V14V PASS fstat.st_ino!=0 = 1066524
+V14V PASS fstat.st_blksize==4096 = 4096
+V14V PASS read(fd,5)==5 = 5
+V14V PASS read 的内容是 "hello" = 0
+V14V PASS lseek(SEEK_END)==25 = 0
+V14V PASS lseek(SEEK_END,-25)==0 = 0
+V14V PASS lseek(SEEK_CUR,+2)==2 = 0
+V14V PASS read 从新偏移读（SEEK_CUR 真的生效） = 2
+V14V PASS lseek(负偏移)==-EINVAL = 0
+V14V PASS lseek(whence=9)==-EINVAL = 0
+V14V PASS lseek(99)==-EBADF = 0
+V14V PASS fstat(fd,NULL)==-EFAULT = 0
+V14V PASS fstat(99)==-EBADF = 0
+V14V PASS fstat(2) 是字符设备 = 8576
+V14V PASS openat("/")>=3 = 4
+V14V PASS fstat(dir) 是目录 = 16877
+V14V PASS read(dir)==-EISDIR = 0
+V14V PASS lseek(dir)==-ESPIPE = 0
+V14V PASS read(fd, 内核地址)==-EFAULT = 0
+V14V PASS read(fd, 未映射用户地址)==-EFAULT = 0
+V14V PASS read(fd, 合法缓冲)==4 = 0
+V14V PASS read(99)==-EBADF = 0
+V14V PASS write(只读文件 fd)==-EROFS = 0
+V14V PASS openat(不存在)==-ENOENT = 0
+V14V PASS openat(path=NULL)==-EFAULT = 0
+V14V PASS openat(path=内核地址)==-EFAULT = 0
+V14V PASS newfstatat(/hello.txt)==0 = 0
+V14V PASS newfstatat.st_size==25 = 25
+V14V PASS dup(fd)>=3 且 != fd = 4
+V14V PASS fcntl(F_GETFD)==0（初始无 CLOEXEC） = 0
+V14V PASS fcntl(F_SETFD,FD_CLOEXEC)==0 = 0
+V14V PASS fcntl(F_GETFD)==FD_CLOEXEC = 0
+V14V PASS dup 清 CLOEXEC = 5
+V14V PASS fcntl(F_DUPFD,10)>=10 = 10
+V14V PASS fcntl(cmd=99)==-EINVAL = 0
+V14V PASS fcntl(99,F_GETFD)==-EBADF = 0
+V14V FAIL dup 共享文件偏移（POSIX ⇒ 第二个 read 从偏移 3 起） = 3
+V14V PASS pipe2()==0 = 0
+V14V PASS dup3(old==new)==-EINVAL = 0
+V14V PASS dup3(坏 flags)==-EINVAL = 0
+V14V PASS dup3(99)==-EBADF = 0
+V14V PASS dup3(pipe_w,1)==1（0/1/2 可被覆盖） = 1
+V14V PASS 写 fd1 进了管道（15 字节） = 15
+V14V PASS 从管道读回 15 字节 = 15
+V14V PASS 管道内容一致（首 V / 尾 7） = 0
+V14V PASS close(1)==0（0/1/2 也是合法 fd） = 0
+V14V: fd1 已 close ⇒ 下面这行进控制台（回落语义）
+V14V PASS dup3(...,O_CLOEXEC)==5 = 5
+V14V PASS dup3 记下了 CLOEXEC = 0
+V14V PASS ioctl(fd2,TCGETS)==0 = 0
+V14V PASS TCGETS 的 c_lflag==0x800B(ICANON|ECHO|ISIG|IEXTEN) = 32779
+V14V PASS ioctl(TIOCGWINSZ)==0 = 0
+V14V PASS TIOCGWINSZ = 24x80 = 24
+[m0] ioctl: fd=2 req=0x1234 -> ENOTTY
+V14V PASS ioctl(未知 req)==-ENOTTY = 0
+V14V PASS ioctl(99,TCGETS)==-EBADF = 0
+V14V PASS ioctl(fd2,TCGETS,NULL)==-EFAULT = 0
+V14V PASS ioctl(fd2,TCSETS,用户缓冲)==0（v1 接受） = 0
+V14V PASS readv 三段累计 9 = 9
+V14V PASS readv 逐段填对（p="he",q="llo",s=" fro"） = 0
+V14V PASS readv(iovcnt=0)==0 = 0
+V14V PASS readv(iovcnt=9)==-EINVAL = 0
+V14V-wv-two
+V14V PASS writev 两段累计 12 = 12
+V14V PASS clock_gettime(MONOTONIC)==0 = 0
+V14V PASS clock_gettime 的 nsec<1e9 = 588355000
+V14V PASS clock_gettime 单调不减 = 34000
+V14V PASS clock_gettime(REALTIME)==0 = 0
+V14V PASS clock_gettime(BOOTTIME=7)==0 = 0
+V14V PASS clock_gettime(clk=99)==-EINVAL = 0
+V14V PASS clock_gettime(NULL)==-EFAULT = 0
+V14V INFO clock_gettime(PROCESS_CPUTIME_ID=2)（文档只承诺 0/1/4/7） = -22
+V14V PASS uname()==0 = 0
+V14V PASS uname.sysname=="Linux" = 0
+V14V PASS uname.machine=="riscv64" = 0
+V14V PASS uname.nodename 非空 = 100
+V14V PASS uname.release 非空 = 49
+V14V PASS uname 无越界写（第 6 段之后仍是 0） = 0
+V14V PASS uname(NULL)==-EFAULT = 0
+V14V PASS prlimit64(NOFILE)==0 = 0
+V14V PASS prlimit64.NOFILE cur==max==32 = 32
+V14V PASS prlimit64.STACK == 64 页 * 4096 = 262144 = 262144
+V14V PASS prlimit64.CORE == 0 = 0
+V14V PASS prlimit64(new!=0)==-EPERM = 0
+V14V PASS prlimit64(pid=9999)==-ESRCH = 0
+V14V PASS prlimit64(old=NULL)==-EFAULT = 0
+[m0] user: ENOSYS nr=33 (?)
+[m0] user: ENOSYS nr=34 (?)
+[m0] user: ENOSYS nr=35 (?)
+[m0] user: ENOSYS nr=36 (?)
+[m0] user: ENOSYS nr=37 (?)
+[m0] user: ENOSYS nr=39 (?)
+[m0] user: ENOSYS nr=40 (?)
+[m0] user: ENOSYS nr=43 (?)
+[m0] user: ENOSYS nr=45 (?)
+[m0] user: ENOSYS nr=46 (?)
+[m0] user: ENOSYS nr=48 (faccessat)
+[m0] user: ENOSYS nr=49 (?)
+[m0] user: ENOSYS nr=50 (?)
+[m0] user: ENOSYS nr=73 (ppoll)
+[m0] user: ENOSYS nr=78 (readlinkat)
+[m0] user: ENOSYS nr=98 (futex)
+[m0] user: ENOSYS nr=101 (nanosleep)
+[m0] user: ENOSYS nr=116 (syslog)
+[m0] user: ENOSYS nr=123 (sched_getaffinity)
+[m0] user: ENOSYS nr=130 (tkill)
+[m0] user: ENOSYS nr=131 (tgkill)
+[m0] user: ENOSYS nr=153 (times)
+[m0] user: ENOSYS nr=163 (getrlimit)
+[m0] user: ENOSYS nr=164 (setrlimit)
+[m0] user: ENOSYS nr=167 (prctl)
+[m0] user: ENOSYS nr=179 (sysinfo)
+[m0] user: ENOSYS nr=226 (mprotect)
+[m0] user: ENOSYS nr=276 (renameat2)
+V14V PASS 范围外 28 个编号全部 ==-ENOSYS = 0
+V14V PASS setuid(146)==-EPERM（不是 -ENOSYS） = 0
+V14V PASS umask(166)==-EPERM = 0
+[m0] user: ENOSYS nr=174 (getuid)
+V14V PASS getuid(174)==-ENOSYS（合成视图待裁决） = 0
+[m0] user: ENOSYS nr=176 (getgid)
+V14V PASS getgid(176)==-ENOSYS = 0
+[m0] user: ENOSYS nr=9999 (?)
+V14V PASS 未知编号 9999==-ENOSYS = 0
+[m0] user: ENOSYS nr=1234 (?)
+V14V PASS 未知编号 1234==-ENOSYS = 0
+V14V INFO openat(/hello.txt, O_WRONLY) 的返回 = 3
+V14V INFO O_WRONLY 打开的 fd 上 write 的返回（-30=-EROFS） = -30
+V14V PASS O_WRONLY 打开已存在文件后**写不会成功**（不假成功） = -30
+V14V INFO openat(/hello.txt, O_WRONLY|O_TRUNC) 的返回 = 3
+V14V INFO openat(/v14v-new, O_WRONLY|O_CREAT) 的返回 = -2
+V14V PASS O_CREAT 不假成功（回错误码） = -2
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+EXCEPTION scause=0xf stval=0x0 sepc=0xac1d8 spp=0
+PANIC: unhandled exception in S-mode
+qemu-system-riscv64: terminating on signal 15 from pid 16044 (<unknown process>)

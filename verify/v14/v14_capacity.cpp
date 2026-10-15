@@ -1,0 +1,85 @@
+/* ★ verifier t8：`clone` 的**容量/泄漏**探针（独立于 t6 的任何测试）。
+ *
+ * 动机（读源码得到的假设，这里要实测）：`src/tcb/tcb.cpp:21-23` 写着
+ *   「槽位要到 `tcb::destroy`（`sched::run_all` 的收尾）才回收，所以**已死的执行体
+ *     仍占槽位**」—— 而 `sched::run_all` 的一次收尾发生在**整轮用户态测试结束之后**。
+ *   `t6` 把 `Max_tcbs` 从 8 提到 32 是为了让 busybox 那次 fork 不再静默 `-EAGAIN`，
+ *   但**没有让槽位可复用**。
+ *
+ * 这条探针回答两个可量化的问题：
+ *   ① 第一次 `clone` 失败发生在第几次？（= 本次运行里**还剩下多少** fork 预算）
+ *   ② 失败是不是**静默**的（只看返回值，不看日志）？
+ *
+ * 输出：`V14CAP first_fail_at=N err=E` / `V14CAP total_ok=N`
+ * ⚠️ 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）。 */
+
+#include "sys.hpp"
+
+namespace {
+
+void es(const char* s) noexcept
+{
+    u64 n = 0;
+    while (s[n] != 0) { ++n; }
+    (void)usr::sys3(usr::Nr_write, 2, reinterpret_cast<u64>(s), n);
+}
+
+void en(i64 v) noexcept
+{
+    char buf[24] = {};
+    unsigned k = 0;
+    u64 u = (v < 0) ? static_cast<u64>(-v) : static_cast<u64>(v);
+    if (v < 0) { buf[k++] = '-'; }
+    if (u == 0) { buf[k++] = '0'; }
+    char tmp[24] = {};
+    unsigned t = 0;
+    while (u > 0) { tmp[t++] = static_cast<char>('0' + (u % 10)); u /= 10; }
+    while (t > 0) { buf[k++] = tmp[--t]; }
+    (void)usr::sys3(usr::Nr_write, 2, reinterpret_cast<u64>(buf), k);
+}
+
+} // namespace
+
+extern "C" void _start(long argc, char** argv) noexcept
+{
+    (void)argc;
+    (void)argv;
+    es("V14CAP: 开始数 clone 容量（PID 1 视角；每轮 clone 后立刻 wait4 回收进程）\n");
+
+    int ok = 0;
+    int first_fail_at = -1;
+    i64 first_fail_err = 0;
+
+    for (int i = 0; i < 200; ++i) {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid < 0) {
+            first_fail_at = ok;
+            first_fail_err = kid;
+            es("V14CAP first_fail_at=");
+            en(first_fail_at);
+            es(" err=");
+            en(first_fail_err);
+            es("\n");
+            break;
+        }
+        if (kid == 0) {
+            (void)usr::sys1(usr::Nr_exit, 0);
+            for (;;) { }
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+        ++ok;
+        es("V14CAP ok=");
+        en(ok);
+        es("\n");
+    }
+
+    es("V14CAP total_ok=");
+    en(ok);
+    es(" first_fail_at=");
+    en(first_fail_at);
+    es(" DONE\n");
+    (void)usr::sys1(usr::Nr_exit, 0);
+    for (;;) { }
+}
