@@ -23,6 +23,27 @@ using Pid = lib::u32;
 inline constexpr Pid No_pid = 0;
 inline constexpr lib::usize Max_procs = 6;
 
+/* ★ **trap 栈的页数**（进程陷入内核后**实际使用**的那个栈）。
+ *
+ * 为什么不能是 1 页：`arch_trap_entry` 把 `sp` 放在 `ttop - 272`（`Trap_frame`），
+ * 之后 execve 路径的实测最深调用链是
+ *   `arch_trap_entry` 272 + `arch_dispatch_trap` 16 + `on_user_ecall` 2432 +
+ *   `exec_into` 1584 + `vm::load_elf` 256 + `vm::alloc_frame` 16 = **4576 B**，
+ * 而 1 页只有 `4096 B` ⇒ execve 期间会**越界 480 B**、写穿 trap 栈页，
+ * 落进它下面那一物理相邻帧（可能是页表帧、别的进程的栈）。2 页 ⇒ 8192 B（余量 3616 B）。
+ * `exec_into` 里另有**水位自检**（KASSERT），把"够不够"变成每次 execve 都查的不变式。
+ *
+ * 另一个约束：这几页必须**物理连续**（入口按 VA 连续递减压栈，直映射是恒等的），
+ * 所以分配一律走 `vm::alloc_frame_run`，不能逐帧 `alloc_frame`。 */
+inline constexpr lib::usize Trap_stack_pages = 2;
+
+/* 一个进程的 trap 栈栈顶（direct-map VA）。
+ * `arch_enter_user` 要求帧放在 `trap_stack_top(...) - 272`（`sizeof(Trap_frame)`）处。 */
+[[nodiscard]] inline lib::u64 trap_stack_top(vm::Phys_addr base) noexcept
+{
+    return vm::direct_kva(base.raw) + Trap_stack_pages * vm::PAGE_SIZE;
+}
+
 enum class State : lib::u8 { Unused = 0, Live, Zombie };
 
 /* 按值取的快照（F10：不把裸指针放出模块）。 */
@@ -133,7 +154,11 @@ void set_blocked(Pid pid, lib::u32 set, lib::u32 how) noexcept;
 [[nodiscard]] lib::Result<vm::Address_space, vm::Map_err>
 copy_user_pages(vm::Address_space const& src) noexcept;
 
-/* 释放一个进程地址空间的**用户半边**所占的帧。 */
+/* 释放一个进程地址空间的**用户半边**所占的帧（叶帧 + `L1`/`L0` 中间表 + 根表）。
+ *
+ * ⚠️ 调用方必须保证 `as` **不是当前 `satp`** —— 根表也会被归还。
+ * 典型调用点：`reap`（僵尸进程）、`exec_into`（换掉的那个旧空间，先装新 `satp`）、
+ * `abandon`（登记了但从未开始运行的进程）。 */
 void free_user_pages(vm::Address_space& as) noexcept;
 
 /* ---- 生命周期 ---- */
@@ -141,6 +166,12 @@ void free_user_pages(vm::Address_space& as) noexcept;
 void mark_zombie(Pid pid, lib::u64 code) noexcept;
 [[nodiscard]] lib::Optional<Pid> find_zombie_child(Pid parent) noexcept;
 void reap(Pid pid) noexcept;
+
+/* 丢弃一个**已登记但从未开始运行**的进程（`sched::spawn` 失败时的收尾）：
+ * 归还它的地址空间与 trap 栈、清掉进程记录，并把**父进程**空间里那份
+ * `Cap<Process,…>` 也释放掉。不做这一步的话 pid 槽位、地址空间、trap 栈与
+ * 父进程的能力槽会**永久**泄漏，而且 `has_children` 恒为真 ⇒ 父进程的 `wait4` 永远等下去。 */
+void abandon(Pid pid) noexcept;
 
 } // namespace kernel::proc
 

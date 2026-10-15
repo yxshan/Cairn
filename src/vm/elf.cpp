@@ -28,6 +28,14 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
         if (!in_user_window(s.vaddr) || !in_user_window(s.vaddr + s.memsz - 1)) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Out_of_window) };
         }
+        /* ★★ **镜像不得压到用户栈窗口。**
+         *    用户栈固定在 `[USER_STACK_BASE, USER_STACK_BASE + USER_STACK_PAGES*PAGE_SIZE)`；
+         *    装载按页取整，所以判据是"段末端**向上取整**后不超过 `USER_STACK_BASE`"。
+         *    少了这条检查会怎样（实测过）：段先占掉栈窗的那几页，随后 `map_user_stack`
+         *    必然失败，`execve` 只回一个 `-ENOEXEC` —— 用户侧完全看不出原因。 */
+        if (align_up_page(s.vaddr + s.memsz) > USER_STACK_BASE) {
+            return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Image_overlaps_stack) };
+        }
         /* 段按 vaddr 递增，且**不得重叠** —— 否则后一个会覆盖前一个的映射 */
         if (s.vaddr < prev_end) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Overlap) };

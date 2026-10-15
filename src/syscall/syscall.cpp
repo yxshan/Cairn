@@ -1,4 +1,5 @@
 #include <kernel/arch/mem.hpp>
+#include <kernel/lib/assert.hpp>
 #include <kernel/lib/console.hpp>
 #include <kernel/sched/sched.hpp>
 #include <kernel/fs/fs.hpp>
@@ -119,13 +120,19 @@ struct Arg_list {
         env_ptr[i] = sp;
     }
 
-    /* ② 指针数组 + argc，整体 16 字节对齐 */
+    /* ② 指针数组 + argc，整体 16 字节对齐。
+     *
+     * ★ **不再留"16 字节余量"**（原来这里是 `sp - slots*8 - 16`）。那段代码最初是为了
+     *   躲开一个现象：「入口的 `sp` 比 `&argc` 高 16 字节（根因未定）」，于是程序的
+     *   自己的栈帧会压掉 `argc` / `argv[0]` 两个 slot。
+     *   现在根因已定（t4：`arch_trap_entry` 在保存 `x5` **之前**就把它当临时寄存器用，
+     *   把用户的 `t0` 踩成了"陷入时的用户 sp"），当时看到的"高 16 字节"是**测量假象**：
+     *   那是在 `_start` 的序言之后读 `sp`，把自己的栈帧算了进去。
+     *   帧里的 `x[2]` 一直是准确的 `base`（`a1` 也一直对），所以这里本来就不需要余量。
+     *   —— 去掉它才能让"参数块就压在当前 `sp` 上、程序的帧往下长"这个不变量**可判别**：
+     *   若哪天入口 `sp` 再偏，argv 门禁会立刻炸，而不是被这 16 字节悄悄吃掉。 */
     const lib::u64 slots = 1 + args.count + 1 + envs.count + 1;
-    /* ★ **在 `argc` 之下留 16 字节余量。**
-     * 实测：入口的 `sp` 比 `&argc` 高 16 字节（根因未定），于是程序自己的栈帧
-     * 会压掉 `argc` 与 `argv[0]` 两个 slot —— 症状是 `argv[1]` 正确而 `argv[0]` 是乱码。
-     * 留出余量后，即使存在这个偏移，参数块也不再被破坏。 */
-    const lib::u64 base = (sp - slots * 8 - 16) & ~0xFull;
+    const lib::u64 base = (sp - slots * 8) & ~0xFull;
     lib::u64 at = base;
 
     lib::u8 w[8]{};
@@ -190,13 +197,41 @@ void read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[48]) noexcept
     if (!fresh.has_value()) { return false; }
 
     const auto loaded = vm::load_elf(fresh.value(), img);
-    if (!loaded.has_value()) { return false; }
+    if (!loaded.has_value()) {
+        /* ★ **明确报出原因**。原来这里静默 `return false` ⇒ `execve` 只回 -ENOEXEC，
+         *   从用户侧根本看不出是"镜像末端压到了用户栈窗口"还是别的。
+         *   同时把这份**半装好**的地址空间还回去（不还就是每次失败泄漏一整张 AS）。 */
+        lib::kprintf("[m0] execve: ELF 装载失败 err=%u（镜像末端必须 <= USER_STACK_BASE=0x%x）\n",
+                     static_cast<unsigned long>(static_cast<unsigned>(loaded.error())),
+                     static_cast<unsigned long>(vm::USER_STACK_BASE));
+        proc::free_user_pages(fresh.value());
+        return false;
+    }
 
     const auto stop = vm::map_user_stack(fresh.value());
-    if (!stop.has_value()) { return false; }
+    if (!stop.has_value()) {
+        lib::kprintf("[m0] execve: 用户栈映射失败 err=%u\n",
+                     static_cast<unsigned long>(static_cast<unsigned>(stop.error())));
+        proc::free_user_pages(fresh.value());
+        return false;
+    }
 
-    /* 先释放**旧的**用户页（此刻 `satp` 还是旧的），再切过去 */
-    proc::free_user_pages(snap.value().as);
+    /* ★★ **内核栈水位自检（R2 的守门人）。**
+     *    `execve` 是内核里最深的一条调用链：到这里为止已经压了
+     *    `arch_trap_entry` 的 272 B 帧 + `arch_dispatch_trap` 16 B +
+     *    `on_user_ecall` 2432 B + 本函数的帧 —— 而 1 页 trap 栈只给 3824 B。
+     *    （实测：把 `Trap_stack_pages` 临时改回 1，这个断言立刻炸，
+     *      自检点上的 `sp` 比 trap 栈下界低 192 B；2 页时余量 3904 B。）
+     *    这不是"探测症状"，而是把"trap 栈够用"变成**每次 execve 都检查的不变式**：
+     *    真不够时立刻死在这里，而不是悄悄地改写下面那一帧（可能是页表）。 */
+    KASSERT(arch::read_sp() >= snap.value().frame_va + 272
+                                  - proc::Trap_stack_pages * vm::PAGE_SIZE);
+
+    /* ★ **先切 `satp`，再回收旧地址空间。**
+     *   `free_user_pages` 现在连旧空间的**根表**一起还回帧池（不还的话每个进程
+     *   永久泄漏 3 张页表帧，帧池前沿被抬高 ⇒ 下一个 clone 的 trap 栈地址漂移），
+     *   因此不能留下"`satp` 仍指向已归还的帧"这种窗口 —— 哪怕期间恰好不分配。 */
+    auto old_as = snap.value().as;
 
     auto s = snap.value();
     s.as = fresh.value();
@@ -205,6 +240,7 @@ void read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[48]) noexcept
     proc::update(me, s);
 
     vm::install_user_space(fresh.value());     // 切 satp（内核半张是克隆来的）
+    proc::free_user_pages(old_as);             // 旧空间（含它的根表）此刻已不在 satp 上
 
     f.sepc = loaded.value().entry;
     /* ★ B1：真的摆 argv/envp（原来这里写死 `argc = 0`） */
@@ -381,12 +417,14 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = static_cast<u64>(-12); break;                          // -ENOMEM
         }
 
-        /* 子进程的 trap 栈：帧放在**栈顶之下 272 字节** */
-        const auto tstack = vm::alloc_frame();
+        /* 子进程的 trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 272 字节。
+         * （1 页不够：execve 路径实测要 ≈4560 B，见 `proc.hpp` 的说明。） */
+        const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
         if (!tstack.has_value()) {
+            proc::free_user_pages(as.value());       // ★ 刚复制出来的地址空间不能泄漏
             f.x[10] = static_cast<u64>(-12); break;
         }
-        const u64 ttop     = vm::direct_kva(tstack.value().raw) + vm::PAGE_SIZE;
+        const u64 ttop     = proc::trap_stack_top(tstack.value());
         const u64 frame_va = ttop - 272;
 
         /* 把**当前帧**整份抄到子进程的 trap 栈上，再把 `a0` 改成 0 */
@@ -404,6 +442,9 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto cpid = proc::create_child(me, as.value(), s0.entry, s0.stack_top,
                                              frame_va, tstack.value().raw);
         if (cpid == proc::No_pid) {
+            /* 进程表满：把刚建的地址空间与 trap 栈还回去（登记本身也失败了，没有 dtor）。 */
+            proc::free_user_pages(as.value());
+            vm::free_frame_run(tstack.value(), proc::Trap_stack_pages);
             f.x[10] = static_cast<u64>(-11); break;
         }
 
@@ -411,6 +452,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
         const auto ent = sched::spawn(&user_entry_fn, "user");
         if (!ent.has_value()) {
+            /* ★★ **不能就这么 `break`**：子进程已经登记好了（pid 槽位、地址空间、
+             *   trap 栈、能力空间都建好了），直接返回会**永久**泄漏它们；
+             *   更糟的是 `has_children(me)` 恒为真 ⇒ 父进程的 `wait4` 会一直空转。
+             *   `abandon` 把这条路径上的东西全部收回来。 */
+            proc::abandon(cpid);
             f.x[10] = static_cast<u64>(-11); break;
         }
         proc::bind(ent.value(), cpid);

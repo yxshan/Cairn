@@ -320,6 +320,11 @@ copy_user_pages(vm::Address_space const& src) noexcept
     return lib::Result<vm::Address_space, vm::Map_err>{ out };
 }
 
+/* 回收**整张用户地址空间**：叶帧 + 页表帧 + 根表帧。
+ *
+ * ★★ 只回收叶是**不够的**：每次 `clone` 都会新建 1 张根表 + 1 个 L1 + 1 个 L0，
+ *    漏掉它们就是每个进程**永久泄漏 3 帧**（帧池前沿被顶高 ⇒ 下一个 `clone` 的
+ *    trap 栈地址漂移）。调用约束见头文件：`as` 不能是当前 `satp`。 */
 void free_user_pages(vm::Address_space& as) noexcept
 {
     for (u64 va = 0; va < vm::USER_LIMIT; va += vm::PAGE_SIZE) {
@@ -329,7 +334,49 @@ void free_user_pages(vm::Address_space& as) noexcept
         (void)vm::unmap(as, va);
         if (pa != 0) { vm::free_frame(vm::Phys_addr{ pa }); }
     }
+
+    const u64 root = as.root.raw;
+    if (root == 0) { return; }
+
+    /* 只回收**下半天**（用户窗口）的表。上半天那几百项是从引导根表整段搬过来的
+     * 共享内核页表 —— 动它们等于把内核自己的映射还进帧池。 */
+    const u64 user_vpn2 = vm::USER_LIMIT >> 30;
+    for (u64 vpn2 = 0; vpn2 < user_vpn2; ++vpn2) {
+        const u64 l1 = arch::pte_load(root, vpn2);
+        if (!arch::pte_is_valid(l1) || arch::pte_is_leaf(l1)) { continue; }
+        const u64 l1_pa = arch::pte_pa(l1);
+
+        for (u64 vpn1 = 0; vpn1 < arch::Pte_per_table; ++vpn1) {
+            const u64 l0 = arch::pte_load(l1_pa, vpn1);
+            if (!arch::pte_is_valid(l0) || arch::pte_is_leaf(l0)) { continue; }
+            vm::free_frame(vm::Phys_addr{ arch::pte_pa(l0) });
+        }
+        vm::free_frame(vm::Phys_addr{ l1_pa });
+    }
+    vm::free_frame(vm::Phys_addr{ root });
+
+    /* 置 0 ⇒ 之后任何对这个空间的误用都会走"没有根表"的错误路径，
+     * 而不是悄悄遍历已经归还的帧。 */
+    as.root = vm::Phys_addr{ 0 };
 }
+
+namespace {
+
+/* 释放一个进程**占用的全部资源**并清掉它的记录（地址空间 + trap 栈 + 能力 + fd）。
+ * `reap`（僵尸）与 `abandon`（未运行）共用同一条收尾路径。 */
+void release_process(Proc& p) noexcept
+{
+    free_user_pages(p.snap.as);
+    if (p.snap.trap_stack_pa != 0) {
+        vm::free_frame_run(vm::Phys_addr{ p.snap.trap_stack_pa }, Trap_stack_pages);
+    }
+    p.snap = Snapshot{};
+    p.caps.clear();          // 原地清空（不能用 `= Space{}`，栈装不下）
+    for (usize i = 0; i < Max_fds; ++i) { p.fds[i] = File_desc{}; }
+    p.used = false;
+}
+
+} // namespace
 
 void mark_zombie(Pid pid, u64 code) noexcept
 {
@@ -354,14 +401,24 @@ void reap(Pid pid) noexcept
 {
     auto* p = at(pid);
     if (p == nullptr || p->snap.state != State::Zombie) { return; }
-    free_user_pages(p->snap.as);
-    if (p->snap.trap_stack_pa != 0) {
-        vm::free_frame(vm::Phys_addr{ p->snap.trap_stack_pa });
-    }
-    p->snap = Snapshot{};
-    p->caps.clear();          // 原地清空（不能用 `= Space{}`，栈装不下）
-    for (usize i = 0; i < Max_fds; ++i) { p->fds[i] = File_desc{}; }
-    p->used = false;
+    release_process(*p);
+}
+
+void abandon(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    /* 只丢**还没跑起来**的那种（`Live` 且从未被 `bind` 到执行体）。
+     * 已经跑过的进程走 `mark_zombie` + `reap`。 */
+    if (p == nullptr || p->snap.state != State::Live) { return; }
+
+    const Pid parent = p->snap.parent;
+    const lib::Slot_id pc = p->snap.parent_cap;
+    release_process(*p);
+
+    /* 父进程空间里那份 `Cap<Process,…>`（用来 `kill`/`wait4` 子进程的）也要还 ——
+     * 不还的话每失败一次 `clone` 就吃掉父进程一个能力槽。 */
+    auto* par = at(parent);
+    if (par != nullptr && pc.index < cap::Slot_count) { (void)par->caps.release(pc); }
 }
 
 } // namespace kernel::proc

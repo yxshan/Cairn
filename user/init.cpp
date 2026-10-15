@@ -310,7 +310,13 @@ extern "C" void _start(long argc, char** argv) noexcept
         char* av[3] = { a0s, a1s, nullptr };
 
         /* 探针已取下（结论见 docs/v1/待完成清单.md §2.4） */
-        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/echo"),
+        /* ★ t6：先 execve 到 `/bin/chain`，由它**在同一个进程里**再 execve 一次到
+         *   `/bin/echo`（并把这里的 argv 原样转发）。
+         *   为什么不是直接 execve `/bin/echo`：trap 栈越界写的是 trap 栈页下面那一帧，
+         *   而那一帧只有在**本进程自己做过一次 execve、把它交出帧池之后**才可能变成
+         *   新地址空间的页表 —— 也就是只有"连续两次 execve"才真正压到那条路径。
+         *   见 `proc.hpp` 的 `Trap_stack_pages` 与 `user/chain.cpp`。 */
+        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/chain"),
                         reinterpret_cast<u64>(av), 0, 0);
         usr::write_str("child: execve FAILED\n");   // 成功的话不会到这里
         (void)usr::sys1(usr::Nr_exit, 2);

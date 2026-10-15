@@ -93,14 +93,33 @@ lib::Optional<Id> create(Entry entry, Exit_hook on_exit, const char* name) noexc
     return lib::Optional<Id>{ t.id };
 }
 
-void destroy(Id id) noexcept
+void release_stack(Id id) noexcept
 {
     auto* t = find(id);
     if (t == nullptr || t->state != State::Dead || t->stack_pa == 0) { return; }
     vm::free_frame(vm::Phys_addr{ t->stack_pa });
     t->stack_pa = 0;
+    /* ★ 状态**必须保持 `Dead`**：`sched::all_finished` 靠它判断整批结束；
+     *   记录留到 `destroy` 再置 `Unused`（那才是"槽位可以复用"的时刻）。 */
+}
+
+void destroy(Id id) noexcept
+{
+    auto* t = find(id);
+    if (t == nullptr || t->state != State::Dead) { return; }
+    /* 栈可能已经被 `release_stack` 提前还掉了 —— 那就只剩记录的复位。 */
+    if (t->stack_pa != 0) {
+        vm::free_frame(vm::Phys_addr{ t->stack_pa });
+        t->stack_pa = 0;
+    }
     t->entry = nullptr;
     t->on_exit = nullptr;
+    /* ★★ **槽位复用时必须清干净**：`user` 那一格是 pid（`proc` 借它存"我是谁"）。
+     *   不清的话，新执行体在 `proc::bind` 之前被问到"你是谁"会拿到**上一个进程的 pid**
+     *   —— 一旦切换发生在 `sched::spawn` 与 `proc::bind` 之间（抢占打开后就会），
+     *   那是一个**身份错乱**的窗口。 */
+    t->user = 0;
+    t->name = "";
     t->state = State::Unused;
     t->id = No_id;
 }

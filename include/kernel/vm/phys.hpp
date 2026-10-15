@@ -122,6 +122,17 @@ void init(Phys_addr reserved_end) noexcept;
 /* 取一个空闲帧。池空时返回空。 */
 [[nodiscard]] lib::Optional<Phys_addr> alloc_frame() noexcept;
 
+/* 取 **n 个物理连续**的空闲帧，返回**最低**那一帧的物理地址；找不到返回空。
+ *
+ * 为什么需要它：内核 trap 栈必须是**连续**的物理帧 —— 入口把 `sp` 设成"栈顶"之后，
+ * 所有压栈都按 VA 连续递减，而直映射是恒等的（`direct_kva(pa) = DIRECT_BASE + pa`），
+ * 所以只有连续的帧才拼得成一个可用的栈。
+ * `alloc_frame()` 逐帧取在有空洞时**不保证**连续性，故不能拿它凑栈。 */
+[[nodiscard]] lib::Optional<Phys_addr> alloc_frame_run(usize n) noexcept;
+
+/* 归还一个由 `alloc_frame_run` 取出的连续段。 */
+void free_frame_run(Phys_addr base, usize n) noexcept;
+
 /* 归还一帧。前置条件：`in_ram(pa)` 且页对齐（否则是编程错误 → `panic`）。
  *
  * ⚠️ **已知局限（V2 记录在案）**：帧池只有**一张**位图，因此它分不清

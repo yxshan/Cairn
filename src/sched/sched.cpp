@@ -43,6 +43,14 @@ void switch_away_if_possible() noexcept
      *   被恢复时**没有新的陷入**，只有这里能补救）。 */
     if (g_switch_hook != nullptr) { g_switch_hook(next); }
     tcb::switch_to(next);
+
+    /* ★★ **这一行是在"被换回来"的那个执行体里执行的**（`tcb_switch` 的返回点，
+     *    与上面的钩子同源）。此刻任何 `Dead` 执行体都确定**不在跑**，
+     *    它的内核栈可以立刻归还。不归还的话每个子进程的内核栈会占到整批结束 ——
+     *    帧池前沿每起一个子进程抬高 1 帧，下一个 `clone` 的 trap 栈地址跟着漂。 */
+    for (usize i = 0; i < g_count; ++i) {
+        if (tcb::state_of(g_ents[i]) == tcb::State::Dead) { tcb::release_stack(g_ents[i]); }
+    }
 }
 
 /* 执行体结束：已被 `tcb` 的蹦床标记为 Dead，**在这里**切走。

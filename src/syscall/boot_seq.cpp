@@ -277,10 +277,11 @@ struct User_run {
     const auto stop = vm::map_user_stack(as.value());
     if (!stop.has_value()) { return out; }
 
-    /* trap 栈：帧放在**栈顶之下 272 字节**（`arch_enter_user` 据此设 `sscratch`） */
-    const auto tstack = vm::alloc_frame();
+    /* trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 272 字节
+     * （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。 */
+    const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
     if (!tstack.has_value()) { return out; }
-    const u64 ttop     = vm::direct_kva(tstack.value().raw) + vm::PAGE_SIZE;
+    const u64 ttop     = proc::trap_stack_top(tstack.value());
     const u64 frame_va = ttop - 272;
 
     const u64 sstatus_user = (arch::read_sstatus() & ~(1ull << 8)) | (1ull << 5);   // SPP=0，SPIE=1

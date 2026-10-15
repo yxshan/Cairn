@@ -71,6 +71,13 @@ void mmio_write32(lib::u64 va, lib::u32 v) noexcept
 
 void fence_i() noexcept { asm volatile("fence.i" ::: "memory"); }
 
+lib::u64 read_sp() noexcept
+{
+    lib::u64 sp = 0;
+    asm volatile("mv %0, sp" : "=r"(sp));
+    return sp;
+}
+
 void copy_from_user(void* dst_bytes, lib::u64 uva, lib::usize n) noexcept
 {
     auto* const dst = static_cast<lib::u8*>(dst_bytes);

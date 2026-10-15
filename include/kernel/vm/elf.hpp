@@ -27,6 +27,7 @@ enum class Elf_err : lib::u8 {
     Out_of_window,    // 段的 vaddr 落在用户窗口之外
     Overlap,          // 段与段重叠
     Bad_align,        // vaddr 与 offset 的页内偏移不一致
+    Image_overlaps_stack,   // ★ 镜像末端会压到用户栈窗口（`>= USER_STACK_BASE`）
     No_frame,
     Map_failed,
 };

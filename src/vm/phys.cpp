@@ -39,6 +39,20 @@ lib::Optional<Phys_addr> alloc_frame() noexcept
     return lib::Optional<Phys_addr>{ frame_to_pa(frame.value()) };
 }
 
+lib::Optional<Phys_addr> alloc_frame_run(usize n) noexcept
+{
+    const auto first = g_used.take_run(n);
+    if (!first.has_value()) { return lib::Optional<Phys_addr>{}; }
+    return lib::Optional<Phys_addr>{ frame_to_pa(first.value()) };
+}
+
+void free_frame_run(Phys_addr base, usize n) noexcept
+{
+    for (usize i = 0; i < n; ++i) {
+        free_frame(Phys_addr{ base.raw + i * PAGE_SIZE });
+    }
+}
+
 void free_frame(Phys_addr pa) noexcept
 {
     KASSERT(in_ram(pa));

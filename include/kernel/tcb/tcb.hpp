@@ -38,8 +38,13 @@ void set_user_data(Id id, lib::u64 v) noexcept;
  * 由 `sched` 调用（`sched → tcb` ✓）。 */
 [[nodiscard]] lib::Optional<Id> create(Entry entry, Exit_hook on_exit, const char* name) noexcept;
 
-/* 回收一个已死的执行体（把栈帧还给 `vm`）。 */
+/* 回收一个已死的执行体（把栈帧还给 `vm`，并把槽位清干净以便复用）。 */
 void destroy(Id id) noexcept;
+
+/* 只把**已经切走**的已死执行体的栈帧还给 `vm`，记录保持 `Dead`。
+ * `sched` 在"被换回来"之后调用它 —— 这样死执行体的栈不用等到整批结束才归还，
+ * 帧池前沿不会被每一个子进程抬高。 */
+void release_stack(Id id) noexcept;
 
 [[nodiscard]] Id    current() noexcept;
 [[nodiscard]] State state_of(Id id) noexcept;

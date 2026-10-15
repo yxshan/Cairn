@@ -28,6 +28,12 @@ void pte_table_zero(lib::u64 table_pa) noexcept;
 void store_u64(lib::u64 va, lib::u64 value) noexcept;
 [[nodiscard]] lib::u64 load_u64(lib::u64 va) noexcept;
 
+/* ★ 读当前的栈指针。**唯一的用途是"内核栈水位自检"**（`syscall::exec_into`）：
+ *   `execve` 是最深的调用链；若 `sp` 落到本进程 trap 栈的下界之下，接下来每一次
+ *   压栈都会**静默**改写物理相邻的帧（可能是别人的页表）。读 `sp` 只能用汇编，
+ *   而汇编只允许出现在 `arch`（ADR-0015），所以它在这里。 */
+[[nodiscard]] lib::u64 read_sp() noexcept;
+
 /* 普通内存的小宽度存取（构造 virtqueue 描述符要用）。
  * 与 MMIO 的区别：这些走**可缓存**的普通内存，只经过直映射窗口。 */
 void store_u8(lib::u64 va, lib::u8 v) noexcept;

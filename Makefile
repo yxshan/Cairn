@@ -114,8 +114,9 @@ $(ELF): $(OBJS) linker.ld
 
 # ⚠️ 分两步、显式用 `$(LD)`：直接让 clang++ 链接会调**宿主的 ld**（Apple 的），
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
-# 三个用户程序走同一条流水线：编译 → riscv64-elf-ld → 内嵌进内核镜像
-USER_PROGS := memtest init echo ls
+# 用户程序走同一条流水线：编译 → riscv64-elf-ld → 内嵌进内核镜像
+# `chain` 是"同一进程连续 execve 两次"的最小载体（t6 的 trap 栈越界判据）。
+USER_PROGS := memtest init echo ls chain
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
 	$(LD) -T user/user.ld -nostdlib --no-relax -o $@ 	  $(BUILD)/user_$*.o $(BUILD)/user_rt.o
@@ -148,7 +149,7 @@ $(BUILD)/user/blob.S.o: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS
 # 内容来自**同一个**用户程序列表，所以"内核里内嵌的程序"与"initramfs 里的程序"
 # 不可能漂移 —— 这一点由下面那条 blob.S 的依赖关系保证。
 INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf \
-                   /bin/ls=$(BUILD)/user_ls.elf \
+                   /bin/ls=$(BUILD)/user_ls.elf /bin/chain=$(BUILD)/user_chain.elf \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt
 
 $(BUILD)/initramfs.cpio: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS))) user/hello.txt tools/mkcpio.py
@@ -231,6 +232,8 @@ test-l2: $(BIN) $(DISK)
 	grep -q 'echo: hello from exec' $(BUILD)/run.log || { echo "  ✗ exec 出来的程序没跑"; ok=0; }; \
 	grep -q 'echo: argv = echo hello-from-execve' $(BUILD)/run.log \
 	  || { echo "  ✗ exec 出来的程序 argv 不对（trap 入口踩了用户的 t0 ⇒ argv[0] 乱码）"; ok=0; }; \
+	grep -q 'chain: 第 1 个镜像' $(BUILD)/run.log \
+	  || { echo "  ✗ 同一进程的第 2 次 execve 没发生（trap 栈越界判据的前提）"; ok=0; }; \
 	grep -q 'file: read' $(BUILD)/run.log || { echo "  ✗ 用户程序没有读文件"; ok=0; }; \
 	grep -q 'pipe: read' $(BUILD)/run.log || { echo "  ✗ 管道没通"; ok=0; }; \
 	grep -q 'fdpass: child read the file it never opened' $(BUILD)/run.log \

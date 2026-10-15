@@ -6,8 +6,16 @@
  *     sstatus   → 偏移 264
  *     合计 272 B
  *
- * v1 单 hart 且不开用户态 ⇒ 陷入时我们已经在**内核栈**上，直接往当前栈上压帧即可，
- * 不需要 `sscratch` 换栈。V8 引入用户态后这里要改。*/
+ * **本文件处理的是"已经在用户态（U）之后"的陷入** —— V8 起用户态就是常态，
+ * 所以这里**必须**用 `sscratch` 换栈：U 陷入时 `sp` 是**用户的**栈，绝不能直接
+ * 往上压 `Trap_frame`（那会写进用户栈）。约定见下面 `arch_trap_entry` 的第一段：
+ *   · `sscratch` 在 S 模式期间恒为 **0**，在 U 模式期间是**本进程 trap 栈顶**
+ *     （`proc::trap_stack_top`，共 `proc::Trap_stack_pages` 页连续帧）；
+ *   · 每次换回/进入 U 态前重新写好它（`trap.S` 恢复段与 `arch_enter_user`）。
+ *
+ * trap 栈是**每个进程一份**（`proc` 的 `frame_va` / `trap_stack_pa`），
+ * 帧落在 `ttop - 272`；从 S 陷入（内核自己出错/时钟中断）时 `sscratch` 是 0，
+ * 走"第一次交换把 sp 变成 0、再换回来"那条路，用的是当前内核栈。*/
 
 .section .text, "ax"
 .globl arch_trap_entry
