@@ -229,6 +229,8 @@ test-l2: $(BIN) $(DISK)
 	grep -q 'memtest OK' $(BUILD)/run.log || { echo "  ✗ 内存系统调用判据未通过"; ok=0; }; \
 	grep -q 'child: execve' $(BUILD)/run.log || { echo "  ✗ 子进程没有 exec"; ok=0; }; \
 	grep -q 'echo: hello from exec' $(BUILD)/run.log || { echo "  ✗ exec 出来的程序没跑"; ok=0; }; \
+	grep -q 'echo: argv = echo hello-from-execve' $(BUILD)/run.log \
+	  || { echo "  ✗ exec 出来的程序 argv 不对（trap 入口踩了用户的 t0 ⇒ argv[0] 乱码）"; ok=0; }; \
 	grep -q 'file: read' $(BUILD)/run.log || { echo "  ✗ 用户程序没有读文件"; ok=0; }; \
 	grep -q 'pipe: read' $(BUILD)/run.log || { echo "  ✗ 管道没通"; ok=0; }; \
 	grep -q 'fdpass: child read the file it never opened' $(BUILD)/run.log \

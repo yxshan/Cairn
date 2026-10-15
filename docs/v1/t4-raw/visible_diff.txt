@@ -1,0 +1,12 @@
+105c105
+< [m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+---
+> [m0] sched: preemptive ok, switches=20 (was 9), ticks=4
+269c269
+< …B
+---
+> echo
+275c275
+< qemu-system-riscv64: terminating on signal 15 from pid 47557 (<unknown process>)
+---
+> qemu-system-riscv64: terminating on signal 15 from pid 55871 (<unknown process>)

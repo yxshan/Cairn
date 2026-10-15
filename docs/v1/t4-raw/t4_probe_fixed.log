@@ -1,0 +1,275 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe0802048ce
+[m0] satp = 0x800000000008022d
+[m0] stvec = 0xffffffe08020a300
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=564 free=130508 (kernel_end=0x80234000)
+[m0] alloc/free 256 frames -> free=130508 (expect 130508)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x80234000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=20 (was 9), ticks=4
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块有效，**这是第 2 次开机**
+[m0] blk: 已写回；下次开机应当是第 3 次
+[m0] blk OK
+[m0] fs: initramfs 27088 bytes, 5 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x103a8
+[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x0 free=130490
+hello from U-mode
+[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130490
+1[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130490
+ MiB
+[p] nr=222 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130490
+[p] nr=215 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130233
+[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130489
+16[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130489
+ MiB
+[p] nr=222 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130489
+[p] nr=215 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=126385
+[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130481
+16[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130481
+ MiB
+[p] nr=222 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130481
+[p] nr=215 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=126377
+[p] nr=214 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130473
+[p] nr=214 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130473
+[p] nr=214 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130457
+[p] nr=214 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130473
+[p] nr=222 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130473
+[p] nr=64 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130219
+memtest OK
+[p] nr=93 f=0xffffffe080244ef0 ts=0x80244000 x2=0x23fc0 x5=0x102fb free=130219
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 9880 bytes, entry=0x105be end=0x112d2
+[p] nr=199 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130215
+[p] nr=220 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130215
+[p] nr=57 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+[p] nr=56 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+[p] nr=211 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130204
+[p] nr=260 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130204
+[p] nr=57 f=0xffffffe080254ef0 ts=0x80254000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+[p] nr=212 f=0xffffffe080254ef0 ts=0x80254000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+[p] nr=63 f=0xffffffe080254ef0 ts=0x80254000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+[p] nr=64 f=0xffffffe080254ef0 ts=0x80254000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+fdpass: child read the file it never opened: "[p] nr=64 f=0xffffffe080254ef0 ts=0x80254000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+hello from the initramfs[p] nr=64 f=0xffffffe080254ef0 ts=0x80254000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+"
+[p] nr=93 f=0xffffffe080254ef0 ts=0x80254000 x2=0x23f20 x5=0x1f1e1d1c1b1a1918 free=130204
+[m0] user: exit(0), ecalls=33, exceptions=0
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130211
+fdpass: parent sent fd [p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130211
+3[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130211
+, child exit=[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130211
+0[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130211
+
+[p] nr=220 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130211
+[p] nr=129 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130200
+[p] nr=260 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130200
+[p] nr=124 f=0xffffffe080258ef0 ts=0x80258000 x2=0x23ee0 x5=0x217000 free=130200
+[m0] sig: pid=2 terminated by signal 15 (default action)
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130207
+sig1: reaped=[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130207
+2[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130207
+ status=[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130207
+15[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130207
+ -> KILLED BY SIGTERM
+[p] nr=220 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130207
+[p] nr=124 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=134 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=129 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=260 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=124 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[p] nr=64 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+sig2: child survived SIG_IGN
+[p] nr=93 f=0xffffffe08025cef0 ts=0x8025c000 x2=0x23ee0 x5=0x217000 free=130196
+[m0] user: exit(0), ecalls=62, exceptions=0
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130203
+sig2: parent reaped, status=[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130203
+0[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130203
+ -> SURVIVED
+[p] nr=220 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130203
+[p] nr=124 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=134 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=129 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=260 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130192
+[m0] sig: pid=2 -> handler 0x10000 (sig 12, restorer 0x100c4)
+[p] nr=64 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23da0 x5=0x217000 free=130192
+sig3: **handler ran**, sig=[p] nr=64 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23da0 x5=0x217000 free=130192
+12[p] nr=64 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23da0 x5=0x217000 free=130192
+
+[p] nr=139 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23dd0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=124 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[p] nr=64 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+sig3: child continued AFTER the handler
+[p] nr=93 f=0xffffffe080260ef0 ts=0x80260000 x2=0x23ee0 x5=0x217000 free=130192
+[m0] user: exit(0), ecalls=89, exceptions=0
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130199
+sig3: status=[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130199
+0[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23ee0 x5=0x217000 free=130199
+
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+init: start
+[p] nr=59 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=63 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=63 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+pipe: read "[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+through the pipe[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+" ([p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+16[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+ bytes)
+[p] nr=63 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=57 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=57 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=56 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=63 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+file: read "[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+hello from the initramfs[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+"
+[p] nr=63 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=57 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=220 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130199
+[p] nr=64 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130188
+parent: wait4
+[p] nr=260 f=0xffffffe080249ef0 ts=0x80249000 x2=0x23f20 x5=0x217000 free=130188
+[p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23f20 x5=0x6f686000 free=130188
+child: execve
+[p] nr=221 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23f20 x5=0x76636578652d6d6f free=130188
+[p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+echo: hello from exec
+[p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+echo: argv =[p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+ [p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+echo[p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+ [p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+hello-from-execve[p] nr=64 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+
+[p] nr=93 f=0xffffffe080264ef0 ts=0x80264000 x2=0x23fb0 x5=0x76636578652d6d6f free=130186
+[m0] user: exit(7), ecalls=125, exceptions=0
+qemu-system-riscv64: terminating on signal 15 from pid 55871 (<unknown process>)
