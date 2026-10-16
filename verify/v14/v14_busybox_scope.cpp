@@ -5,7 +5,7 @@
  * 这一条不能靠读代码（"没写 case"）来判 —— 这里是让 busybox 自己去撞：
  *   · 每个 applet 都必须以非 0 退出（不能假成功）；
  *   · 内核日志里要能看到对应的 `ENOSYS nr=…`（由外层脚本 grep 逐条核对）。
- * fork 预算：本探针最多 9 次 clone（`sched::Max_entities=16` 则 一批次只剩 15 次）。
+ * fork 预算：本探针最多 9 次 clone（`sched::Max_entities=16`，一批次只剩 15 次）。
 
  *
  * @resp    独立探针 C：范围外的调用必须失败（验收范围的一致性）—— fg/bg/jobs、rm -r/ln/truncate/mount 应回 ENOSYS。

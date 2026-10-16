@@ -1,6 +1,7 @@
 #include <kernel/fs/fs.hpp>
 
-/* overlay：initramfs 之上的可写覆盖层。
+/**
+ * @brief overlay：initramfs 之上的可写覆盖层。
  *
  * 形状有意做得极窄：32 个固定槽位，每个槽位自带 16 KiB 数据区，数据取自本文件里的
  * 静态池。这样做的两个理由：

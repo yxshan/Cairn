@@ -2,7 +2,7 @@
  * @brief 复核探针：把"嵌套 shell 里 `2>&1` 报 Bad file descriptor"那件事的
  * 责任面拆开：内核在连续两次 execve 之后，还把 dup 来的管道 fd 1 留着吗？
  * 全程没有 busybox，只有 /init 自己两次 exec（argv[1] = "1" / "2"）：
- *   引导实例：pipe2 则 fork 则 子进程 dup3(管道写端, 1, 0) 则 execve("/init", {"init","1"})
+ *   引导实例：pipe2，fork，子进程 dup3(管道写端, 1, 0)，execve("/init", {"init","1"})
  *   实例 "1"：报告 fd 1 的状态 + write(1)，再 execve("/init", {"init","2"})
  *   实例 "2"：再报告一次 fd 1 的状态
  * ⚠️ 用户程序不能有 .bss。

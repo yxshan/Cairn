@@ -3,10 +3,10 @@
  *
  * 为什么必须用"管道捕获"而不是"看输出"：我们的 fd 1 与 fd 2 都是控制台，
  * 所以 `2>&1` 成功与失败在串口上的样子一模一样（都看得见）。
- * 做法：父进程建管道 则 子进程 `dup3(管道写端 则 1)` 则 execve `busybox sh -c '<脚本>'`
- * 则 sh 的 stdout 进管道。于是：
- *   · `ls /nosuchfile 2>&1`：错误信息走 stderr，而 stderr 被 sh 复制成 stdout 则 进管道；
- *   · 对照 `ls /nosuchfile`（没有 2>&1）：错误信息留在 stderr 则 管道为空。
+ * 做法：父进程建管道，子进程 `dup3(管道写端，1)`，execve `busybox sh -c '<脚本>'`
+ *，sh 的 stdout 进管道。于是：
+ *   · `ls /nosuchfile 2>&1`：错误信息走 stderr，而 stderr 被 sh 复制成 stdout，进管道；
+ *   · 对照 `ls /nosuchfile`（没有 2>&1）：错误信息留在 stderr，管道为空。
  * 这一对判据互相证伪：只有 `dup3(1,2)` 真的成功时，第一条才有内容。
  *
  * （管道的 `read` 在 v1 是"空就回 0"而不是阻塞 —— B3-3 之前的已知行为，
@@ -107,7 +107,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     (void)argv;
     begin("探针 T13-REDIRECT：shell 的 `2>&1` 必须真的工作（G2）");
 
-    /* 1.  `2>&1`：stderr 被复制成 stdout 则 内容进管道 */
+    /* 1.  `2>&1`：stderr 被复制成 stdout，内容进管道 */
     static char cap1[512] = { ' ' };
     i64 st1 = 0;
     const u64 n1 = capture_sh("ls /nosuchfile 2>&1", cap1, sizeof(cap1), &st1);
@@ -118,7 +118,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     mark("`2>&1` 把 stderr 送进了 stdout（管道收到内容）", n1 > 0, static_cast<i64>(n1));
     mark("捕获到的内容提到那个不存在的名字", contains(cap1, "nosuchfile"), 0);
 
-    /* 2.  对照：没有 `2>&1` 则 错误留在 stderr（控制台）则 管道必须为空 */
+    /* 2.  对照：没有 `2>&1`，错误留在 stderr（控制台）则 管道必须为空 */
     static char cap2[512] = { ' ' };
     i64 st2 = 0;
     const u64 n2 = capture_sh("ls /nosuchfile", cap2, sizeof(cap2), &st2);

@@ -8,7 +8,8 @@
  *      回到被打断处（这一条只有蹦床页真的被映射才成立）；
  *   2. 三个顺带修复：`tkill(self)` 不再 -EPERM；fork 之后子进程第一次 `mmap`；
  *      管道槽位回收（连开十几条管道不再 -ENFILE）；
- *   3. 通道面：SIGPIPE（无读者写则默认动作终止，忽略后回 -EPIPE）、通道表满回 -ENFILE；
+ *   3. 通道面：写端没有读者时投 SIGPIPE（默认动作终止该进程，忽略之后 `write` 回 `-EPIPE`）；
+ *      通道表满时回 `-ENFILE`；
  *   4. 六条系统调用的成功与失败路径 errno，含 mprotect「子进程写只读页被 SIGSEGV 打死」；
  *
  * 另有一段：shell 特性（for / while / if-elif / 管道 while read / cd+pwd / trap）全部经

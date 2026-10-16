@@ -7,7 +7,7 @@
  *   · `wc -c` 必须是 25；`pwd` 必须是 "/"；`ls -l` 的权限段必须是 -rw-r--r--。
  * 这样"内核没 panic"与"busybox 真跑起来了"是两件事，后者有可判别的字节级判据。
  *
- * fork 预算：本探针最多 10 次 clone（`sched::Max_entities=16` 则 一批次只剩 15 次）。
+ * fork 预算：本探针最多 10 次 clone（`sched::Max_entities=16`，一批次只剩 15 次）。
  * 输出：`V14V PASS|FAIL|INFO ...` / 结尾 `V14V DONE checks=N fails=M`
 
  *
@@ -40,7 +40,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 s1 = run_sh("echo v14v-B-sh-ok");
     mark("busybox sh -c 'echo v14v-B-sh-ok' 退出码 0", s1 == 0, s1);
 
-    /* 2) uname -m 则 走 uname(160) */
+    /* 2) uname -m，走 uname(160) */
     const i64 u = run_busybox("uname", "-m", 0, 0);
     mark("busybox uname -m 退出码 0", u == 0, u);
 
@@ -52,19 +52,19 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 h = run_busybox("sha256sum", "/hello.txt", 0, 0);
     info("busybox sha256sum /hello.txt 退出码", h);
 
-    /* 5) wc -c 则 必须与主机上的 25 一致 */
+    /* 5) wc -c，必须与主机上的 25 一致 */
     const i64 w = run_busybox("wc", "-c", "/hello.txt", 0);
     mark("busybox wc -c /hello.txt 退出码 0", w == 0, w);
 
-    /* 6) pwd 则 走 getcwd(17) */
+    /* 6) pwd，走 getcwd(17) */
     const i64 p = run_busybox("pwd", 0, 0, 0);
     mark("busybox pwd 退出码 0", p == 0, p);
 
-    /* 7) ls -l 则 走 newfstatat / getdents64 */
+    /* 7) ls -l，走 newfstatat / getdents64 */
     const i64 l = run_busybox("ls", "-l", "/hello.txt", 0);
     mark("busybox ls -l /hello.txt 退出码 0", l == 0, l);
 
-    /* 8) head -c 5 则 读前 5 字节，输出必须是 "hello" */
+    /* 8) head -c 5，读前 5 字节，输出必须是 "hello" */
     const i64 hd = run_busybox("head", "-c", "5", "/hello.txt");
     mark("busybox head -c 5 /hello.txt 退出码 0", hd == 0, hd);
 

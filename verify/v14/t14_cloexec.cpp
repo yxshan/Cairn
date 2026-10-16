@@ -2,11 +2,11 @@
  * @brief 独立探针：`FD_CLOEXEC` 的兑现，以及"失败的 execve 不关 fd"这一条。
  *
  * 三格，全部用行为判定（不引用任何转述）：
- *   A. 置 `FD_CLOEXEC` 后 execve `/bin/cloexec` 则 被 exec 出来的新映像检查 fd 9：
+ *   A. 置 `FD_CLOEXEC` 后 execve `/bin/cloexec`，被 exec 出来的新映像检查 fd 9：
  *      必须 `-EBADF`（子进程 exit 0，日志里是 `cloexec: OK …`）。
- *   B. 判别力对照：同样 execve `/bin/cloexec`，但不置 `FD_CLOEXEC` 则 新映像必须看到
+ *   B. 判别力对照：同样 execve `/bin/cloexec`，但不置 `FD_CLOEXEC`，新映像必须看到
  *      fd 9 仍然存在（子进程 exit 1，日志里是 `cloexec: FAIL …`）。
- *      则 若 A、B 的结论相同，说明 `/bin/cloexec` 的判据是硬编码的，A 不能算证据。
+ *，若 A、B 的结论相同，说明 `/bin/cloexec` 的判据是硬编码的，A 不能算证据。
  *   C. 失败路径不关：在本进程置 `FD_CLOEXEC` 之后 execve 一个不存在的路径
  *      （必然失败、返回 -ENOENT）则 fd 9 必须原样还在（`F_GETFD` 仍带 CLOEXEC、还能读）。
  *      Linux 也是这么定义的：失败的 execve 不动 fd 表。

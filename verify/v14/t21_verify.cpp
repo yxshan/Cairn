@@ -2,18 +2,18 @@
  * @brief 独立验证：上一轮针对管道阻塞语义那六条要求的修复是否真的成立。
  *
  *  W1 慢生产者在真实 busybox sh 里必须拿到数据：
- *     `X=$(/bin/busybox sleep 1; echo abc); echo "S4=[$X]"` 则 `S4=[abc]`
+ *     `X=$(/bin/busybox sleep 1; echo abc); echo "S4=[$X]"`，`S4=[abc]`
  *  第 2 组：上一轮给的三条替代判据，加上"对旧上界不再不敏感"
  *  （写者延后 40000 次让出仍必须送到）：
- *     B1 写端已关 则 read 立刻回 0（并量耗时，必须是"立刻"不是超时档）
- *     B2 写端活 + 数据稍后到 则 read 必须等到数据
+ *     B1 写端已关，read 立刻回 0（并量耗时，必须是"立刻"不是超时档）
+ *     B2 写端活 + 数据稍后到，read 必须等到数据
  *     子项 3：写者延后 1000/5000/20000/40000 次让出，数据都必须送到
  *     （更早那一轮 40000 次会丢）
- *     B4 写端只在僵尸进程里 则 read 回 0（僵尸写端不算活写端）
- *  W3 单条 argv 超 1024 则 execve 必须回 -E2BIG(-7)（不是静默截断）—— 直接在父进程里试
+ *     B4 写端只在僵尸进程里，read 回 0（僵尸写端不算活写端）
+ *  W3 单条 argv 超 1024，execve 必须回 -E2BIG(-7)（不是静默截断）—— 直接在父进程里试
  *     （失败的 execve 不会替换映像，安全）
  *  W4 argv 条数：10 条必须原样送达；32 条被拒（可见的 -E2BIG，不是静默丢）
- *  W5 超时路径绝不回 0：写端活着但一直不写 则 read 必须回 -EAGAIN(-11)
+ *  W5 超时路径绝不回 0：写端活着但一直不写，read 必须回 -EAGAIN(-11)
  *     并在内核日志里留下那行超时说明（墙钟 30 秒，放最后做）
  * ⚠️ 用户程序不能有 .bss。
  *
@@ -168,7 +168,7 @@ extern "C" void _start(long argc, char** argv) noexcept
 
     /* ---- W2 三条判据 + 旧上界不再咬人 ---- */
     {
-        /* B1 写端已关 则 立刻 0 */
+        /* B1 写端已关，立刻 0 */
         u32 p[2] = { 0, 0 };
         if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) == 0) {
             (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
@@ -184,7 +184,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                  static_cast<i64>(dt));
             (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
         }
-        /* B2 写端活 + 数据稍后到 则 必须等到 */
+        /* B2 写端活 + 数据稍后到，必须等到 */
         {
             u32 q[2] = { 0, 0 };
             if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(q), 0) == 0) {
@@ -243,7 +243,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                 }
             }
         }
-        /* B4 僵尸写端 则 0 */
+        /* B4 僵尸写端，0 */
         {
             u32 z[2] = { 0, 0 };
             if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(z), 0) == 0) {
@@ -270,7 +270,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
     }
 
-    /* ---- W3 单条 argv 超 1024 则 -E2BIG ---- */
+    /* ---- W3 单条 argv 超 1024，-E2BIG ---- */
     {
         static char big[1120] = { 1 };
         for (unsigned i = 0; i < 1120; ++i) { big[i] = 'q'; }

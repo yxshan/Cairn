@@ -44,7 +44,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         mark("dup3 到 7 号 fd 成功", d3 == 7, d3);
         mark("dup3 共享偏移（7 号 fd 从偏移 3 读到 'l'）",
              r1 == 3 && r2 == 1 && b[0] == 'l', r2);
-        /* 反向：在 7 号上 lseek(SEEK_END) 则 原 fd 的 SEEK_CUR 也到 25 */
+        /* 反向：在 7 号上 lseek(SEEK_END)，原 fd 的 SEEK_CUR 也到 25 */
         (void)usr::sys3(usr::Nr_lseek, 7, 0, 2);
         const i64 pos = usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 1);
         mark("dup3 共享偏移（一边 lseek(END)，另一边 SEEK_CUR = 25）", pos == 25, pos);

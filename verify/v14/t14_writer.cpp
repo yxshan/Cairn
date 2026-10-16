@@ -6,8 +6,8 @@
  *   `t14_writer.log`
  * @see docs/v1/t14-raw/t14_capture.log
  * @see docs/v1/t14-raw/t14_writer.log
- *   E1 = `dup3(pipe_w, 1)` 之后 execve 则 exec 出来的映像 `write(1)` = 2（父进程读到 "WW"）；
- *   E2 = 上面再加一次 `dup3(1, 2)` 之后 execve 则 exec 出来的映像 `write(fd1)` = -9、
+ *   E1 = `dup3(pipe_w, 1)` 之后 execve，exec 出来的映像 `write(1)` = 2（父进程读到 "WW"）；
+ *   E2 = 上面再加一次 `dup3(1, 2)` 之后 execve，exec 出来的映像 `write(fd1)` = -9、
  *        `fcntl(1, F_GETFD)` = -9（fd 1 的槽位没了）。
  * 而 `dup3(1,2)` 正是 musl 的 `dup2(1,2)`（= shell 的 `2>&1`）—— 若它真的会在 execve 时
  * 吃掉 fd 1，那是"busybox 的 `2>&1` + exec"级别的问题。

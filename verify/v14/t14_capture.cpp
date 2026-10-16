@@ -5,7 +5,7 @@
  * `sh -c 'ls /nosuchfile 2>&1'`
  * 的管道里有 29 字节，而 `sh -c 'ls /nosuchfile'` 的管道空、控制台里也没有那行。
  * 但 `/bin/ls` 的错误信息是 `usr::write_str` 打到 fd 1 的（`user/ls.cpp:15`），
- * 两格的 fd 1 都应该是管道 则 按"stderr vs stdout"来解释是说不通的。
+ * 两格的 fd 1 都应该是管道，按"stderr vs stdout"来解释是说不通的。
  * 这条探针把变量拆开，逐格测字节数：
  *   变体 1：`sh -c 'ls /nosuchfile 2>&1'`（原来那一格）
  *   变体 2：`sh -c 'ls /nosuchfile'`（原来那格的对照）

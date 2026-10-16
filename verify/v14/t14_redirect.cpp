@@ -6,7 +6,7 @@
  *   2.  没有 `2>&1`：同一个错误信息走控制台（管道字节数 == 0，而信息出现在串口日志里）。
  * 两条必须一个有一个空，否则判据是空转（永远为真或永远为假）。
  *
- * 实现：父进程建管道 则 fork 则 子进程 `dup3(pipe_w, 1, 0)` 后 execve busybox sh 则 父进程
+ * 实现：父进程建管道，fork，子进程 `dup3(pipe_w, 1, 0)` 后 execve busybox sh，父进程
  * 收尸后读管道。内核的 `pipe_read` 在空时返回 0（不阻塞），所以对照组不会挂住。
  * ⚠️ 用户程序不能有 .bss。
  *
@@ -103,7 +103,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     mark("有 `2>&1`：ls 的错误信息进了管道（字节数 > 0 且含 nosuchfile）",
          a.bytes > 0 && contains(a.text, "nosuchfile"), a.bytes);
 
-    /* 2.  对照：没有 `2>&1` 则 管道必须为空，错误信息走控制台（串口日志里能看到） */
+    /* 2.  对照：没有 `2>&1`，管道必须为空，错误信息走控制台（串口日志里能看到） */
     const Capture b = run_captured("ls /nosuchfile");
     es("V14V INFO 无 2>&1：管道字节数 = ");
     en(b.bytes);

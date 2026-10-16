@@ -1190,7 +1190,7 @@ struct Path_res {
     const bool parent_root = str_eq(out.parent, "/");
     lib::Slot_id parent_cap = dir_cap;
     bool derived = base_derived;
-    // 父目录与起点不同 则 路径跨了一层。跨层之后只剩派生能力（`Lookup`+`Read`），
+    // 父目录与起点不同，说明路径跨了一层。跨层之后只剩派生能力（`Lookup`+`Read`），
     // 所以下面那些需要写权利的动作一律被否掉 —— 这就是"读子目录里的文件可以、
     // 在子目录里创建或改写不可以"的落点。唯一的例外是"父目录是根、起点也没走偏"：
     // 那时父目录就是根能力本身，权利照原样。
@@ -2692,7 +2692,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             const auto z = proc::find_zombie_child(me, target);
             if (z.has_value()) {
                 //  POSIX 的 wait 状态统一由 `exit_status_of` 给出：
-                // 正常退出 则 码在 8..15 位；被信号杀死 则 低 7 位是信号号（WIFSIGNALED）。
+                // 正常退出时退出码在 8..15 位；被信号杀死时低 7 位是信号号（WIFSIGNALED）。
                 const u64 code = proc::exit_status_of(z.value());
                 if (a1 != 0) {
                     if (!vm::user_ok(a1, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }

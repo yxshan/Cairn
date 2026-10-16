@@ -94,7 +94,7 @@ inline constexpr u64 Unmapped_va = 0x0000'0000'0090'0000ull;
 
 /* ---------------- fork + exec + wait ---------------- */
 
-/* 返回子进程的退出码；(status>>8)&0xFF。子进程 execve 失败 则 253；clone 失败 则 -1。 */
+/* 返回子进程的退出码；(status>>8)&0xFF。子进程 execve 失败，253；clone 失败，-1。 */
 inline i64 run_exec(const char* path, char* const* argv) noexcept
 {
     const i64 kid = usr::sys0(usr::Nr_clone);

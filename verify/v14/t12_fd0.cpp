@@ -9,7 +9,7 @@
  *
  * 三条判据：
  *   1.  `read(0, buf, 4)`：Linux 语义 = 0（EOF）；`-9` = 这个 fd 没打开（旧行为）；
- *   2.  `dup3(1, 2, 0)`：这就是 shell 的 `2>&1`。Linux 上 fd 1 永远存在 则 应当成功；
+ *   2.  `dup3(1, 2, 0)`：这就是 shell 的 `2>&1`。Linux 上 fd 1 永远存在，应当成功；
  *      `fd 1` 不是表项时这条回 `-EBADF`（busybox `sh` 报 "Bad file descriptor" 的来源）；
  *   3.  `write(2, …)`：fd 2 的控制台回落必须仍然可用（否则整个日志体系都塌了）。
  * ⚠️ 用户程序不能有 .bss。

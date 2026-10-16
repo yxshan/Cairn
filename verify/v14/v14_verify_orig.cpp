@@ -196,7 +196,7 @@ void check_dup_fcntl() noexcept
     mark("fcntl(99,F_GETFD)==-EBADF",
          usr::sys3(usr::Nr_fcntl, 99, 1, 0) == -9, 0);
 
-    //   POSIX：dup 出来的是同一个打开文件描述 则 偏移必须共享。
+    //   POSIX：dup 出来的是同一个打开文件描述，偏移必须共享。
     // 被复核方那份验收程序没有验这一条。
     (void)usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 0);
     char a[8] = {};
@@ -441,9 +441,9 @@ void check_exit_group() noexcept
 //
 // 两条独立的判别：
 // (a) 有一个已死的子进程时，只等 9999 这个 pid 的正确语义是 `-ECHILD`
-// （没有 pid==9999 的子进程）。若返回那个子进程的 pid 则 a0 被忽略。
+// （没有 pid==9999 的子进程）。若返回那个子进程的 pid，a0 被忽略。
 // (b) 有一个还活着的子进程时，带 `WNOHANG` 等它的正确语义是立刻返回 0。
-// 若返回 child 的 pid 则 WNOHANG 被忽略（被当成阻塞等待）。
+// 若返回 child 的 pid，WNOHANG 被忽略（被当成阻塞等待）。
 // 两条都只用返回值判别，不依赖计时。为了不把探针挂死，(b) 里的孙子进程
 // 用有界的 yield 次数（真被当成阻塞等待时它也会在有限步内退出）。
 
@@ -461,7 +461,7 @@ void check_wait4_semantics() noexcept
     info("wait4(pid=9999) 的返回（正确应是 -ECHILD=-10）", r);
     mark("wait4(9999) 不认领别人的子进程（a0 被使用）", r == -10, r);
     if (r > 0) {
-        /* 它把 pid=9999 当成了"任意子进程" 则 把真正的僵尸收掉，保持后面干净 */
+        /* 它把 pid=9999 当成了"任意子进程"，把真正的僵尸收掉，保持后面干净 */
         (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(r), reinterpret_cast<u64>(&st), 0, 0);
     } else {
         (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(z), reinterpret_cast<u64>(&st), 0, 0);
@@ -500,7 +500,7 @@ void check_wait4_semantics() noexcept
 //
 // 只读 fs 上，对已存在文件用 `O_WRONLY` open 的正确语义是 `-EROFS`（或至少
 // 打开后的写必须失败）。这里把两件事分开记：
-// · 打开是否成功（若成功 则 flags 被忽略）；
+// · 打开是否成功（若成功，flags 被忽略）；
 // · 打开成功后 write 是否 `-EROFS`（若如此，则那个 fd 是"成功的只读 fd"）。
 
 void check_openat_flags() noexcept
@@ -530,7 +530,7 @@ void check_openat_flags() noexcept
     if (c >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(c)); }
 }
 
-//  ---------------- 写路径诚实性 则 已挪到探针 D ----------------
+//  ---------------- 写路径诚实性，已挪到探针 D ----------------
 // 原因：`sh -c 'echo hi > /x'` 在实测中让内核 panic（见复核第一轮的原始日志，
 // 存在 docs/v1 下那一轮的 raw 目录里，文件 verify_a.log 的
 // 第一轮），会把本文件后面那几条判据（退出、等待、信号返回）一起带走。
@@ -549,10 +549,10 @@ void check_write_path_honesty() noexcept
 //
 // 攻击面（不需要信号）：`rt_sigreturn` 的上下文由用户栈给出，
 // 所以用户可以直接摆一份 `sstatus.SPP=1` 的上下文，让 `sret` 落到 S 模式。
-// · 修好了 则 内核清洗 SPP 则 回到 U 模式执行 `sepc`（= 我的续跑点）；
-// · 没修 则 `sret` 在 S 模式取指一个 U=1 的页 则 S 模式异常 则 内核 panic（日志可见）。
+// · 修好了，内核清洗 SPP，回到 U 模式执行 `sepc`（= 我的续跑点）；
+// · 没修，`sret` 在 S 模式取指一个 U=1 的页，S 模式异常，内核 panic（日志可见）。
 // 为了让父进程能继续报结论，这一段放在子进程里做。
-// 期望：子进程以 0 退出（续跑点跑到了）；若看到 PANIC / 子进程被信号杀死 则 未净化。
+// 期望：子进程以 0 退出（续跑点跑到了）；若看到 PANIC / 子进程被信号杀死，未净化。
 
 alignas(16) u64 g_sigctx[68] = { 1 };
 

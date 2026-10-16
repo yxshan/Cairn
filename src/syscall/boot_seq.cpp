@@ -180,7 +180,7 @@ void print_hex(const char* label, u64 v) noexcept
 // @see V12
 // 判据：`virtio-blk + 持久化`，L3 是"重启后数据仍在"。
 //
-// 内核侧只做"装载超块 则 打印第几次开机 则 计数器 +1 写回"。
+// 内核侧只做三步：装载超块、打印这是第几次开机、把计数器加一写回。
 // 跨重启的判据由 Makefile 的两趟 QEMU 运行完成（同一块磁盘镜像）——
 // 单次运行证明不了持久化。
 [[nodiscard]] bool verify_blk() noexcept
@@ -268,7 +268,13 @@ void print_hex(const char* label, u64 v) noexcept
 // @see V8
 // @see V10
 //
-// 一个共用的运行器：建地址空间 则 ELF 装载 则 用户栈 则 trap 栈 则 登记成进程 则 起执行体。
+// 一个共用的运行器，按依赖顺序做六件事：
+//   1. 建地址空间（`vm::create_user_address_space`）
+//   2. 把 ELF 装载进去（`vm::load_elf`）
+//   3. 映射用户栈（`vm::map_user_stack`）
+//   4. 映射信号蹦床页（`vm::map_signal_trampoline`）
+//   5. 分配并清零 trap 栈，然后登记成进程（`proc::create_root`）
+//   6. 起执行体（`sched::spawn`）并等它跑完（`sched::run_all`）
 // 引导起的第一个进程与 `clone` 出的子进程走同一个执行体入口
 // （`syscall::user_entry_fn`），它从 `tcb::user_data` 里读"我是谁"。
 
@@ -455,7 +461,7 @@ struct User_run {
     if (got.value().w0 != m.w0 || got.value().w1 != m.w1) { return false; }
     lib::kprintf("[m0] chan: round trip ok (0x%x / 0x%x)\n", got.value().w0, got.value().w1);
 
-    /* 2.  队列空 则 非阻塞地报 Would_block */
+    /* 2.  队列空时非阻塞地报 `Would_block`（不等待） */
     const auto empty = ipc::recv(sp, recv_end);
     if (empty.has_value() || empty.error() != ipc::Err::Would_block) { return false; }
 
@@ -494,7 +500,7 @@ struct User_run {
     lib::kprintf("[m0] chan: cap moved through channel (obj=0x%x); "
                  "untransferable one REJECTED\n", slot.value().object);
 
-    /* 5.  队列满 则 Would_block（非阻塞） */
+    /* 5.  队列满时同样报 `Would_block`（非阻塞） */
     ipc::Message fill{};
     for (unsigned i = 0; i < ipc::Queue_len; ++i) {
         if (!ipc::send(sp, send_end, fill).has_value()) { return false; }
@@ -516,7 +522,7 @@ struct User_run {
 // 第一次做真正的栈切换，所以先验1. 再验2. 。
 
 //  忙等 `n` × 100 µs。参数单位写进名字与注释里 —— 初版在这里算错了一个数量级：
-// `burn(5)` 是 0.5 ms 而不是 50 ms，短于 10 ms 的时钟周期 则 抢占永远不发生，
+// `burn(5)` 只忙等 0.5 ms 而不是 50 ms，短于 10 ms 的时钟周期，因此抢占永远不发生，
 // 而现象只是"ticks=0"（看起来像时钟坏了）。
 void burn(lib::u64 hundred_us) noexcept
 {
@@ -570,7 +576,7 @@ void preemptive_b() noexcept
     const lib::u64 coop_switches = sched::switches();
     const lib::u64 coop_ticks    = sched::ticks();
     if (!coop_done) { return false; }
-    /* 6 次打印、每两次之间一次 yield 则 至少 5 次切换 */
+    /* 6 次打印、每两次之间让出一次，因此至少要有 5 次切换 */
     if (coop_switches < 5) { return false; }
     lib::kprintf("[m0] sched: cooperative ok, switches=%u\n",
                  static_cast<unsigned long>(coop_switches));
@@ -729,7 +735,7 @@ void preemptive_b() noexcept
 // 内核自己在 S 模式做同样的实验。
 // 两条互不依赖的路径得出同一结论，才算验收。
 //
-// 安全性：写入的是一个遥远的将来值，且 `sie.STIE` 从未开启 则 不会触发时钟中断；
+// 安全性：写入的是一个遥远的将来值；又因为 `sie.STIE` 从未开启，所以不会触发时钟中断。
 // 实验后立即复原。
 [[nodiscard]] bool verify_sstc() noexcept
 {
@@ -782,7 +788,7 @@ void preemptive_b() noexcept
     if (sp.resolve(lib::Cap<vm::Frame>{}).has_value()) { return false; }
     if (sp.resolve(ro.value()).value() != frame.value().raw) { return false; }
 
-    /* 释放：代数递增 则 旧 Cap 立即失效 */
+    /* 释放的效果：条目代数递增，于是旧的 `Cap` 立即失效（重放拿不到东西） */
     const auto before = sp.live_count();
     if (!sp.release(c.value().id())) { return false; }
     if (!sp.release(ro.value().id())) { return false; }

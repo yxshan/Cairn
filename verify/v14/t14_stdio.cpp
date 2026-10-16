@@ -9,7 +9,7 @@
  *   5.  close(1) 之后 write(1) == -EBADF（不是悄悄写串口 —— 那条回落必须真的删掉）
  *   6.  控制台 fd 被 `dup` 之后（fd ≥ 3）仍然能写（没有能力对象也要能工作）
  *   7.  fstat(1) / ioctl(1, TCGETS) 对控制台仍然可用
- *   ⑧ 从来没用过的 fd（31）写 则 -EBADF
+ *   ⑧ 从来没用过的 fd（31）写，-EBADF
  * ⚠️ 用户程序不能有 .bss。报告一律走 fd 2（它一直是控制台）。
  *
  * @resp    行为判定 fd 0/1/2 是不是真表项，以及"关掉之后回落去写串口"那条是不是真没了（五格契约 + 两格自己加的）。
@@ -46,7 +46,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     (void)argv;
     begin("探针 T14-STDIO：fd 0/1/2 真表项（G2）");
 
-    /* 1.  read(0)：控制台输入 = 没有输入源 则 EOF(0) */
+    /* 1.  read(0)：控制台输入 = 没有输入源，EOF(0) */
     char b[8] = {};
     const i64 r0 = usr::sys3(usr::Nr_read, 0, reinterpret_cast<u64>(b), 4);
     mark("read(0) == 0（EOF；不是 -EBADF）", r0 == 0, r0);

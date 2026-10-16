@@ -99,6 +99,10 @@ void fence_rw() noexcept;
 /**
  * @brief MMIO 的读写。
  *
+ * 设备寄存器都落在 MMIO 窗口那一段里，访问它需要把整数地址 reinterpret_cast 成
+ * volatile 指针 —— 而这类转换被限死在 `src/arch/`，因此这几个入口只能在这里。
+ * @see ADR-0015 第 1.5 节
+ *
  * @param[in] va 设备寄存器地址（落在 `Mmio_base` 那一段里）。
  * @param[in] v  要写入寄存器的值。
  * @return 寄存器当前值。

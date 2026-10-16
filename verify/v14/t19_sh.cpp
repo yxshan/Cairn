@@ -1,9 +1,9 @@
 /**
  * @brief 复核探针：真实 busybox sh 里的四件事（不看任何转述，只认行为）：
- *   S1 `X=$(busybox echo abc); echo "S1=[$X]"`           则 命令替换拿到 abc
+ *   S1 `X=$(busybox echo abc); echo "S1=[$X]"`，命令替换拿到 abc
  *   S2a 156 字节脚本末尾的标记不丢；S2b 320+ 字节也一样（argv 上限 1024）
  *   S3 命令替换不吞 stderr：`X=$(busybox sh -c 'echo OUT; echo ERR 1>&2'); echo "S3=[$X]"`
- *   S4 慢生产者：`X=$(busybox sleep 1; echo abc); echo "S4=[$X]"` 则 若读到空串，就是 20000 次上界提前判了 EOF
+ *   S4 慢生产者：`X=$(busybox sleep 1; echo abc); echo "S4=[$X]"`，若读到空串，就是 20000 次上界提前判了 EOF
  * 输出一律从管道收（fd 1 = 管道，fd 2 = 控制台）。
  * ⚠️ 用户程序不能有 .bss。
  *

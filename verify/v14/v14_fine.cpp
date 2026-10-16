@@ -100,7 +100,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     es("V14FN readv0="); en(r0); es("\n");
     stage("stage3_readv0");
 
-    /* 4：readv(iovcnt=9) 则 -EINVAL */
+    /* 4：readv(iovcnt=9)，-EINVAL */
     const i64 r9 = usr::sys3(usr::Nr_readv, static_cast<u64>(fd), reinterpret_cast<u64>(v), 9);
     es("V14FN readv9="); en(r9); es("\n");
     stage("stage4_readv9");

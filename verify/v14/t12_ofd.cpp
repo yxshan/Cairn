@@ -10,8 +10,9 @@
  *
  * 本探针把"泄漏"变成可判别的观测：
  *   1.  先证明共享确实成立（基线）；
- *   2.  做 40 次 `open` + `dup3(则8)`（每次都覆盖 fd 8；若真有泄漏，每次泄漏一个 ofd）；
- *   3.  再测共享：若降级路径可达，第 33 次之后的 open 会拿到 `ofd == 0` 则 不再共享。
+ *   2.  做 40 次 `open`，每次都把那个写端装上 fd 8（覆盖已占用的 fd 8）；
+ *       若覆盖路径漏掉一个打开文件描述，这 40 次就会各漏一个；
+ *   3.  再测共享：若降级路径可达，第 33 次之后的 open 会拿到 `ofd == 0`，不再共享。
  *
  * 判据的判别方式（不依赖任何内核内部量）：
  *   在两个共享同一 ofd 的 fd 上，A 读 3 字节后 B 读 3 字节必须从偏移 3 起（首字节 'l'）；
@@ -82,7 +83,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     if (a >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(a)); }
     if (b >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(b)); }
 
-    /* 2.  40 次 open + dup3(则 8)：每次都覆盖一个已占用的 fd 8 */
+    /* 2.  40 次 open，每次把写端装上已占用的 fd 8（覆盖路径） */
     int opens = 0;
     for (int i = 0; i < 40; ++i) {
         const i64 t = open_hello();
