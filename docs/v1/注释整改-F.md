@@ -181,7 +181,18 @@ git archive HEAD | tar -x -C /tmp/vclean
 cd /tmp/vclean && make gates && make test
 ```
 
-结果见汇报消息与本节补充（`GATES=` / `TEST=` 两个退出码）。
+**实测（最终 HEAD 的干净导出 `/tmp/vclean2`）**：
+
+```
+make gates   →  GATES=0   （✓ 门禁通过；那三项"尚未实现"的 AST 检查照旧如实列出）
+make test    →  TEST=0    （L1 全过；L2 全部 grep 判据通过、✗ 计数 0）
+              L2 尾部：✓ V0 + higher-half + pte 一致性 + … + 目录（内核侧）
+                       ✓ V14 新增：U 态浮点 + 用户指针校验 + 18 个系统调用语义 + 静态 busybox
+```
+
+> 注：`verify/**` 目前**不在** `tools/gates.py` 的 `COMMENT_SCOPE` 里，所以 `make gates`
+> 现在只会显示"其他区域全过"，看不见本区。本区的判据由 `comment_counts()` 直接对 43 个文件
+> 逐个核对（全部 `(0, 0, 0)`，见第一节）。captain 会在收尾时把 `verify` 加进扫描范围。
 
 ## 六、与其它区域的边界
 只改了 `verify/**`（43 个文件）与 `docs/v1/注释整改-F.md`。`git status` 里其它已修改文件
