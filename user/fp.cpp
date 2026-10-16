@@ -1,7 +1,7 @@
 /** @brief ADR-0020 的验收程序（@see docs/adr/0020-浮点进入trap帧.md）：U 态必须能用 F/D 浮点。
  * @resp    验四件事，每一件都独立、都能在实现缺失时失败：① FP 算术真的能跑；
  *          ② f8 与 `fcsr.frm` 跨一次 trap 存活；③ clone 继承 FP；④ execve 重置 FP。
- * @nonresp 不自己验 ④ 的最后一跳：它带着 f8=42.0 去 execve `/bin/chain`，由 `chain` 在
+ * @nonresp 不自己验 ④ 的最后一跳：它带着 f8=42.0 去 `execve` `/bin/chain`，由 `chain` 在
  *          自己的 `_start` 里读 f8 并判"重置"（`chain.cpp` 打印 "fp: execve reset f8 OK"）—— 只有被
  *          exec 出来的新映像才能证明"重置"，同一个映像没法证明自己是从零开始的。
  * @onfail  任一判据不成立就在 `fail()` 里打印 `fp: FAIL — <原因>` 并以退出码 1 结束。
@@ -14,8 +14,8 @@
  *          （见 P1 的原始日志，那正是这条判据第一次变红时留下的记录）。
  * @note    ② 的载体是 `f8` 与 `fcsr`：`f8` 是 callee-saved，`fcsr.frm` 是动态舍入模式
  *          （musl 的 `fesetround()` 写的就是它）。只存 f0–f31 而丢 `fcsr` 的实现会在这一条上失败
- *          （528 那个方案留下的判据）；写完必须先做一次会 trap 的系统调用，否则读回来的还是
- *          同一个寄存器，等于什么都没验。
+ *          （528 那个方案留下的判据）；而且写完必须再发一次 `write`（= 一次完整的 trap 保存/恢复），
+ *          否则读回来的还是同一个寄存器，等于什么都没验。
  * @note    ③ 帧拷贝只抄 34 个字的实现会在这里失败（POSIX：`fork` 继承浮点环境）。
  * @note    ④ 的 POSIX 依据是 exec 必须重置浮点环境；Linux 的 `flush_thread()` 做的正是这件事。
  * @see     docs/v1/子代理-v14-A1-浮点审计.md */

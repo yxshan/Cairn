@@ -12,8 +12,8 @@ extern "C" void _start(long argc, char** argv) noexcept
     usr::write_str("echo: hello from exec\n");
 
     // 打印自己的参数 —— 这就是 V10 的 B1 判据：argv 必须跨越 execve 原样到达新映像（@see 同上 §2.3）。
-// 实测轨迹（踩坑记录）：机制刚通时 argv[1] 已打印正确，而 argv[0] 还是坏的（根因见 @see 同上 §2.5）。
-// 修复后 make test 判的就是这一整行 `echo: argv = echo hello-from-execve`，参数一个不少、顺序不变。
+// 实测轨迹（踩坑记录）：机制刚通时 `argv[1]` 已打印正确，而 `argv[0]` 还是坏的（根因见 @see 同上 §2.5）。
+// 修复后 make test 判的就是这一整行（`hello-from-execve` 必须出现在 argv 回显里），参数一个不少、顺序不变。
     usr::write_str("echo: argv =");
     for (long i = 0; i < argc; ++i) {
         usr::write_str(" ");

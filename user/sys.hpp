@@ -1,6 +1,6 @@
 #ifndef DSH_USER_SYS_HPP
 #define DSH_USER_SYS_HPP
-/** @brief 用户程序的 syscall 包装与最小工具（所有用户程序共用；@see docs/abi/riscv64-syscalls.tsv）。
+/** @brief 用户程序的 syscall 包装与最小工具（共用；@see `docs/abi/riscv64-syscalls.tsv`）。
  * @resp    提供 `sys0`..`sys6` 的 ecall 包装、写字符串/数字/十六进制的工具、信号 ABI 的实测结构布局、以及 U 态浮点读写。
  * @nonresp 不解释任何系统调用的语义（那是内核侧），也不判断某个编号在本内核是否已实现；未实现的编号原样回 -ENOSYS。
  * @onfail  失败一律以负的 -errno 返回；本层不检查、不重试、不打印 —— 调用方必须自己看返回值。 */
@@ -82,7 +82,7 @@ inline constexpr u64 SIG_IGN = 1;
 // 信号掩码位：`sa_flags` 的判据用得到 —— 挑一个可辨识的值写进去，回读必须逐位相等。
 inline constexpr u64 SA_NODEFER = 0x4000'0000ull;
 // @brief musl 的用户态 `struct sigaction`（riscv64，实测布局）：`sa_handler@0`、
-//        `sa_mask@8`（128 字节）、`sa_flags@136`（int）、`sa_restorer@144`。
+//        `sa_mask@8`（128 字节）、`sa_flags@136`（int）、sa_restorer@144（无反引号，避免与上面的 token 混同）。
 // @invariant 布局依据是 `objdump -d user/busybox` 里 `__libc_sigaction` 的那条 `lw a4,136(a5)` 读 flags
 //        —— 136 = 8 + 128；而且这个结构不是内核收到的那个（内核侧见 `Ksigaction`）。
 // @warning 下面的 `static_assert` 把大小与偏移钉住了：改字段就必须同时改断言，否则编译不过。

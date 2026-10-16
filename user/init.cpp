@@ -169,7 +169,7 @@ extern "C" void v14c_tests() noexcept
         usr::write_str("\n");
         usr::write_str(tk == 0 ? "t22: T22-OK-TKILL\n" : "t22: MISS tkill\n");
         usr::write_str("t22: T22-OK-AFTER-HANDLER\n");
-        // 失败路径：tid=0 回 -ESRCH；信号号非法回 -EINVAL。
+        // 失败路径：tid=0 回 -ESRCH；信号号非法回 `-EINVAL`。
         const i64 e1 = usr::sys2(usr::Nr_tkill, 0, usr::SIGUSR1);
         const i64 e2 = usr::sys2(usr::Nr_tkill, me, 999);
         usr::write_str("t22: tkill 失败路径 esrch=");
@@ -210,7 +210,7 @@ extern "C" void v14c_tests() noexcept
         usr::write_str(st == usr::SIGPIPE ? "t22: T22-OK-SIGPIPE\n" : "t22: MISS sigpipe\n");
     }
 
-    // ---- ④ 忽略 SIGPIPE 之后必须回 -EPIPE（不是回 0 假装写成功）----
+    // ---- ④ 忽略 SIGPIPE 之后必须回 `-EPIPE`（不是回 0 假装写成功）----
     {
         const i64 kid = usr::sys0(usr::Nr_clone);
         if (kid == 0) {
@@ -451,7 +451,7 @@ extern "C" void v14c_tests() noexcept
         if (mp > 0) { (void)usr::sys2(usr::Nr_munmap, static_cast<u64>(mp), 4096); }
     }
 
-    // ---- ⑩ 这一版范围内的 shell 特性：for / while / if / 内建 ----
+    // ---- ⑩ 这一版范围内的 shell 特性：`for` / `while` / `if` / 内建 ----
 // 由真实的 busybox sh 执行，标记由脚本自己打，`make test` 逐条 grep。
 // 四条脚本分开跑：语法面（for/while/if）、管道 + read、cd + $(pwd)、trap + kill。
     {
@@ -595,11 +595,11 @@ extern "C" void _start(long argc, char** argv) noexcept
 
     signal_tests();
 
-    // ---- P0-6：恶意用户程序（@see docs/v1/待完成清单.md §3 的 V8 行："恶意用户程序没跑过"）----
+    // ---- P0-6：恶意用户程序（`待完成清单 §3` 的 V8 行："恶意用户程序没跑过"；@see docs/v1/待完成清单.md）----
 // 内核不得靠 `sstatus.SUM` 兜底 —— 它管的是"U=1 的页能否被 S 模式访问"，
 // 而 U=0 的内核页本来就允许 S 模式访问。旧实现里 `read` 完全不校验 `a1`，
 // 于是一条系统调用就能让内核按用户给的地址写内核内存。
-// 这里三条都要：① 内核地址回 -EFAULT；② 用户窗口内未映射的地址回 -EFAULT；
+// 这里三条都要：① 内核地址回 `-EFAULT`；② 用户窗口内未映射的地址回 `-EFAULT`；
 // ③ 合法地址仍然要成功（否则门禁把好路径也挡了，那是另一种自欺）。
     {
         const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),

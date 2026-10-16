@@ -158,7 +158,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     (void)argc; (void)argv;
     g_fail = 0;
     es("b3: syscall 语义验收开始\n");
-// 下面每一节对应一组编号；每节的判据都自带"能失败"的期望值（失败行会被 make test 的门禁抓到）。
+// 下面每一节对应一组编号；每节的判据都自带"能失败"的期望值（失败行会被 `make test` 的门禁抓到）。
     // ---- ① getpid / getppid：两个都要 > 0，且 pid 与后面的 set_tid_address 必须一致 ----
     const i64 pid  = usr::sys0(usr::Nr_getpid);
     const i64 ppid = usr::sys0(usr::Nr_getppid);
@@ -243,7 +243,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("readv 累计 19", rv == 19, rv);
     report("readv 第 1 段是 \"from t\"", v1[0] == 'f' && v1[1] == 'r' && v1[5] == 't', 0);
 
-    // ---- ⑪ dup / dup3：dup 必须给不同的 fd；dup3 接到 fd 1 之后，写 1 必须进管道 ----
+    // ---- ⑪ `dup` / `dup3`：`dup` 必须给不同的 fd；`dup3` 接到 fd 1 之后，写 1 必须进管道 ----
     const i64 d1 = usr::sys1(usr::Nr_dup, static_cast<u64>(fd));
     report("dup >= 3", d1 >= 3, d1);
     report("dup 是**不同**的 fd", d1 != fd, d1);
@@ -266,7 +266,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("从管道读回同样字节数", rr == static_cast<i64>(sizeof(msg) - 1), rr);
     report("管道内容与写入一致", rbuf[0] == 'r' && rbuf[9] == 'd', 0);
 
-    // ---- t13/G2：fd 0/1/2 必须是真表项（shell 的 `2>&1` 就是 dup3(1,2)；@see docs/v1/子代理-t13-修复说明.md）----
+    // ---- t13/G2：fd 0/1/2 必须是真表项（shell 的 `2>&1` 就是 `dup3(1,2)`；@see docs/v1/子代理-t13-修复说明.md）----
     const i64 w_bad = usr::sys3(usr::Nr_write, 1, reinterpret_cast<u64>(msg), 1);
     report("close(1) 之后 write(1) == -EBADF（没有串口回落）", w_bad == -9, w_bad);
     const i64 d21 = usr::sys3(usr::Nr_dup3, 2, 1, 0);        // 把标准输出接回控制台
@@ -293,7 +293,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("四个 fd 全部 close 成功", c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0,
            c1 + c2 + c3 + c4);
 
-    // ---- ㉑ F3（t8）：dup/dup3 必须共享文件偏移（POSIX：共享同一个打开文件描述；@see docs/v1/子代理-t8-独立验证.md）----
+    // ---- ㉑ F3（t8）：`dup`/`dup3` 必须共享文件偏移（POSIX：共享同一个打开文件描述；@see docs/v1/子代理-t8-独立验证.md）----
     {
         const i64 f = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                 reinterpret_cast<u64>("/hello.txt"), 0, 0);
@@ -314,7 +314,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(d));
     }
 
-    // ---- ㉒ F4（t8）：wait4 必须真的用 pid 与 options（@see docs/v1/子代理-t8-独立验证.md）----
+    // ---- ㉒ F4（t8）：`wait4` 必须真的用 pid 与 options（@see docs/v1/子代理-t8-独立验证.md）----
     {
         // WNOHANG 在没有僵尸时不得阻塞：应当立刻回 0。
         const i64 k1 = usr::sys0(usr::Nr_clone);
@@ -324,7 +324,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 w0 = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
                                  reinterpret_cast<u64>(&st), 1 /*WNOHANG*/, 0);
         report("wait4(存在的子进程, WNOHANG) 未阻塞且回 0", w0 == 0, w0);
-        // t11 追加：a2 的其它位（WUNTRACED）也要能在内核日志里看见（@see docs/v1/子代理-t11-关闭确认.md）。
+        // t11 追加：`a2` 的其它位（WUNTRACED）也要能在内核日志里看见（@see docs/v1/子代理-t11-关闭确认.md）。
         u64 st2 = 0;
         const i64 w0b = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
                                   reinterpret_cast<u64>(&st2), 3 /*WNOHANG|WUNTRACED*/, 0);
@@ -338,7 +338,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         report("wait4(成立的 pid) 收尸成功且状态为 0", w2 == k1 && ((st >> 8) & 0xFF) == 0, w2);
     }
 
-    // ---- ㉓ F5（t8）：openat 必须读 flags（@see docs/v1/子代理-t8-独立验证.md）----
+    // ---- ㉓ F5（t8）：`openat` 必须读 flags（@see docs/v1/子代理-t8-独立验证.md）----
     {
         const i64 w1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 1 /*O_WRONLY*/, 0);
@@ -367,9 +367,9 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
         const i64 w4 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/bin/echo"), 1 /*O_WRONLY*/, 0);
-        // 两道边界要分清：/bin 不在起点目录里，走到它只能拿到派生的目录能力，
-// 那里面没有 Write，所以先撞权利（-EACCES）；只读存储那道边界由上面 w1 承担
-// （/hello.txt 在起点目录里、持有 Write，于是撞的是 -EROFS）。
+        // 两道边界要分清：`/bin` 不在起点目录里，走到它只能拿到派生的目录能力，
+// 那里面没有 `Write`，所以先撞权利（-EACCES）；只读存储那道边界由上面 w1 承担
+// （`/hello.txt` 在起点目录里、持有 `Write`，于是撞的是 -EROFS）。
         report("子目录里的文件先撞权利（/bin/echo, O_WRONLY 回 -EACCES）", w4 == -13, w4);
         const i64 w5 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/bin/nf"), 0x40 | 1, 0o644);
@@ -381,7 +381,7 @@ extern "C" void _start(long argc, char** argv) noexcept
 
     // ---- ㉔ F6（t8）：范围外 applet 的退出码不能当判据（@see docs/v1/子代理-t10-修复说明.md §F6）----
     {
-        // rm -rf（带 -f，不走交互提示）会真的去调 unlinkat(35)，所以它必须失败（退出码非 0）。
+        // `rm -rf`（带 -f，不走交互提示）会真的去调 unlinkat(35)，所以它必须失败（退出码非 0）。
         const i64 rf = run_busybox_applet("rm", "-rf", "/bin");
         report("busybox rm -rf /bin 非 0 退出（unlinkat 范围外 ⇒ 真失败）",
                rf != 0, rf);
@@ -390,7 +390,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                                     reinterpret_cast<u64>("/bin/echo"), 0, 0);
         report("rm -rf 之后 /bin/echo 仍然打得开（只读 fs 未被删）", still >= 3, still);
         if (still >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(still)); }
-        // 反例留档：rm -r（无 -f）会先撞 faccessat(48)=ENOSYS，然后在交互提示上读到
+        // 反例留档：`rm -r`（无 -f）会先撞 faccessat(48)=ENOSYS，然后在交互提示上读到
 // EOF（默认 "no"），于是 exit 0 —— 只看退出码的门禁会假通过，这一行就是证据。
         const i64 r = run_busybox_applet("rm", "-r", "/bin");
         es("b3: INFO busybox rm -r /bin（无 -f）的退出码 = ");
@@ -402,10 +402,10 @@ extern "C" void _start(long argc, char** argv) noexcept
         if (still2 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(still2)); }
     }
 
-    // ---- ㉕ F8（t8）：busybox sleep 1 必须真的睡（墙钟判据，@see docs/v1/子代理-t8-独立验证.md）----
+    // ---- ㉕ F8（t8）：`busybox sleep 1` 必须真的睡（墙钟判据，@see docs/v1/子代理-t8-独立验证.md）----
 // 判据要减去一次 exec 的固有开销：在 QEMU/TCG 上装载 1 MiB 的 busybox + musl 起动本身
 // 就要若干秒墙上时间，所以只量"sleep 前后"会把 exec 的耗时也算成"睡过了"。
-// 做法：先量一次同构的 applet（uname -m，不睡）当基线，再量 sleep 1，比差值 ——
+// 做法：先量一次同构的 applet（`uname -m`，不睡）当基线，再量 `sleep 1`，比差值 ——
 // 差 >= 1 秒才算真的睡了（退出码那一半单独判，不看它也会漏掉"假成功"）。
     {
         u8 a0[16] = {};
@@ -464,7 +464,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         static char c2[512] = { ' ' };
         const u64 n2 = capture_sh("busybox sh -c \"ls /nosuchfile 2>&1\"", c2, sizeof(c2));
         report("H1-嵌套 2>&1 送进管道", n2 >= 1, static_cast<i64>(n2));
-        // 对照要用落点确定的写法：busybox 的 ls 出错信息会落进 stdout，
+        // 对照要用落点确定的写法：busybox 的 `ls` 出错信息会落进 stdout，
 // 拿它当"没有 2>&1 就该为空"的对照是错的（上一轮复核就踩了这个）。
 // `echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2 上，落点是确定的。
         static char c3[512] = { ' ' };
@@ -478,8 +478,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         es("，嵌套对照 = "); en(static_cast<i64>(n3)); es("\n");
     }
 
-    // ---- ㉖ t13/G5：FD_CLOEXEC 必须在 execve 时兑现（@see docs/v1/子代理-t13-修复说明.md）----
-// 判据由被 exec 出来的新映像（/bin/cloexec）给出：它查 fd 9 必须已经没了。
+    // ---- ㉖ t13/G5：`FD_CLOEXEC` 必须在 `execve` 时兑现（@see docs/v1/子代理-t13-修复说明.md）----
+// 判据由被 `execve` 出来的新映像（`/bin/cloexec`）给出：它查 fd 9 必须已经没了。
     {
         const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 0, 0);
@@ -499,7 +499,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                d9 == 9 && ((st >> 8) & 0xFF) == 0, static_cast<i64>((st >> 8) & 0xFF));
         if (fd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); }
     }
-// 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— make test 的 grep 与退出码都会红。
+// 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);

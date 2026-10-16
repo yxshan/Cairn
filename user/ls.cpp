@@ -29,7 +29,7 @@ extern "C" void _start(long argc, char** argv) noexcept
             const u64 reclen = static_cast<u64>(rec[16]) |
                                (static_cast<u64>(rec[17]) << 8);
             if (reclen == 0) { break; }
-            // 用记录自己报的 d_reclen 定界，不读记录之外的字节（那之外是下一条记录，或缓冲区里未定义的内容）。
+            // 用记录自己报的 `d_reclen` 定界，不读记录之外的字节（那之外是下一条记录，或缓冲区里未定义的内容）。
             const char* nm = reinterpret_cast<const char*>(rec + 19);
             u64 nlen = 0;
             while (19 + nlen < reclen && nm[nlen] != 0) { ++nlen; }

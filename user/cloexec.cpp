@@ -1,4 +1,4 @@
-/** @brief FD_CLOEXEC 的兑现判据（@see docs/v1/子代理-t13-修复说明.md）：由被 exec 出来的新映像检查 fd 9 是否已经消失。
+/** @brief `FD_CLOEXEC` 的兑现判据（@see docs/v1/子代理-t13-修复说明.md）：由被 exec 出来的新映像检查 fd 9 是否已经消失。
  * @resp    在 `_start` 第一句用 `fcntl(fd 9, F_GETFD)` 回读 fd 9 —— 期望 `-EBADF`(-9)；
  *          把结果打成 `cloexec: OK` 或 `cloexec: FAIL`，相应地以 0 / 1 退出。
  * @nonresp 不负责把 fd 9 接上去（那是父进程 `b3` 做的），也不自己 execve —— 它只是观察者。

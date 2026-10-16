@@ -3,7 +3,7 @@
  *          ③ 越界的 `brk` 必须原值返回；④ 装不下的 `mmap` 必须报错。
  * @nonresp 不测文件与进程（那些在别的用户程序里）；freestanding、无标准库。
  * @onfail  每条判据失败就打印 `…FAILED` 并以各自的小整数退出码结束，让 `make test` 能看见。
- * @note    用户程序不能有 `.bss`：它虽然由装载器整页清零兜住，但链接脚本仍然 ASSERT 它为空 —— 少一层依赖。
+ * @note    用户程序不能有 `.bss`：它虽然由装载器整页清零兜住，但链接脚本仍然 `ASSERT` 它为空 —— 少一层依赖。
  * @note    这是用户程序而不是内核代码：这里的 `reinterpret_cast` 与 ADR-0015 的禁令无关（@see ADR-0015）：
  *          那条禁令管的是 `src/` 下的内核代码，`tools/gates.py` 也只扫那里。 */
 #include "sys.hpp"

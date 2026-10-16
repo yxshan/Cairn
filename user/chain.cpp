@@ -4,7 +4,7 @@
  *   同一个进程 A（现在跑 chain）：  execve#2 -> /bin/echo
  *   最后 /bin/echo 照常打印 argv 并以 7 退出（父进程按 `wait4` 的 code=7 判据判，判据不变；@see Makefile）。
  *
- * @resp    在本进程里做第 2 次 execve，把 `init` 给的 argv（就是 {"echo", "hello-from-execve"}）转发给 `/bin/echo`；
+ * @resp    在本进程里做第 2 次 execve，把 `init` 给的 argv（就是 `{"echo", "hello-from-execve"}`）转发给 `/bin/echo`；
  *          并在本映像的 `_start` 里读回 `f8`，给出"execve 重置浮点环境"的证据（@see ADR-0020 第 ④ 条）。
  * @nonresp 不打印 argv（那是 echo 的事）、不判退出码（那是父进程 wait 的事）。
  * @onfail  第 2 次 execve 只有失败才会走到后面：那时打印 FAILED 并以 4 退出。
@@ -29,7 +29,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     const u64 f8 = usr::fp_read_f8();
     usr::write_str("chain: fp: execve reset f8=");
     usr::write_hex(f8);
-    // 注意：这一句 write_str 本身是一次 trap —— 若 FP 保存/恢复把 f8 弄丢，下一次读也会露出来。
+    // 注意：这一句 `write_str` 本身是一次 trap —— 若 FP 保存/恢复把 f8 弄丢，下一次读也会露出来。
 // 所以这里读一次就够判别"exec 有没有重置"。
     usr::write_str(f8 == 0 ? " -> RESET OK\n" : " -> BAD: execve did not reset FP\n");
 
