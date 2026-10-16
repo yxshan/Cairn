@@ -166,6 +166,12 @@ void inherit_caps(Pid parent, Pid child) noexcept
     const auto before = chi->caps.live_count();
     g_last_inherit_stat = par->caps.inherit_into(chi->caps);
     g_last_inherit = chi->caps.live_count() - before;
+
+    /* 根目录能力是**继承**来的，不是每进程新铸的：继承把槽位下标与代数逐字镜像过去，
+     * 所以父进程那个 `Slot_id` 在子进程里同样有效，把这个编号抄给子进程即可。
+     * 漏了这一步的症状是"父进程能建文件、所有子进程一律 EACCES"——
+     * 而 shell 的重定向恰好全都发生在子进程里。 */
+    if (g_last_inherit_stat.copied > 0) { chi->snap.root_dir_cap = par->snap.root_dir_cap; }
 }
 
 cap::Space::Inherit_stat last_inherit_stat() noexcept { return g_last_inherit_stat; }

@@ -463,9 +463,49 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         }
         return static_cast<lib::i64>(done);
     }
-    if (table_used && d.value().kind == 1) {
-        /* 文件写：v1 的 fs 是**只读** initramfs ⇒ `EROFS`（**不是** ENOSYS，也不是假成功） */
-        return -30;
+    if (table_used && d.value().kind == proc::Fd_kind_file) {
+        /* 先过权利，再看存储。缺 `File::Write` 说明这个 fd 的授权上限里就没有写
+         * （例如它在没有 `Dir::Write` 的目录里被打开）—— 那是 `-EACCES`，
+         * 与"存储是只读的"是两件事。 */
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                           static_cast<lib::u16>(fs::File_obj::R::Write),
+                                           lib::GAll.mask)) {
+            return -13;                                                // -EACCES
+        }
+        /* 归档条目在内核镜像里，改它就是改代码段 ⇒ `-EROFS`（不是 ENOSYS，也不是假成功）。 */
+        if (!fs::overlay_is(d.value().object)) { return -30; }         // -EROFS
+
+        const auto ofd = proc::ofd_get(me, d.value().ofd);
+        const lib::u64 start = ofd.has_value() ? ofd.value().offset : d.value().offset;
+
+        lib::u8 chunk[kChunk]{};
+        lib::u64 done = 0;
+        while (done < len) {
+            const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+            arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
+            const auto w = fs::overlay_write(d.value().object, start + done, chunk,
+                                             static_cast<lib::usize>(n));
+            if (!w.has_value()) {
+                /* 一次都没写进去时把 errno 透出去（容量上限是 `-EFBIG`）；
+                 * 已经写了若干字节就是短写，按 POSIX 返回累计值。 */
+                if (done > 0) { break; }
+                return (w.error() == fs::Fs_err::Too_big) ? -27 : -5;  // -EFBIG / -EIO
+            }
+            done += w.value();
+            if (w.value() < n) { break; }                              // 短写
+        }
+        if (done > 0) {
+            if (ofd.has_value()) {
+                auto o = ofd.value();
+                o.offset += done;
+                proc::ofd_set(me, d.value().ofd, o);
+            } else {
+                auto nd = d.value();
+                nd.offset += done;
+                proc::fd_set(me, fd, nd);
+            }
+        }
+        return static_cast<lib::i64>(done);
     }
     /* ★ t13/G2：控制台（fd 0/1/2 的真表项）—— `write` 打到串口 */
     if (table_used && d.value().kind == proc::Fd_kind_console) {
@@ -551,6 +591,121 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return static_cast<lib::i64>(done);
 }
 
+/* ---- 路径解析的小工具（只做字符串，不做授权）----
+ *
+ * 授权在 `openat` 里按目录能力判定，这里只负责把用户给的一串字节变成
+ * "一个规范化的绝对路径"，再拆成父目录与最后一段。 */
+
+/* 把 `src` 规范化进 `dst`：去掉结尾的斜杠（根除外）。 */
+[[nodiscard]] bool path_norm(const char* src, char* dst, lib::usize cap) noexcept
+{
+    lib::usize n = 0;
+    while (src[n] != 0) { ++n; }
+    while (n > 1 && src[n - 1] == '/') { --n; }
+    if (n == 0 || n + 1 > cap) { return false; }
+    for (lib::usize i = 0; i < n; ++i) { dst[i] = src[i]; }
+    dst[n] = 0;
+    return true;
+}
+
+/* 把 `rel` 接到目录 `dir` 之后；`rel` 是绝对路径时直接规范化它。 */
+[[nodiscard]] bool path_join(const char* dir, const char* rel, char* dst, lib::usize cap) noexcept
+{
+    if (rel[0] == '/') { return path_norm(rel, dst, cap); }
+
+    lib::usize d = 0;
+    while (dir[d] != 0) { ++d; }
+    while (d > 1 && dir[d - 1] == '/') { --d; }
+
+    lib::usize w = 0;
+    if (!(d == 1 && dir[0] == '/')) {
+        for (lib::usize i = 0; i < d; ++i) { if (w + 1 >= cap) { return false; } dst[w++] = dir[i]; }
+    }
+    if (w + 1 >= cap) { return false; }
+    dst[w++] = '/';
+    for (lib::usize i = 0; rel[i] != 0; ++i) {
+        if (w + 1 >= cap) { return false; }
+        dst[w++] = rel[i];
+    }
+    dst[w] = 0;
+    return path_norm(dst, dst, cap);
+}
+
+/* 拆出父目录与最后一段。`abs` 必须是规范化的绝对路径；`/` 的父与最后一段都是它自己。 */
+[[nodiscard]] bool path_split(const char* abs, char* parent, lib::usize pcap,
+                              char* base, lib::usize bcap) noexcept
+{
+    lib::usize n = 0;
+    while (abs[n] != 0) { ++n; }
+    if (n == 0 || abs[0] != '/') { return false; }
+    if (n == 1) {
+        if (pcap < 2 || bcap < 2) { return false; }
+        parent[0] = '/'; parent[1] = 0;
+        base[0] = '/'; base[1] = 0;
+        return true;
+    }
+    lib::usize cut = n;
+    while (cut > 1 && abs[cut - 1] != '/') { --cut; }
+    lib::usize plen = (cut > 1) ? (cut - 1) : 1;
+    if (plen + 1 > pcap) { return false; }
+    for (lib::usize i = 0; i < plen; ++i) { parent[i] = abs[i]; }
+    parent[plen] = 0;
+
+    const lib::usize blen = n - cut;
+    if (blen + 1 > bcap) { return false; }
+    for (lib::usize i = 0; i < blen; ++i) { base[i] = abs[cut + i]; }
+    base[blen] = 0;
+    return true;
+}
+
+/* 目录路径对应的目录号（与 `dir_path` 的枚举口径一致）。 */
+[[nodiscard]] bool dir_id_of(const char* path, lib::u64* out) noexcept
+{
+    char d[fs::Cpio_max_name]{};
+    for (lib::u64 k = 0; fs::dir_path(k, d, sizeof(d)); ++k) {
+        if (str_eq(d, path)) { *out = k; return true; }
+    }
+    return false;
+}
+
+/* 铸造一个能力并把它装进一个最小可用的 fd。返回 0 表示失败。
+ *
+ * 失败路径必须是"什么都不留下"：能力表的槽位在任一后续步骤失败时都归还，
+ * 否则反复失败的 `openat` 会把能力表耗光（那就是一条能把进程表拖死的泄漏）。
+ * `use_ofd` 为真时分配打开文件描述（`dup` 之后偏移才按 POSIX 共享）。 */
+template <class T, auto S>
+[[nodiscard]] lib::u64 install_fd(proc::Pid me, lib::u8 kind, lib::u64 object, bool cloexec,
+                                  lib::u64 init_offset, bool use_ofd) noexcept
+{
+    auto& sp = proc::space_of(me);
+    const auto minted = sp.create<T, lib::GAll, S>(object);
+    if (!minted.has_value()) { return 0; }                        // 能力表满
+
+    lib::u64 fd = 0;
+    for (lib::u64 k = 3; k < proc::Max_fds; ++k) {                // 0/1/2 留给标准流
+        const auto d = proc::fd_get(me, k);
+        if (d.has_value() && !d.value().used) { fd = k; break; }
+    }
+    if (fd == 0) { (void)sp.release(minted.value().id()); return 0; }
+
+    proc::File_desc nd{};
+    nd.used    = true;
+    nd.kind    = kind;
+    nd.object  = object;
+    nd.cap     = minted.value().id();
+    nd.cloexec = cloexec;
+    nd.offset  = init_offset;
+
+    if (use_ofd) {
+        const lib::u64 od = proc::ofd_alloc(me);
+        if (od == 0) { (void)sp.release(minted.value().id()); return 0; }
+        nd.ofd = od;
+        proc::ofd_set(me, od, proc::Ofd{ true, init_offset });
+    }
+    proc::fd_set(me, fd, nd);
+    return fd;
+}
+
 /* ★ t13/G2：`File_desc` 有没有**后端能力**？控制台（`kind == 4`）没有 —— 它由内核自带，
  * 不是能力空间里的槽位。凡是 `release`/`duplicate_slot`/`usable_raw` 之前都必须先问这一句，
  * 否则会拿空的 `Slot_id{0,0}` 去动能力表的**第 0 号槽位**（那是个真实槽位）。 */
@@ -572,12 +727,18 @@ void close_fd(proc::Pid me, lib::u64 fd) noexcept
     /* 若是管道/套接字端，且**没有别的 fd** 还指着同一个通道，就回收通道。 */
     if (d.value().kind == proc::Fd_kind_channel) {
         const lib::u64 ch = d.value().object;
+        /* 引用计数必须**跨进程**看：管道的两端常常分处两个进程（shell 的管道
+         * 就是这样），只看本进程的 fd 表会在 shell 关掉自己那一份时把整条通道
+         * 回收掉，另一端的 read/write 随即拿到 EIO。 */
         bool still = false;
-        for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
-            if (k == fd) { continue; }
-            const auto x = proc::fd_get(me, k);
-            if (x.has_value() && x.value().used && x.value().kind == proc::Fd_kind_channel &&
-                x.value().object == ch) { still = true; break; }
+        for (lib::u64 p = 1; p <= proc::Max_procs && !still; ++p) {
+            const auto pid = static_cast<proc::Pid>(p);
+            for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+                if (pid == me && k == fd) { continue; }
+                const auto x = proc::fd_get(pid, k);
+                if (x.has_value() && x.value().used && x.value().kind == proc::Fd_kind_channel &&
+                    x.value().object == ch) { still = true; break; }
+            }
         }
         if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
     }
@@ -859,100 +1020,163 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
 
     case Nr_openat: {
-        /* a0 = dirfd（v1 忽略：没有 cwd，只支持绝对路径）、a1 = 路径、a2 = flags、a3 = mode
+        /* a0 = dirfd、a1 = 路径、a2 = flags、a3 = mode。flags 取 asm-generic 的值
+         * （riscv64 没有自己的 fcntl.h）。
          *
-         * ★ F5（t8）：旧实现**从不读 `a2`** ⇒ `open(path, O_WRONLY)` 会成功返回一个只读 fd，
-         *   调用方要到 `write` 才知道不行（`-EROFS`）。现在**在 open 阶段**就按意图判定：
-         *   本内核的 `fs` 是**只读** initramfs，所以"写意图"必须在这里回 `-EROFS`(-30)。
-         *   （`O_CREAT` 也属于写意图：只读 fs 里创建不了文件，回 `-ENOENT` 是**误导**，
-         *     它会让调用方以为"路径打错"而不是"文件系统只读"。） */
-        const lib::u64 flags = a2;
-        constexpr lib::u64 kO_WRONLY = 1, kO_RDWR = 2, kO_CREAT = 0x40,
-                          kO_TRUNC = 0x200, kO_APPEND = 0x400;
-        constexpr lib::u64 k_write_intent = kO_WRONLY | kO_RDWR | kO_CREAT | kO_TRUNC | kO_APPEND;
-        if ((flags & k_write_intent) != 0) { f.x[10] = static_cast<u64>(-30); break; }   // -EROFS
-        const bool o_cloexec = (flags & 0x8'0000ull) != 0;
+         * 授权按目录能力判定：解析路径要从某个目录开始，而"从哪个目录开始"这件事
+         * 本身就是一份授权。三个权利的分工是 `Lookup` 找名字、`Create` 加名字、
+         * `Write` 改既有对象的内容 —— 缺哪一项就回哪一项的错，都是 `-EACCES`。
+         * @see docs/adr/0014-Dir的派生基线.md */
+        constexpr lib::u64 kO_WRONLY = 1, kO_RDWR = 2, kO_CREAT = 0x40, kO_EXCL = 0x80,
+                          kO_TRUNC = 0x200, kO_APPEND = 0x400, kO_DIRECTORY = 0x1'0000;
+        const lib::u64 acc = a2 & 3;
+        if (acc == 3) { f.x[10] = static_cast<u64>(-22); break; }              // -EINVAL
+        const bool wr          = (acc == kO_WRONLY || acc == kO_RDWR);
+        const bool want_creat  = (a2 & kO_CREAT) != 0;
+        const bool want_excl   = (a2 & kO_EXCL) != 0;
+        const bool want_trunc  = (a2 & kO_TRUNC) != 0;
+        const bool want_append = (a2 & kO_APPEND) != 0;
+        const bool want_dir    = (a2 & kO_DIRECTORY) != 0;
+        const bool o_cloexec   = (a2 & 0x8'0000ull) != 0;
 
-        char path[fs::Cpio_max_name]{};
-        if (!read_user_cstr_checked(a1, path, sizeof(path))) {
+        char rel[fs::Cpio_max_name]{};
+        if (!read_user_cstr_checked(a1, rel, sizeof(rel))) {
             f.x[10] = static_cast<u64>(-14); break;                           // -EFAULT
         }
 
-        /* ---- B2：目录 ----
-         * 目录没有归档条目，所以先判断；fd 里存**目录号**而不是路径。 */
-        if (fs::is_dir(path)) {
-            lib::u64 did = 0;
-            bool found = false;
-            char dpath[fs::Cpio_max_name]{};
-            for (lib::u64 k = 0; fs::dir_path(k, dpath, sizeof(dpath)); ++k) {
-                if (str_eq(dpath, path)) { did = k; found = true; break; }
-            }
-            if (!found) { f.x[10] = static_cast<u64>(-2); break; }
+        const auto me = proc::current();
+        const auto snap = proc::get(me);
 
-            const auto me = proc::current();
-            const auto minted = proc::space_of(me).create<fs::File_obj, lib::GAll,
-                                                         fs::File_obj::only(fs::File_obj::R::Read)>(
-                fs::Dir_marker);
-            if (!minted.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
-
-            lib::u64 dfd = 0;
-            for (lib::u64 k = 3; k < proc::Max_fds; ++k) {
-                const auto x = proc::fd_get(me, k);
-                if (x.has_value() && !x.value().used) { dfd = k; break; }
+        /* ---- 1. 从哪里开始解析 ---- */
+        char base_dir[fs::Cpio_max_name]{};
+        lib::Slot_id dir_cap{};
+        if (a0 == static_cast<u64>(-100) || rel[0] == '/') {                  // AT_FDCWD 或绝对路径
+            base_dir[0] = '/'; base_dir[1] = 0;
+            if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+        } else {
+            const auto d = proc::fd_get(me, a0);
+            if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+            if (d.value().kind != proc::Fd_kind_dir) { f.x[10] = static_cast<u64>(-20); break; }
+            dir_cap = d.value().cap;
+            if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) {
+                f.x[10] = static_cast<u64>(-9); break;
             }
-            if (dfd == 0) {
-                (void)proc::space_of(me).release(minted.value().id());
-                f.x[10] = static_cast<u64>(-24);
+        }
+
+        char full[fs::Cpio_max_name]{};
+        if (!path_join(base_dir, rel, full, sizeof(full))) {
+            f.x[10] = static_cast<u64>(-36); break;                           // -ENAMETOOLONG
+        }
+
+        /* ---- 2. 父目录必须存在；而且要用**父目录**的能力去授权 ---- */
+        char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
+        if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) {
+            f.x[10] = static_cast<u64>(-36); break;
+        }
+        if (!fs::is_dir(parent)) { f.x[10] = static_cast<u64>(-2); break; }   // -ENOENT
+
+        auto& sp = proc::space_of(me);
+        const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
+            return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), lib::GAll.mask);
+        };
+
+        /* 路径每走一层就要那一层的能力。起点那份是调用者的（根能力或 dirfd 的能力）；
+         * 一旦跨进子目录，能拿到的只是**派生**出来的目录能力，按派生基线它只有
+         * `Lookup` 与 `Read` —— 于是"读子目录里的文件"可以，"在子目录里创建或改写"
+         * 不可以。这条正好是"未持 `Dir::Write` 时写既有文件回 EACCES"的落点。 */
+        const bool same_dir    = str_eq(parent, base_dir);
+        const bool parent_root = str_eq(parent, "/");
+        lib::Slot_id parent_cap = dir_cap;
+        bool derived = false;
+        if (!same_dir) {
+            if (parent_root && snap.has_value()) { parent_cap = snap.value().root_dir_cap; }
+            else { derived = true; }
+        }
+        const bool p_lookup = may_on(parent_cap, fs::Dir_obj::R::Lookup);
+        const bool p_write  = !derived && may_on(parent_cap, fs::Dir_obj::R::Write);
+        const bool p_create = !derived && may_on(parent_cap, fs::Dir_obj::R::Create);
+
+        /* ---- 3. 目标存在吗？覆盖层优先，然后归档 ---- */
+        const bool target_is_dir = str_eq(full, "/") || fs::is_dir(full);
+        const auto ov = fs::overlay_open(full);
+        const bool in_overlay = ov.has_value();
+        bool in_archive = false;
+        if (!in_overlay && !target_is_dir) { in_archive = fs::archive_has(full); }
+        const bool exists = target_is_dir || in_overlay || in_archive;
+
+        if (exists) {
+            if (want_creat && want_excl) { f.x[10] = static_cast<u64>(-17); break; }   // -EEXIST
+            if (!p_lookup) { f.x[10] = static_cast<u64>(-13); break; }
+
+            if (target_is_dir) {
+                if (wr || want_trunc) { f.x[10] = static_cast<u64>(-21); break; }      // -EISDIR
+                /* 目录 fd 拿到的是**派生**的目录能力：派生基线只给 `Lookup` 与 `Read`，
+                 * 于是拿这个 fd 去创建或改写子项会被拒 —— 那正是模型在工作。 */
+                lib::u64 did = 0;
+                if (!dir_id_of(full, &did)) { f.x[10] = static_cast<u64>(-2); break; }
+                const lib::u64 fd = install_fd<fs::Dir_obj, fs::Dir_lookup_read>(
+                    me, proc::Fd_kind_dir, did, o_cloexec, 0, false);
+                if (fd == 0) { f.x[10] = static_cast<u64>(-24); break; }               // -EMFILE
+                f.x[10] = fd;
                 break;
             }
-            proc::File_desc dd{};
-            dd.used = true; dd.kind = 3; dd.object = did; dd.cap = minted.value().id();
-            dd.cloexec = o_cloexec;
-            proc::fd_set(me, dfd, dd);
-            f.x[10] = dfd;
+
+            if (want_dir) { f.x[10] = static_cast<u64>(-20); break; }                  // -ENOTDIR
+            /* 写意图先过权利：缺 `Write` 是 `-EACCES`，与存储是不是只读无关。 */
+            if (wr && !p_write) { f.x[10] = static_cast<u64>(-13); break; }
+            if (!in_overlay) {
+                /* 归档条目是只读存储：写意图与截断都在这里回 `-EROFS`，
+                 * 而不是先给一个看起来能写的 fd、等 `write` 时才失败。 */
+                if (wr || want_trunc) { f.x[10] = static_cast<u64>(-30); break; }
+            }
+
+            lib::u64 entry = 0;
+            if (in_overlay) {
+                entry = ov.value();
+                if (want_trunc) {
+                    const auto t = fs::overlay_truncate(entry);
+                    if (!t.has_value()) { f.x[10] = static_cast<u64>(-5); break; }     // -EIO
+                }
+            } else {
+                const auto e = fs::open(full);
+                if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }
+                entry = e.value();
+            }
+
+            lib::u64 init_off = 0;
+            if (want_append) {
+                const auto sz = fs::size_of(entry);
+                if (sz.has_value()) { init_off = sz.value(); }
+            }
+
+            const bool can_write = p_write;
+            const lib::u64 fd = can_write
+                ? install_fd<fs::File_obj, fs::File_read_write>(me, proc::Fd_kind_file, entry,
+                                                                o_cloexec, init_off, true)
+                : install_fd<fs::File_obj, fs::File_read_only>(me, proc::Fd_kind_file, entry,
+                                                               o_cloexec, init_off, true);
+            if (fd == 0) { f.x[10] = static_cast<u64>(-24); break; }
+            f.x[10] = fd;
             break;
         }
 
-        const auto e = fs::open(path);
-        if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }        // -ENOENT
-
-        /* ★ **C5 在这里落地**：fd 不是内核另开的一张表项，而是**一个能力的视图** ——
-         *   先铸造一个 `File` 能力，fd 只是它的编号。 */
-        const auto me = proc::current();
-        const auto minted = proc::space_of(me).create<fs::File_obj, lib::GAll,
-                                                     fs::File_obj::only(fs::File_obj::R::Read)>(
-            e.value());
-        if (!minted.has_value()) { f.x[10] = static_cast<u64>(-24); break; }  // -EMFILE
-
-        lib::u64 fd = 0;
-        for (lib::u64 k = 3; k < proc::Max_fds; ++k) {                        // 0/1/2 留给标准流
-            const auto d = proc::fd_get(me, k);
-            if (d.has_value() && !d.value().used) { fd = k; break; }
-        }
-        if (fd == 0) {
-            (void)proc::space_of(me).release(minted.value().id());
-            f.x[10] = static_cast<u64>(-24);
+        /* ---- 4. 新建：需要 `Dir::Create` ---- */
+        if (!want_creat) { f.x[10] = static_cast<u64>(-2); break; }                   // -ENOENT
+        if (!p_create) { f.x[10] = static_cast<u64>(-13); break; }  // -EACCES
+        {
+            const auto now = static_cast<lib::u32>(arch::read_time() / 100u);
+            const auto made = fs::overlay_create(full, static_cast<lib::u32>(a3), now);
+            if (!made.has_value()) {
+                const int code = (made.error() == fs::Fs_err::No_space) ? -28 : -5;    // -ENOSPC
+                f.x[10] = static_cast<u64>(code); break;
+            }
+            /* 新建的对象拿该类型的全部权利（派生基线里唯一不受上限约束的一行）。 */
+            const lib::u64 fd = install_fd<fs::File_obj, fs::File_obj::full()>(
+                me, proc::Fd_kind_file, made.value(), o_cloexec, 0, true);
+            if (fd == 0) { f.x[10] = static_cast<u64>(-24); break; }
+            f.x[10] = fd;
             break;
         }
-        proc::File_desc d{};
-        d.used = true; d.kind = 1; d.object = e.value(); d.cap = minted.value().id();
-        d.cloexec = o_cloexec;
-        /* ★ F3（t8）：**打开文件描述**（偏移的真正宿主）。`dup`/`dup3`/`F_DUPFD`
-         *   复制 `File_desc` 就自然共享它 ⇒ 偏移按 POSIX 共享。分配失败时退回
-         *   "私有偏移"（`ofd == 0`）—— 那是 v1 的兼容路径，**不是**静默成功。 */
-        /* ★ t13/G1：`ofd_alloc` 失败**不得**静默退回"私有偏移" ——
-         *   那是一次没有日志的 POSIX 违反（`dup` 不再共享偏移）。宁可让 open 失败。 */
-        const lib::u64 od = proc::ofd_alloc(me);
-        if (od == 0) {
-            (void)proc::space_of(me).release(minted.value().id());   // 归还刚铸的能力
-            f.x[10] = static_cast<u64>(-24);                         // -EMFILE
-            break;
-        }
-        d.ofd = od;
-        proc::ofd_set(me, od, proc::Ofd{ true, 0 });
-        proc::fd_set(me, fd, d);
-        f.x[10] = fd;
-        break;
     }
     case Nr_read: {
         /* a0 = fd、a1 = buf、a2 = count（P0-5 分块 + P0-6 校验，见 `fd_read`） */
@@ -1255,6 +1479,101 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         for (lib::u64 i = 0; i < 32; ++i) { f.f[i] = rd_le64(ctx + 272 + i * 8); }
         f.fcsr = rd_le64(ctx + 528);
         return;                                              // **不推进 sepc**
+    }
+    case Nr_utimensat: {
+        /* utimensat(dirfd, path, times[2], flags)。
+         *
+         * `times` 为 0 表示"现在"；否则是两项 `timespec`（访问时间、修改时间），
+         * 每项 16 字节。本内核只记修改时间，而且只记在覆盖层条目上 ——
+         * 归档条目不可写，对它"接受但只记内存"（时间戳进不了归档）。
+         * `flags` 只接受 0。 */
+        constexpr lib::u64 kUtimens_omit = 0x3FFF'FFFEull;
+        const lib::u64 times_va = a2;
+        lib::u64 mtime_sec = static_cast<lib::u64>(arch::read_time() / 100u);
+        bool want_time = true;
+
+        if (times_va != 0) {
+            if (!vm::user_ok(times_va, 32, false)) { f.x[10] = static_cast<u64>(-14); break; }
+            lib::u8 ts[32]{};
+            arch::copy_from_user(ts, times_va, sizeof(ts));
+            const lib::u64 mt_sec = rd_le64(ts + 16);
+            const lib::u64 mt_ns  = rd_le64(ts + 24);
+            if (mt_ns == kUtimens_omit) { want_time = false; }
+            else { mtime_sec = mt_sec; }
+        }
+        if (a3 != 0) { f.x[10] = static_cast<u64>(-22); break; }                  // -EINVAL
+
+        const auto me = proc::current();
+        lib::u64 entry = 0;
+
+        if (a1 == 0) {
+            /* `futimens(fd, …)`：对打开的文件描述操作 */
+            const auto d = proc::fd_get(me, a0);
+            if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+            if (d.value().kind == proc::Fd_kind_dir) { f.x[10] = static_cast<u64>(-21); break; }
+            if (d.value().kind != proc::Fd_kind_file) { f.x[10] = static_cast<u64>(-22); break; }
+            if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                               static_cast<lib::u16>(fs::File_obj::R::Write),
+                                               lib::GAll.mask)) {
+                f.x[10] = static_cast<u64>(-13); break;                           // -EACCES
+            }
+            entry = d.value().object;
+        } else {
+            char rel[fs::Cpio_max_name]{};
+            if (!read_user_cstr_checked(a1, rel, sizeof(rel))) {
+                f.x[10] = static_cast<u64>(-14); break;
+            }
+            const auto snap = proc::get(me);
+            char base_dir[fs::Cpio_max_name]{};
+            lib::Slot_id dir_cap{};
+            if (a0 == static_cast<u64>(-100) || rel[0] == '/') {
+                base_dir[0] = '/'; base_dir[1] = 0;
+                if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+            } else {
+                const auto d = proc::fd_get(me, a0);
+                if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
+                if (d.value().kind != proc::Fd_kind_dir) { f.x[10] = static_cast<u64>(-20); break; }
+                dir_cap = d.value().cap;
+                if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) {
+                    f.x[10] = static_cast<u64>(-9); break;
+                }
+            }
+            char full[fs::Cpio_max_name]{};
+            if (!path_join(base_dir, rel, full, sizeof(full))) {
+                f.x[10] = static_cast<u64>(-36); break;
+            }
+            char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
+            if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) {
+                f.x[10] = static_cast<u64>(-36); break;
+            }
+            if (!fs::is_dir(parent)) { f.x[10] = static_cast<u64>(-2); break; }   // -ENOENT
+            if (!str_eq(parent, base_dir)) {
+                if (!str_eq(parent, "/")) { f.x[10] = static_cast<u64>(-13); break; }
+                if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+            }
+            /* 改的是**既有对象**的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
+            if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
+                                               static_cast<lib::u16>(fs::Dir_obj::R::Write),
+                                               lib::GAll.mask)) {
+                f.x[10] = static_cast<u64>(-13); break;                           // -EACCES
+            }
+            const auto ovp = fs::overlay_open(full);
+            if (ovp.has_value()) {
+                entry = ovp.value();
+            } else {
+                const auto e = fs::open(full);
+                if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }    // -ENOENT
+                entry = e.value();
+            }
+        }
+
+        /* 归档条目不可写：接受这次请求，但不记任何东西（时间戳进不了归档）。 */
+        if (fs::overlay_is(entry) && want_time) {
+            const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
+            if (!r.has_value()) { f.x[10] = static_cast<u64>(-5); break; }
+        }
+        f.x[10] = 0;
+        break;
     }
     case Nr_getdents64: {
         /* getdents64(fd, buf, len) —— 目录项按 `linux_dirent64` 写出 */

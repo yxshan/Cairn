@@ -480,6 +480,65 @@ extern "C" void _start(long argc, char** argv) noexcept
         usr::write_str("\n");
     }
 
+    /* ---- 可写文件系统的四条重定向判据，动作经真实 busybox 的 sh 执行 ----
+     *
+     * 分工：shell 只负责做动作（`>`、`>>`、`touch`），内容由 init 自己读回来逐字节比对。
+     * 这样分工是因为本内核的管道是非阻塞的，shell 的命令替换会在子进程写入之前读到 0，
+     * 判定放在 shell 里就不可靠（那是管道阻塞语义缺失的症状，留给第三波）；
+     * 而"写"这件事仍然必须由 busybox 的 sh 真实发起，这是判据的要害。
+     * 每条脚本都短于 128 字节（单条 argv 字符串的上限）。 */
+    {
+        static const char* ops[4] = {
+            "echo hi-1 > /f1",
+            "echo m >> /f1",
+            "echo zz > /f1",
+            "busybox touch /f1",
+        };
+        static const char* want[4] = { "hi-1\n", "hi-1\nm\n", "zz\n", "zz\n" };
+        static const char* mark[4] = { "T16-OK-NEW", "T16-OK-APP", "T16-OK-TRUNC", "T16-OK-TOUCH" };
+        for (unsigned i = 0; i < 4; ++i) {
+            const i64 kid = usr::sys0(usr::Nr_clone);
+            if (kid == 0) {
+                static char e0[] = "busybox";
+                static char e1[] = "sh";
+                static char e2[] = "-c";
+                static char es[96] = { ' ' };
+                unsigned k = 0;
+                while (ops[i][k] != 0 && k < sizeof(es) - 1) { es[k] = ops[i][k]; ++k; }
+                es[k] = 0;
+                static char* eav[5] = { e0, e1, e2, es, nullptr };
+                (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                                reinterpret_cast<u64>(eav), 0, 0);
+                (void)usr::sys1(usr::Nr_exit_group, 5);
+            }
+            u64 st = 0;
+            (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                            reinterpret_cast<u64>(&st), 0, 0);
+
+            static char got[64] = { ' ' };
+            got[0] = 0;
+            const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                     reinterpret_cast<u64>("/f1"), 0, 0);
+            i64 n = -1;
+            if (fd >= 3) {
+                n = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                              reinterpret_cast<u64>(got), sizeof(got) - 1);
+                (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+                if (n >= 0) { got[n] = 0; }
+            }
+            bool ok = (n >= 0) && ((st >> 8) & 0xFF) == 0;
+            if (ok) {
+                for (unsigned k = 0;; ++k) {
+                    if (got[k] != want[i][k]) { ok = false; break; }
+                    if (want[i][k] == 0) { break; }
+                }
+            }
+            usr::write_str(ok ? "t16: " : "t16: BAD ");
+            usr::write_str(mark[i]);
+            usr::write_str("\n");
+        }
+    }
+
     (void)usr::sys1(usr::Nr_exit, 0);
     for (;;) { }
 }

@@ -1,15 +1,24 @@
 #ifndef KERNEL_FS_FS_HPP
 #define KERNEL_FS_FS_HPP
 
-/* fs：只读 initramfs（V11）。
+/* fs：initramfs（V11 起只读，V14 起加一层可写覆盖）。
  *
  * 格式是 **CPIO newc** —— Linux initramfs 用的那个。选它是因为所有字段都是
  * **8 位十六进制 ASCII**：不用处理字节序，而且它是真实世界在用的格式。
  *
- * 零拷贝：文件内容**不复制**，`read_at` 直接从归档里搬字节。
+ * 零拷贝：归档里的文件内容**不复制**，`read_at` 直接从归档里搬字节。
  * 归档本身在内核镜像里（`.initramfs` 段），由 `arch::initramfs_begin/size` 给出。
  *
- * v1 是**只读**的：没有写、没有创建、没有目录树（路径是扁平的绝对路径）。*/
+ * 归档本身**永远只读**（它就在内核镜像里，改它等于改代码段）。可写性来自
+ * 一层 RAM 覆盖层：`overlay_create` 建条目、`overlay_write` 写字节，
+ * 查找顺序是**先覆盖层、后归档**，同名时覆盖层胜出。
+ *
+ * @resp 归档的解析与读取、覆盖层条目的生命周期、按路径的查找与目录视图。
+ * @nonresp 能力（fd 到权利的映射）由 syscall 层决定；本模块只报"有没有这个对象"，
+ *          不判断调用者是否有权写它。
+ * @onfail 查找失败返回 `Fs_err`，由调用方翻译成 errno。
+ * @see docs/adr/0014-Dir的派生基线.md
+ */
 
 #include <kernel/cap/space.hpp>
 #include <kernel/lib/core_cap.hpp>
@@ -19,20 +28,24 @@
 
 namespace kernel::fs {
 
-/* `File` 对象类型（S3.7.2 的 7 个带权利类型之一）。
+/* `File` 对象类型（S3.7.2 的带权利类型之一）。
  *
- * **C5（"POSIX 是视图"）在这里落地**：用户拿到的 fd **不是**内核里另开的一张表，
- * 而是**一个能力的视图** —— `openat` 铸造一个 `File` 能力，fd 只是它的编号。
- * 于是 `close` = 释放能力、**`SCM_RIGHTS` 传递 = `Transfer` 闸门**（S5.3 原文：
- * "`Transfer`：交给其他主体（对应 `SCM_RIGHTS`）"）。*/
+ * 用户拿到的 fd 不是内核里另开的一张表，而是一个能力的视图：`openat` 铸造一个
+ * `File` 能力，fd 只是它的编号。于是 `close` 等于释放能力、fd 传递等于 `Transfer` 闸门。
+ *
+ * 6 个权利的分工：`Read`/`Write` 管数据，`Seek` 管偏移，`GetAttr` 管元数据
+ * （`fstat`），`Execute` 管把它交给 `execve`，`Truncate` 管把它清空。
+ * 派生上限见 fs.hpp 的 `Dir_obj` 与 `openat` 的实现。 */
 struct File_obj {
-    enum class R : lib::u16 { Read = 1, Write = 2 };
+    enum class R : lib::u16 {
+        Read = 1, Seek = 2, GetAttr = 4, Execute = 8, Write = 16, Truncate = 32,
+    };
 
     struct Spec {
         lib::u16 mask = 0;   // F14
     };
 
-    static constexpr Spec full() noexcept { return Spec{ 0x3 }; }
+    static constexpr Spec full() noexcept { return Spec{ 0x3F }; }
     static constexpr Spec only(R r) noexcept { return Spec{ static_cast<lib::u16>(r) }; }
     static constexpr Spec intersect(Spec a, Spec b) noexcept
     {
@@ -55,6 +68,48 @@ struct File_obj {
     };
 };
 
+/* `Dir` 对象类型（S3.7.2 的 7 个权利）。
+ *
+ * 三个容易混的权利：
+ *   - `Lookup`：按名字在本目录里**找到**一个对象（只读打开与元数据查询都靠它）；
+ *   - `Create`：在本目录里**新增**一个名字；
+ *   - `Write`：本目录里**已存在**的对象可以被写（截断与追加也归它）。
+ * 分开的理由是"新增名字"与"改写既有内容"是两种不同的授权，合成一个会让
+ * 只读打开变成提权口子。
+ * @see docs/adr/0014-Dir的派生基线.md */
+struct Dir_obj {
+    enum class R : lib::u16 {
+        Lookup = 1, Read = 2, Create = 4, Unlink = 8, Write = 16,
+        RenameSource = 32, RenameTarget = 64,
+    };
+
+    struct Spec {
+        lib::u16 mask = 0;   // F14
+    };
+
+    static constexpr Spec full() noexcept { return Spec{ 0x7F }; }
+    static constexpr Spec only(R r) noexcept { return Spec{ static_cast<lib::u16>(r) }; }
+    static constexpr Spec intersect(Spec a, Spec b) noexcept
+    {
+        return Spec{ static_cast<lib::u16>(a.mask & b.mask) };
+    }
+    static constexpr bool permits(Spec s, R r) noexcept
+    {
+        return (s.mask & static_cast<lib::u16>(r)) != 0;
+    }
+
+    static constexpr kernel::cap::Kind kind = kernel::cap::Kind::Dir;
+
+    struct CapFactory {
+        template <lib::GenericSet G, auto S>
+        [[nodiscard]] static constexpr lib::Cap<Dir_obj, G, S>
+        make(lib::Slot_id id, kernel::cap::Mint_token const&) noexcept
+        {
+            return lib::Cap<Dir_obj, G, S>{ id };
+        }
+    };
+};
+
 enum class Fs_err : lib::u8 {
     Bad_magic,       // 不是 "070701"
     Truncated,       // 归档在条目中间就断了
@@ -63,6 +118,9 @@ enum class Fs_err : lib::u8 {
     Not_a_file,      // 是目录或其它非普通文件
     Not_mounted,     // 还没 mount
     Bad_offset,      // 读位置越界
+    No_space,        // 覆盖层的 32 个条目用完了
+    Too_big,         // 超出每文件 16 KiB 的上限
+    Is_dir,          // 目标是一个目录，不能当文件写
 };
 
 inline constexpr lib::u64 Cpio_header_size = 110;   // 6 + 13*8
@@ -79,7 +137,7 @@ struct Cpio_entry {
     lib::u32 mode        = 0;    // 低 16 位是权限；0o100000 是普通文件
 };
 
-/* 解析 `off` 处的一个条目。**全程边界检查**（归档是内嵌的，但仍然不信任它的数字）。 */
+/* 解析 `off` 处的一个条目。全程边界检查（归档是内嵌的，但仍然不信任它的数字）。 */
 [[nodiscard]] lib::Result<Cpio_entry, Fs_err>
 parse_cpio_entry(lib::Span<const lib::u8> img, lib::u64 off) noexcept;
 
@@ -99,12 +157,23 @@ void mount(lib::Span<const lib::u8> archive) noexcept;
 [[nodiscard]] bool    mounted() noexcept;
 [[nodiscard]] lib::usize entry_count() noexcept;
 
-/* 按**绝对路径**打开；返回可用来 `size_of`/`read_at` 的条目偏移。 */
+/* 按绝对路径打开；返回可用来 `size_of`/`read_at` 的条目编号。
+ *
+ * 后置：覆盖层里同名条目优先。返回值可能带上 `Overlay_tag` 位
+ * （见 `overlay_is`），调用方不要自己解析它的数值含义，只用
+ * `size_of`/`read_at`/`entry_span` 这些入口。 */
 [[nodiscard]] lib::Result<lib::u64, Fs_err> open(const char* path) noexcept;
 
 [[nodiscard]] lib::Result<lib::u64, Fs_err> size_of(lib::u64 entry) noexcept;
 
-/* 文件内容的**只读视图**（零拷贝 —— 归档就在内核镜像里）。
+/* 归档里是否存在这个名字（不论它是普通文件还是目录）。
+ * 与 `open` 的区别：`open` 只认普通文件，而"要不要新建"必须看全部名字。 */
+[[nodiscard]] bool archive_has(const char* path) noexcept;
+
+/* 条目名的最后一个路径分量之后的组件数（诊断用）。 */
+[[nodiscard]] lib::Result<lib::u32, Fs_err> mode_of(lib::u64 entry) noexcept;
+
+/* 文件内容的只读视图（归档是零拷贝；覆盖层给出它那段静态缓冲）。
  * `execve` 直接把它交给 `vm::load_elf`，不需要中间缓冲。 */
 [[nodiscard]] lib::Result<lib::Span<const lib::u8>, Fs_err> entry_span(lib::u64 entry) noexcept;
 
@@ -118,13 +187,14 @@ read_at(lib::u64 entry, lib::u64 off, void* dst, lib::usize n) noexcept;
 
 /* ---- B2：目录视图 ----
  *
- * v1 的归档是**扁平**的：`/bin/echo` 只是一个"名字里带斜杠"的条目，
- * 归档里**没有 `/bin` 这一条**。所以目录**由名字导出** ——
+ * v1 的归档是扁平的：`/bin/echo` 只是一个"名字里带斜杠"的条目，
+ * 归档里没有 `/bin` 这一条。所以目录由名字导出 ——
  * 不建索引、不分配内存，每次枚举线性扫描（v1 只有几个条目）。
  *
- * 这是 initramfs 的常规做法（真内核在这里建 dcache）；v1 直接扫。 */
+ * 这是 initramfs 的常规做法（真内核在这里建 dcache）；v1 直接扫。
+ * 覆盖层里的条目也参与目录视图，于是运行时新建的文件能被 `ls` 看到。 */
 
-/* `open` 的返回值：这是一个**目录**，归档里没有对应条目。 */
+/* `open` 的返回值：这是一个目录，归档里没有对应条目。 */
 inline constexpr lib::u64 Dir_marker = 0xFFFF'FFFF'FFFF'FFFFull;
 
 /* 一个目录项（**按值返回** —— F10：不把裸指针放出模块）。 */
@@ -135,16 +205,105 @@ struct Dir_item {
     bool      valid  = false;
 };
 
-/* `path` 是不是一个目录（`/`，或某个条目的**前缀目录**）。 */
+/* `path` 是不是一个目录（`/`，或某个条目的前缀目录，或覆盖层条目名给出的目录）。 */
 [[nodiscard]] bool is_dir(const char* path) noexcept;
 
-/* 第 `n` 个**直接子项**（已去重）。`valid == false` 表示没有第 n 个。 */
+/* 第 `n` 个直接子项（已去重）。`valid == false` 表示没有第 n 个。 */
 [[nodiscard]] Dir_item dir_item(const char* dir, lib::u64 n) noexcept;
 
 /* 去重后的目录集合：`0` 号恒为 `/`。
- * fd 里存的是**目录号**（`u64`），所以 `File_desc` 不必装路径字符串。 */
+ * fd 里存的是目录号（`u64`），所以 `File_desc` 不必装路径字符串。 */
 [[nodiscard]] bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept;
 [[nodiscard]] lib::u64 dir_total() noexcept;
+
+/* ---- 可写覆盖层（RAM overlay）----
+ *
+ * 32 个条目，每个最多 4 页（16 KiB）数据，数据取自 fs 自己的静态池
+ * （不从页分配器取：这样"写失败"永远只可能是容量或权利原因，不会中途
+ * 因为缺帧而留下半个文件）。
+ *
+ * 已知限制：覆盖层是内存态，同一次启动内可见，重启即消失；它只服务
+ * "在根目录（或某个已有目录）里新写一个普通文件"这一种形状，
+ * 不做子目录、不做符号链接、不做元数据（属主、时间戳）的持久化。
+ *
+ * 条目编号用 `Overlay_tag` 标出，与归档偏移区分开 —— 归档偏移是小的
+ * 递增值，最高位永远为 0。 */
+
+inline constexpr lib::u64 Overlay_tag   = 1ull << 63;
+inline constexpr lib::u64 Max_overlay   = 32;
+inline constexpr lib::u64 Overlay_pages = 4;
+inline constexpr lib::u64 Overlay_page_size = 4096;
+inline constexpr lib::u64 Overlay_max_size  = Overlay_pages * Overlay_page_size;
+inline constexpr lib::u32 Overlay_file_mode = 0o100644;
+
+/* 创建时的固定掩码。`umask`(166) 在本内核里是范围外，所以没有用户可设的掩码。 */
+inline constexpr lib::u32 Fixed_umask = 0o022;
+
+/* openat 派生基线用到的固定上限（数值与派生基线表一致）：
+ *   - `File_read_only`：只持 `Dir::Lookup` 时能派生的 `File` 上限；
+ *   - `File_read_write`：再加上 `Dir::Write` 之后的上限（含 `Truncate`）；
+ *   - `Dir_lookup_read`：由 `Dir::Lookup` 派生的**子目录**上限。
+ * 新建的对象不受上限约束，拿该类型的全部权利。 */
+inline constexpr File_obj::Spec File_read_only{ 0x0F };    // Read|Seek|GetAttr|Execute
+inline constexpr File_obj::Spec File_read_write{ 0x3F };   // 上面再加 Write|Truncate
+inline constexpr Dir_obj::Spec  Dir_lookup_read{ 0x03 };   // Lookup|Read
+
+struct Overlay_info {
+    bool      used  = false;   // F14
+    lib::u64  size  = 0;
+    lib::u32  mode  = 0;
+    lib::u32  mtime = 0;
+};
+
+/* 条目编号是否指向覆盖层（而不是归档偏移）。 */
+[[nodiscard]] bool overlay_is(lib::u64 entry) noexcept;
+
+/* 按绝对路径查覆盖层条目（只查覆盖层，不查归档）。 */
+[[nodiscard]] bool overlay_lookup(const char* path, Overlay_info* out) noexcept;
+
+/* 按绝对路径取覆盖层条目的编号；不存在时返回 `No_entry`。
+ * 与 `open` 的区别：它不看归档，调用方用它判断"这个名字是新建的吗"。 */
+[[nodiscard]] lib::Result<lib::u64, Fs_err> overlay_open(const char* path) noexcept;
+
+/* 覆盖层条目的内容视图（失败返回空 Span）。 */
+[[nodiscard]] lib::Span<const lib::u8> overlay_span(lib::u64 entry) noexcept;
+
+/* 按条目编号查覆盖层条目的元数据（归档条目返回 false）。 */
+[[nodiscard]] bool overlay_info(lib::u64 entry, Overlay_info* out) noexcept;
+
+/* 从覆盖层条目读字节，语义与 `read_at` 相同。 */
+[[nodiscard]] lib::Result<lib::usize, Fs_err>
+overlay_read_at(lib::u64 entry, lib::u64 off, void* dst, lib::usize n) noexcept;
+
+/* 新建一个覆盖层条目。已存在同名条目或归档里有同名文件时返回 `No_entry` 之外的
+ * 语义要看清：调用方必须先用 `open`/`overlay_lookup` 判断是否已存在。
+ * `mode` 只取低 12 位权限。表满返回 `No_space`。 */
+[[nodiscard]] lib::Result<lib::u64, Fs_err>
+overlay_create(const char* path, lib::u32 mode, lib::u32 now) noexcept;
+
+/* 从 `off` 写最多 `n` 字节；返回实际写入的字节数。
+ *
+ * 超出 `Overlay_max_size` 时**整体失败**（返回 `Too_big`）并且**不改变**
+ * 文件的任何字节 —— 这是"失败路径不得改变状态"的落点。
+ * `off` 落在文件末尾之后时，中间的空洞填 0。 */
+[[nodiscard]] lib::Result<lib::usize, Fs_err>
+overlay_write(lib::u64 entry, lib::u64 off, const void* src, lib::usize n) noexcept;
+
+/* 记下修改时间（秒）。时间戳由 syscall 层取好传进来：本模块不做时钟访问。 */
+[[nodiscard]] lib::Result<lib::Unit, Fs_err> overlay_set_mtime(lib::u64 entry, lib::u32 now) noexcept;
+
+/* 把大小截成 0（数据缓冲留着复用）。 */
+[[nodiscard]] lib::Result<lib::Unit, Fs_err> overlay_truncate(lib::u64 entry) noexcept;
+
+/* 把大小改成 `size`：变大时新区域填 0，变小时丢弃尾部字节。 */
+[[nodiscard]] lib::Result<lib::Unit, Fs_err> overlay_set_size(lib::u64 entry, lib::u64 size) noexcept;
+
+/* 重建整张表（进程表复位时调用，避免上一轮的条目漏到下一轮）。 */
+void overlay_reset() noexcept;
+
+/* 诊断：覆盖层自 0 起的条目数与第 `n` 个条目的名字。 */
+[[nodiscard]] lib::u64 overlay_total() noexcept;
+[[nodiscard]] bool overlay_name_at(lib::u64 n, char* out, lib::usize cap) noexcept;
 
 } // namespace kernel::fs
 

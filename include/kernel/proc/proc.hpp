@@ -120,6 +120,7 @@ struct Snapshot {
     lib::u64 exit_code = 0;
     lib::u32 killed_by = 0;            // 0 = 正常退出；其余 = 信号编号
     lib::Slot_id self_cap{};           // 自己那份 `Cap<Process,…>`（在自己空间里）
+    lib::Slot_id root_dir_cap{};       // 自己空间里那份 `Cap<Dir>`（`/`，7 个权利全给）
     lib::Slot_id parent_cap{};         // **父进程**空间里指向本进程的那份
     lib::u64 entry     = 0;
     lib::u64 stack_top = 0;

@@ -1,0 +1,285 @@
+#include <kernel/fs/fs.hpp>
+
+/* overlay：initramfs 之上的可写覆盖层。
+ *
+ * 形状有意做得极窄：32 个固定槽位，每个槽位自带 16 KiB 数据区，数据取自本文件里的
+ * 静态池。这样做的两个理由：
+ *   1. 不从页分配器取帧，于是"写失败"永远只有容量与权利两种原因，不会中途因为
+ *      缺帧而留下一个写了一半的文件（失败路径不得改变状态）；
+ *   2. 归档与覆盖层的数据来源在类型上就分开，读路径不必判断"这段内存是谁的"。
+ *
+ * 覆盖层只服务一种形状：在某个目录里新写一个普通文件。没有子目录、没有符号链接、
+ * 没有属主与时间戳的持久化。它是内存态，重启即消失。
+ *
+ * @resp 覆盖层槽位的生命周期、名字匹配、字节读写与容量上限。
+ * @nonresp 判断调用者是否有权写某个目录，那是 syscall 层与能力层的事；本模块
+ *          被调到时已经假定授权检查通过了。
+ * @onfail 返回 `Fs_err`：容量不足是 `No_space`，超上限是 `Too_big`，
+ *          条目号无效是 `No_entry`。任何失败都不改变已有条目的字节与大小。
+ * @see docs/adr/0014-Dir的派生基线.md
+ */
+
+namespace kernel::fs {
+
+namespace {
+
+using lib::u64;
+
+/* 一个槽位。`name` 存绝对路径（与归档条目名同一形式，例如 "/f1"）。 */
+struct Slot {
+    bool     used  = false;              // F14
+    char     name[Cpio_max_name] = {};
+    lib::u64 size  = 0;
+    lib::u32 mode  = 0;
+    lib::u32 mtime = 0;
+};
+
+constinit Slot g_slots[Max_overlay]{};
+constinit lib::u8 g_data[Max_overlay * Overlay_max_size]{};
+
+/* 长度（不含结尾 NUL）。 */
+[[nodiscard]] lib::usize str_len(const char* s) noexcept
+{
+    lib::usize n = 0;
+    while (s[n] != 0) { ++n; }
+    return n;
+}
+
+/* 去掉结尾斜杠后的长度（根除外），与归档条目名的比较口径一致。 */
+[[nodiscard]] lib::usize norm_len(const char* path) noexcept
+{
+    lib::usize n = str_len(path);
+    while (n > 1 && path[n - 1] == '/') { --n; }
+    return n;
+}
+
+/* 两个名字在"去掉结尾斜杠"的口径下相等。 */
+[[nodiscard]] bool name_eq(const char* a, const char* b) noexcept
+{
+    const lib::usize na = norm_len(a);
+    const lib::usize nb = norm_len(b);
+    if (na != nb) { return false; }
+    for (lib::usize i = 0; i < na; ++i) { if (a[i] != b[i]) { return false; } }
+    return true;
+}
+
+[[nodiscard]] bool index_ok(lib::u64 idx) noexcept { return idx < Max_overlay; }
+
+[[nodiscard]] lib::u8* data_of(lib::u64 idx) noexcept
+{
+    return g_data + static_cast<lib::usize>(idx * Overlay_max_size);
+}
+
+/* 找槽位下标；`path` 为 0 时表示"第一个未使用的槽位"。 */
+[[nodiscard]] lib::u64 find_index(const char* path) noexcept
+{
+    for (lib::u64 i = 0; i < Max_overlay; ++i) {
+        if (path == nullptr) {
+            if (!g_slots[i].used) { return i; }
+        } else if (g_slots[i].used && name_eq(g_slots[i].name, path)) {
+            return i;
+        }
+    }
+    return Max_overlay;      // 无效下标
+}
+
+[[nodiscard]] lib::u64 index_of_entry(lib::u64 entry) noexcept
+{
+    return entry & (Overlay_tag - 1);
+}
+
+} // namespace
+
+bool overlay_is(lib::u64 entry) noexcept { return (entry & Overlay_tag) != 0; }
+
+bool overlay_lookup(const char* path, Overlay_info* out) noexcept
+{
+    if (path == nullptr) { return false; }
+    const lib::u64 idx = find_index(path);
+    if (!index_ok(idx)) { return false; }
+    if (out != nullptr) {
+        out->used  = true;
+        out->size  = g_slots[idx].size;
+        out->mode  = g_slots[idx].mode;
+        out->mtime = g_slots[idx].mtime;
+    }
+    return true;
+}
+
+lib::Result<lib::u64, Fs_err> overlay_open(const char* path) noexcept
+{
+    if (path == nullptr) { return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
+    const lib::u64 idx = find_index(path);
+    if (!index_ok(idx)) { return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
+    return lib::Result<lib::u64, Fs_err>{ Overlay_tag | idx };
+}
+
+lib::Span<const lib::u8> overlay_span(lib::u64 entry) noexcept
+{
+    const lib::u64 idx = index_of_entry(entry);
+    if (!index_ok(idx) || !g_slots[idx].used) {
+        return lib::Span<const lib::u8>{};
+    }
+    return lib::Span<const lib::u8>{ data_of(idx), static_cast<lib::usize>(g_slots[idx].size) };
+}
+
+bool overlay_info(lib::u64 entry, Overlay_info* out) noexcept
+{
+    if (!overlay_is(entry)) { return false; }
+    const lib::u64 idx = index_of_entry(entry);
+    if (!index_ok(idx) || !g_slots[idx].used) { return false; }
+    if (out != nullptr) {
+        out->used  = true;
+        out->size  = g_slots[idx].size;
+        out->mode  = g_slots[idx].mode;
+        out->mtime = g_slots[idx].mtime;
+    }
+    return true;
+}
+
+lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, lib::u32 now) noexcept
+{
+    if (path == nullptr) { return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Name_too_long) }; }
+    const lib::usize n = norm_len(path);
+    if (n == 0 || n >= Cpio_max_name) {
+        return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Name_too_long) };
+    }
+    /* 已经存在就不算创建：调用方必须先判断，这里只做一次防御性复核，
+     * 因为重复创建会静默丢掉上一个文件的内容。 */
+    if (index_ok(find_index(path))) {
+        return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Is_dir) };
+    }
+    const lib::u64 idx = find_index(nullptr);
+    if (!index_ok(idx)) {
+        return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::No_space) };
+    }
+
+    Slot& s = g_slots[idx];
+    s.used = true;
+    for (lib::usize i = 0; i < n; ++i) { s.name[i] = path[i]; }
+    s.name[n] = 0;
+    s.size  = 0;
+    /* 权限位按固定的掩码削减（本内核没有用户可设的 `umask`），
+     * 类型位固定为普通文件。 */
+    s.mode  = Overlay_file_mode | (mode & 0o777 & ~Fixed_umask);
+    s.mtime = now;
+
+    return lib::Result<lib::u64, Fs_err>{ Overlay_tag | idx };
+}
+
+lib::Result<lib::usize, Fs_err>
+overlay_write(lib::u64 entry, lib::u64 off, const void* src, lib::usize n) noexcept
+{
+    if (!overlay_is(entry)) { return lib::Result<lib::usize, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
+    const lib::u64 idx = index_of_entry(entry);
+    if (!index_ok(idx) || !g_slots[idx].used) {
+        return lib::Result<lib::usize, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+    }
+    Slot& s = g_slots[idx];
+
+    /* 容量检查放在任何写入之前：一次写不进去就一个字节都不动。 */
+    if (off > Overlay_max_size || n > Overlay_max_size || off + n > Overlay_max_size) {
+        return lib::Result<lib::usize, Fs_err>{ lib::unexpected(Fs_err::Too_big) };
+    }
+
+    lib::u8* const base = data_of(idx);
+    /* 空洞填 0：`lseek` 之后写入、或者 `O_APPEND` 语义之外的非连续写，
+     * 读回来必须是 0 而不是上一次留下的残值。 */
+    for (lib::u64 k = s.size; k < off; ++k) { base[k] = 0; }
+
+    const auto* const p = static_cast<const lib::u8*>(src);
+    for (lib::usize k = 0; k < n; ++k) { base[off + k] = p[k]; }
+
+    if (off + n > s.size) { s.size = off + n; }
+    return lib::Result<lib::usize, Fs_err>{ n };
+}
+
+lib::Result<lib::usize, Fs_err>
+overlay_read_at(lib::u64 entry, lib::u64 off, void* dst, lib::usize n) noexcept
+{
+    if (!overlay_is(entry)) { return lib::Result<lib::usize, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
+    const lib::u64 idx = index_of_entry(entry);
+    if (!index_ok(idx) || !g_slots[idx].used) {
+        return lib::Result<lib::usize, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+    }
+    const Slot& s = g_slots[idx];
+    if (off >= s.size) { return lib::Result<lib::usize, Fs_err>{ static_cast<lib::usize>(0) }; }
+
+    lib::u64 want = n;
+    if (off + want > s.size) { want = s.size - off; }
+
+    const lib::u8* const base = data_of(idx);
+    auto* const d = static_cast<lib::u8*>(dst);
+    for (lib::u64 k = 0; k < want; ++k) { d[k] = base[off + k]; }
+    return lib::Result<lib::usize, Fs_err>{ static_cast<lib::usize>(want) };
+}
+
+lib::Result<lib::Unit, Fs_err> overlay_set_mtime(lib::u64 entry, lib::u32 now) noexcept
+{
+    if (!overlay_is(entry)) { return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
+    const lib::u64 idx = index_of_entry(entry);
+    if (!index_ok(idx) || !g_slots[idx].used) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+    }
+    g_slots[idx].mtime = now;
+    return lib::Result<lib::Unit, Fs_err>{ lib::Unit{} };
+}
+
+lib::Result<lib::Unit, Fs_err> overlay_truncate(lib::u64 entry) noexcept
+{
+    return overlay_set_size(entry, 0);
+}
+
+lib::Result<lib::Unit, Fs_err> overlay_set_size(lib::u64 entry, lib::u64 size) noexcept
+{
+    if (!overlay_is(entry)) { return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
+    const lib::u64 idx = index_of_entry(entry);
+    if (!index_ok(idx) || !g_slots[idx].used) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+    }
+    if (size > Overlay_max_size) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::Too_big) };
+    }
+    Slot& s = g_slots[idx];
+    lib::u8* const base = data_of(idx);
+    for (lib::u64 k = s.size; k < size; ++k) { base[k] = 0; }
+    s.size = size;
+    return lib::Result<lib::Unit, Fs_err>{ lib::Unit{} };
+}
+
+void overlay_reset() noexcept
+{
+    for (lib::u64 i = 0; i < Max_overlay; ++i) {
+        g_slots[i].used  = false;
+        g_slots[i].size  = 0;
+        g_slots[i].mode  = 0;
+        g_slots[i].mtime = 0;
+        g_slots[i].name[0] = 0;
+    }
+}
+
+lib::u64 overlay_total() noexcept
+{
+    lib::u64 n = 0;
+    for (lib::u64 i = 0; i < Max_overlay; ++i) { if (g_slots[i].used) { ++n; } }
+    return n;
+}
+
+bool overlay_name_at(lib::u64 n, char* out, lib::usize cap) noexcept
+{
+    if (out == nullptr || cap == 0) { return false; }
+    lib::u64 seen = 0;
+    for (lib::u64 i = 0; i < Max_overlay; ++i) {
+        if (!g_slots[i].used) { continue; }
+        if (seen == n) {
+            lib::usize w = 0;
+            for (; g_slots[i].name[w] != 0 && w + 1 < cap; ++w) { out[w] = g_slots[i].name[w]; }
+            out[w] = 0;
+            return true;
+        }
+        ++seen;
+    }
+    return false;
+}
+
+} // namespace kernel::fs

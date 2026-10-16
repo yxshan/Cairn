@@ -343,10 +343,37 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 w1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 1 /*O_WRONLY*/, 0);
         report("openat(已存在文件, O_WRONLY) == -EROFS（不返回只读 fd）", w1 == -30, w1);
+        /* ★ 契约变更（V14 第二波）：文件系统不再只读，所以"O_CREAT 必须回 EROFS"
+         *   这条断言已经不成立 —— 它断的是"fs 只读"这个**限制**，而限制是被有意去掉的。
+         *   换成两条更强的：新建必须成功且内容写得进读得出；只读的边界改由**归档条目**
+         *   承担（下面 w1/w3 与新增的 w4 就是那条边界）。 */
         const i64 w2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/v14v-new"),
-                                 0x40 | 1 /*O_CREAT|O_WRONLY*/, 0o644);
-        report("openat(O_CREAT) == -EROFS（不是 -ENOENT 那种误导）", w2 == -30, w2);
+                                 0x40 | 0x200 | 1 /*O_CREAT|O_TRUNC|O_WRONLY*/, 0o644);
+        report("openat(O_CREAT) 能新建文件并返回 fd", w2 >= 3, w2);
+        {
+            static char pay[4] = { 'o', 'k', '\n', 0 };
+            const i64 wn = (w2 >= 3) ? usr::sys3(usr::Nr_write, static_cast<u64>(w2),
+                                                 reinterpret_cast<u64>(pay), 3) : -99;
+            report("新建的文件能写入 3 字节", wn == 3, wn);
+            if (w2 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(w2)); }
+            static char rb[8] = { ' ' };
+            const i64 rf = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                     reinterpret_cast<u64>("/v14v-new"), 0, 0);
+            const i64 rn = (rf >= 3) ? usr::sys3(usr::Nr_read, static_cast<u64>(rf),
+                                                 reinterpret_cast<u64>(rb), 3) : -99;
+            report("新建的文件读回来是刚写的 3 字节", rn == 3 && rb[0] == 'o' && rb[1] == 'k', rn);
+            if (rf >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(rf)); }
+        }
+        const i64 w4 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/bin/echo"), 1 /*O_WRONLY*/, 0);
+        /* 两道边界要分清：`/bin` 不在起点目录里，走到它只能拿到派生的目录能力，
+         * 那里面没有 `Write`，所以先撞权利（-EACCES）；只读存储那道边界由上面 w1
+         * 承担（`/hello.txt` 在起点目录里、持有 `Write`，于是撞的是 -EROFS）。 */
+        report("子目录里的文件先撞权利（/bin/echo, O_WRONLY 回 -EACCES）", w4 == -13, w4);
+        const i64 w5 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/bin/nf"), 0x40 | 1, 0o644);
+        report("没有该目录的 Create 时新建回 -EACCES（/bin/nf）", w5 == -13, w5);
         const i64 w3 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 0x200 /*O_TRUNC*/, 0);
         report("openat(O_TRUNC) == -EROFS", w3 == -30, w3);

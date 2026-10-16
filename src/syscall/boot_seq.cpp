@@ -199,6 +199,9 @@ void print_hex(const char* label, u64 v) noexcept
 [[nodiscard]] bool verify_fs() noexcept
 {
     fs::mount(lib::Span<const lib::u8>{ arch::initramfs_begin(), arch::initramfs_size() });
+    /* 归档是内嵌的、不可写；可写的那一层是 RAM 覆盖层。每次挂载都把它清空，
+     * 免得上一轮留下的条目漏到这一轮（同一个启动里可能跑多个用户镜像）。 */
+    fs::overlay_reset();
 
     lib::kprintf("[m0] fs: initramfs %u bytes, %u entries, mounted=%d\n",
                  static_cast<unsigned long>(arch::initramfs_size()),
@@ -321,6 +324,22 @@ struct User_run {
     const auto pid = proc::create_root(as.value(), loaded.value().entry, stop.value(),
                                        frame_va, tstack.value().raw, cap::boot_space());
     if (pid == proc::No_pid) { return out; }
+
+    /* 为第一个用户进程铸造根目录能力（7 个权利全给）。
+     * 子进程走能力继承，拿到的是逐字镜像的槽位与代数，所以 `openat` 直接
+     * 凭快照里的 `root_dir_cap` 检查权利，不需要另一张查找表。 */
+    {
+        auto& sp = proc::space_of(pid);
+        const auto rc = sp.create<fs::Dir_obj, lib::GAll, fs::Dir_obj::full()>(0ull);
+        if (rc.has_value()) {
+            const auto snap = proc::get(pid);
+            if (snap.has_value()) {
+                auto ns = snap.value();
+                ns.root_dir_cap = rc.value().id();
+                proc::update(pid, ns);
+            }
+        }
+    }
 
     const auto task = sched::spawn(&user_entry_fn, name);
     if (!task.has_value()) { return out; }

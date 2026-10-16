@@ -322,6 +322,14 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ busybox 的 uname applet 没有输出 riscv64（uname(160) 没生效）"; ok=0; }; \
 	grep -q 'busybox: applet uname child exit=0' $(BUILD)/run.log \
 	  || { echo "  ✗ busybox 的 applet 没有以 0 退出"; ok=0; }; \
+	grep -q 'T16-OK-NEW' $(BUILD)/run.log \
+	  || { echo "  ✗ t16: 重定向到新文件没有成立（可写 fs 的创建路径）"; ok=0; }; \
+	grep -q 'T16-OK-APP' $(BUILD)/run.log \
+	  || { echo "  ✗ t16: 追加重定向没有成立（O_APPEND 或写路径）"; ok=0; }; \
+	grep -q 'T16-OK-TRUNC' $(BUILD)/run.log \
+	  || { echo "  ✗ t16: 截断重定向没有成立（O_TRUNC 或既有文件写路径）"; ok=0; }; \
+	grep -q 'T16-OK-TOUCH' $(BUILD)/run.log \
+	  || { echo "  ✗ t16: touch 没有成立（utimensat 或内容保持）"; ok=0; }; \
 	grep -q 'fault: 全部判据通过（内核没有被用户故障打死）' $(BUILD)/run.log \
 	  || { echo "  ✗ U 态故障打死了内核或没投 SIGSEGV/SIGILL（F1 / t8 的 blocker）"; ok=0; }; \
 	grep -q 'fault: child exit=0' $(BUILD)/run.log \

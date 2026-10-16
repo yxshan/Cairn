@@ -62,6 +62,7 @@ inline constexpr lib::u64 Nr_nanosleep     = 101;  // __NR_nanosleep
 inline constexpr lib::u64 Nr_uname         = 160;  // __NR_uname
 inline constexpr lib::u64 Nr_getpid        = 172;  // __NR_getpid
 inline constexpr lib::u64 Nr_getppid       = 173;  // __NR_getppid
+inline constexpr lib::u64 Nr_utimensat     = 88;   // __NR_utimensat
 inline constexpr lib::u64 Nr_prlimit64     = 261;  // __NR_prlimit64
 
 /* U 态 `ecall` 的入口（由 `arch` 的钩子调用）。 */

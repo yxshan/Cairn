@@ -53,6 +53,11 @@ lib::Result<u64, Fs_err> open(const char* path) noexcept
 {
     if (!g_mounted) { return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::Not_mounted) }; }
 
+    /* 覆盖层优先：同名时运行时新建的那个胜出，这就是"写既有归档文件"之外的
+     * 正常路径（新建一个名字，或者读回刚写的内容）。 */
+    const auto ov = overlay_open(path);
+    if (ov.has_value()) { return ov; }
+
     u64 off = 0;
     for (;;) {
         const auto e = parse_cpio_entry(g_img, off);
@@ -69,15 +74,59 @@ lib::Result<u64, Fs_err> open(const char* path) noexcept
     return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
 }
 
+/* 归档里"名字等于 path"的条目，无论它是不是普通文件。
+ * `open` 只认普通文件；目录的判断要用它。 */
+[[nodiscard]] bool archive_has(const char* path) noexcept
+{
+    if (!g_mounted) { return false; }
+    u64 off = 0;
+    for (;;) {
+        const auto e = parse_cpio_entry(g_img, off);
+        if (!e.has_value()) { return false; }
+        if (e.value().next_offset == 0) { return false; }
+        if (cpio_name_eq(g_img, e.value(), path)) { return true; }
+        off = e.value().next_offset;
+    }
+}
+
 lib::Result<u64, Fs_err> size_of(u64 entry) noexcept
 {
+    if (overlay_is(entry)) {
+        Overlay_info info{};
+        if (!overlay_info(entry, &info)) {
+            return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+        }
+        return lib::Result<u64, Fs_err>{ info.size };
+    }
     const auto e = parse_cpio_entry(g_img, entry);
     if (!e.has_value()) { return lib::Result<u64, Fs_err>{ lib::unexpected(e.error()) }; }
     return lib::Result<u64, Fs_err>{ e.value().data_size };
 }
 
+lib::Result<lib::u32, Fs_err> mode_of(u64 entry) noexcept
+{
+    if (overlay_is(entry)) {
+        Overlay_info info{};
+        if (!overlay_info(entry, &info)) {
+            return lib::Result<lib::u32, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+        }
+        return lib::Result<lib::u32, Fs_err>{ info.mode };
+    }
+    const auto e = parse_cpio_entry(g_img, entry);
+    if (!e.has_value()) { return lib::Result<lib::u32, Fs_err>{ lib::unexpected(e.error()) }; }
+    return lib::Result<lib::u32, Fs_err>{ e.value().mode };
+}
+
 lib::Result<lib::Span<const lib::u8>, Fs_err> entry_span(u64 entry) noexcept
 {
+    if (overlay_is(entry)) {
+        const auto s = overlay_span(entry);
+        if (s.data() == nullptr) {
+            return lib::Result<lib::Span<const lib::u8>, Fs_err>{
+                lib::unexpected(Fs_err::No_entry) };
+        }
+        return lib::Result<lib::Span<const lib::u8>, Fs_err>{ s };
+    }
     const auto e = parse_cpio_entry(g_img, entry);
     if (!e.has_value()) {
         return lib::Result<lib::Span<const lib::u8>, Fs_err>{ lib::unexpected(e.error()) };
@@ -89,6 +138,8 @@ lib::Result<lib::Span<const lib::u8>, Fs_err> entry_span(u64 entry) noexcept
 
 lib::Result<lib::usize, Fs_err> read_at(u64 entry, u64 off, void* dst, lib::usize n) noexcept
 {
+    if (overlay_is(entry)) { return overlay_read_at(entry, off, dst, n); }
+
     const auto e = parse_cpio_entry(g_img, entry);
     if (!e.has_value()) { return lib::Result<lib::usize, Fs_err>{ lib::unexpected(e.error()) }; }
 
@@ -222,6 +273,38 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
             out.size = size_of(i).has_value() ? size_of(i).value() : 0;
             /* 是目录 ⇔ 它下面还有一层 */
             out.is_dir = (e < nlen && buf[e] == '/');
+            out.valid  = true;
+            return out;
+        }
+        ++seen;
+    }
+
+    /* 归档扫完之后剩下的编号继续分配给覆盖层条目：运行时新建的文件因此也能被
+     * `ls` 看到。目录视图与查找视图的口径必须一致，否则"能打开但列不出来"。 */
+    char oname[Cpio_max_name]{};
+    const lib::u64 ov_n = overlay_total();
+    for (lib::u64 k = 0; k < ov_n; ++k) {
+        if (!overlay_name_at(k, oname, sizeof(oname))) { continue; }
+        const lib::usize olen = str_len(oname);
+        const lib::usize skip = (dlen == 1 && dir[0] == '/') ? 1 : dlen + 1;
+        if (olen <= skip) { continue; }
+        if (!starts_with(oname, olen, dir, dlen)) { continue; }
+        if (!(dlen == 1 && dir[0] == '/') && oname[dlen] != '/') { continue; }
+
+        lib::usize oe = skip;
+        while (oe < olen && oname[oe] != '/') { ++oe; }
+        if (oe != olen) { continue; }               // 还有下一层，不是直接子项
+
+        if (seen == n) {
+            const lib::usize clen = olen - skip;
+            for (lib::usize j = 0; j < clen && j + 1 < sizeof(out.name); ++j) {
+                out.name[j] = oname[skip + j];
+            }
+            out.name[clen < sizeof(out.name) ? clen : sizeof(out.name) - 1] = 0;
+            const auto osz = open(oname);
+            out.size = (osz.has_value() && size_of(osz.value()).has_value())
+                           ? size_of(osz.value()).value() : 0;
+            out.is_dir = false;
             out.valid  = true;
             return out;
         }
