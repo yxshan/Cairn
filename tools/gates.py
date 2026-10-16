@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # ---------- S4.9 注释规范（ADR-0021）----------
 # 只扫**注释行**（普通门禁会先剥注释，这里正相反）。
-COMMENT_SCOPE = ("src", "include", "user", "test")
+COMMENT_SCOPE = ("src", "include", "user", "test", "verify")
 MARK_RE = re.compile(r"\*\*|★|→|⇒")
 CODE_RE = re.compile(
     # ★ 每个内部编号都要【前后都有词边界】，否则会误命中单词内部：
