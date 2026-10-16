@@ -1,4 +1,4 @@
-/* boot.S：引导入口 —— higher-half 蹦床（@see ADR-0011，参见 docs/adr/0011-地址窗口划分.md）
+/* boot.S：M0-2 的引导入口 —— higher-half 蹦床（@see ADR-0011，参见 docs/adr/0011-地址窗口划分.md）
  *
  * @brief 从物理地址起步：重设 stvec、建页表、切 satp、跳到内核高地址，并在这之前打开浮点单元。
  * @resp   建立引导期页表（恒等映射 + 直映射 + MMIO 窗口）、打开浮点单元、清 .bss 与页表区、

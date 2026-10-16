@@ -605,7 +605,8 @@ bool is_mapped(Address_space const& as, lib::u64 va) noexcept
 }
 
 /**
- * @brief 用户指针校验：这段 [uva, uva+len) 是否可以由内核代表用户访问。
+ * @brief 用户指针校验（"用户给了地址"的唯一闸门）：这段 [uva, uva+len) 是否可由内核
+ *        代表用户访问。
  *
  * @param[in] uva   用户给的起始地址。
  * @param[in] len   字节数；0 表示不触碰任何页，直接放行。
@@ -614,16 +615,17 @@ bool is_mapped(Address_space const& as, lib::u64 va) noexcept
  *
  * @pre 必须先 install_user_space；没有装入时一律返回 false。
  * @post 返回 true 时，区间覆盖到的每一页都存在、都是 U=1 的叶、且在 write 时可写。
- * @warning 必须走已装入的那个用户空间（g_user），不能用 current_address_space()：
+ * @warning 必须走已安装的那个用户地址空间（g_user），不能用 current_address_space()：
  *          后者返回的是引导根表（boot_root_pa），里面根本没有用户的叶 PTE，
  *          于是每页都查不到、对一切用户指针都返回 false（实测：init 的第一次
  *          write 就被判成 -EFAULT，整个用户态静默失败）。
- *          "当前地址空间"这个词在本模块里有两个含义（引导页表与已装入的用户空间），
- *          这里要的是后者。
+ *          "当前地址空间"这个词在本模块里有两个含义（引导页表与已安装的用户空间），
+ *          这里要的是后者；完整的判据说明见 address_space.hpp。
  * @note 为什么必须有它（参见 P0-6）：arch::copy_from_user / copy_to_user 只切
  *       sstatus.SUM，不做任何地址校验 —— 而 SUM 管的是"U=1 的页能否被 S 模式
  *       访问"，U=0 的内核页本来就允许 S 模式访问。于是"用户给的地址"会直接落到
- *       内核内存上，一条系统调用就能读写内核（旧实现里 read 完全没校验过 a1）。
+ *       内核内存上，一条系统调用就能读写内核（旧实现里 read 完全没校验过 a1；
+ *       而 user_ok 的旧实现只查"数值在窗口内"，那对内核页毫无约束）。
  */
 bool user_ok(lib::u64 uva, lib::u64 len, bool write) noexcept
 {

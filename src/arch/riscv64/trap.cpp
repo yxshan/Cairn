@@ -26,7 +26,7 @@ namespace kernel::arch {
 
 namespace {
 
-/* 钩子与计数都是模块内可变状态，各有唯一命名（F4，参见 tools/gates.py）。 */
+/* 钩子与计数都是模块内可变状态，各有单一命名的所有者（F4，参见 tools/gates.py）。 */
 constinit Fault_hook g_fault_hook  = nullptr;   // U 态异常交给组合根杀进程（F1，参见 tools/gates.py）
 constinit Hook     g_timer_hook    = nullptr;
 constinit Hook     g_external_hook = nullptr;
