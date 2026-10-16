@@ -45,7 +45,8 @@ extern "C" void _start(long argc, char** argv) noexcept
     (void)argv;
     begin("探针 T19-BLOCKING：阻塞读的边界");
 
-    /* ---- B1：没有任何写端 ---- */
+    // B1：没有任何写端。构造要点是「先把写端关掉再造读者」，于是唯一正确结论就是 EOF；
+    // 日志里先打一行「马上做 read」，这样若内核把 read 挂住，日志停在哪里是可读的。
     {
         u32 p[2] = { 0, 0 };
         if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) { mark("B1 pipe2", false, 0); }
@@ -61,7 +62,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
     }
 
-    /* ---- B2：写端活着，数据稍后才来 ---- */
+    // B2：写端活着、数据稍后才来。这一格才是「阻塞语义」的正向证据：
+    // 若实现把「暂时没数据」当成 EOF（回 0），读者会立刻拿到 0 并报错，与 B1 的结论无法区分。
     {
         u32 p[2] = { 0, 0 };
         if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) { mark("B2 pipe2", false, 0); }
@@ -93,7 +95,9 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
     }
 
-    /* ---- B3：慢写者 —— 扫出"上界"在哪一格咬人 ---- */
+    // B3：慢写者 —— 扫出「上界」在哪一格咬人。
+    // 判据的设计要点：不是只测一个延后量，而是扫一串（1000/5000/20000/40000）——
+    // 只测一格「数据送到了」证明不了上界不存在；扫出拐点才能说明上界是被移走还是被搬远。
     {
         const int delays[4] = { 1000, 5000, 20000, 40000 };
         for (int d = 0; d < 4; ++d) {
@@ -131,7 +135,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
     }
 
-    /* ---- B4：写端在僵尸进程手里 ---- */
+    // B4：写端在僵尸进程手里。这一格防的是把僵尸写端当成活写端：
+    // 那样读者在拿到 EOF 之后还会继续等（或反之，把活写端当成关掉的而提前丢数据）。
     {
         u32 p[2] = { 0, 0 };
         if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) { mark("B4 pipe2", false, 0); }

@@ -73,7 +73,9 @@ extern "C" void _start(long argc, char** argv) noexcept
     (void)argv;
     begin("探针 T14-CLOEXEC：FD_CLOEXEC 的兑现 / 对照 / 失败路径");
 
-    /* ---- A：置 CLOEXEC 则 新映像必须看到 fd 9 已关闭 ---- */
+    // A 格：置位之后 exec，新映像必须看不到 fd 9。
+    // 单看这一格不足以当证据：如果 `/bin/cloexec` 里的期望值是硬编码的，它会永远这样报。
+    // 所以必须与 B 格成对读 —— 两格结论必须相反，否则两格都不算证据。
     const i64 a_fd = put_file_on_fd9();
     mark("A 前提：/hello.txt 接在 fd 9 上", a_fd == 9, a_fd);
     if (a_fd == 9) {
@@ -85,7 +87,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         mark("A：execve 成功后新映像看到 fd 9 已关闭（子进程 exit 0）", rc == 0, rc);
     }
 
-    /* ---- B：判别力对照 —— 不置 CLOEXEC 则 新映像必须看到 fd 9 还在 ---- */
+    // B 格：判别力对照。同一份程序、同一个 fd，唯一差别是有没有置 CLOEXEC。
+    // 期望新映像看到 fd 9 仍然在（子进程 exit 1 是它按契约报 FAIL 的意思）。
     const i64 b_fd = put_file_on_fd9();          // 复用同一个号（dup3 会先关掉旧的）
     mark("B 前提：/hello.txt 又接回 fd 9", b_fd == 9, b_fd);
     if (b_fd == 9) {
@@ -97,7 +100,16 @@ extern "C" void _start(long argc, char** argv) noexcept
              " ⇒ 判据不是硬编码", rc == 1, rc);
     }
 
-    /* ---- C：本来进程内 execve 失败 则 不许关任何 fd ---- */
+    // C 格：失败的 execve 不能关掉任何 fd —— POSIX 与 Linux 都这么定义。
+
+
+    // 用"execve 一个不存在的路径"来构造必然失败，再回读 fd 9：
+
+
+    // 它必须原样还在（`F_GETFD` 仍带 CLOEXEC、也仍然可读）。
+
+
+    // 这一格防的是"execve 一开始就把 cloexec 的 fd 都关掉、失败了也不回滚"。
     const i64 c_fd = put_file_on_fd9();
     mark("C 前提：fd 9 就位", c_fd == 9, c_fd);
     if (c_fd == 9) {

@@ -60,15 +60,20 @@ extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
     (void)argv;
+    // 从 PID 1 的视角数：每一轮 clone 之后立刻把子进程收掉。
+    // 这样做是为了把「上限」与「泄漏」分开：如果收尸之后预算不回来，
+    // 失败点就会随轮数下降 —— 那才是"槽位到整轮结束才回收"的证据。
     es("V14CAP: 开始数 clone 容量（PID 1 视角；每轮 clone 后立刻 wait4 回收进程）\n");
 
     int ok = 0;
     int first_fail_at = -1;
-    i64 first_fail_err = 0;
+    i64 first_fail_err = 0;   // 一并记下 errno：-EAGAIN 与别的失败含义不同
 
+    // 200 是"远大于任何合理预算"的轮数上限；真正的停止条件是第一次失败。
     for (int i = 0; i < 200; ++i) {
         const i64 kid = usr::sys0(usr::Nr_clone);
         if (kid < 0) {
+            // 报"失败发生在第几次"而不是"失败了"：这个 N 就是本次运行的 fork 预算。
             first_fail_at = ok;
             first_fail_err = kid;
             es("V14CAP first_fail_at=");

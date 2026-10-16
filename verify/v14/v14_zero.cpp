@@ -61,7 +61,10 @@ extern "C" void _start(long argc, char** argv) noexcept
     constexpr u64 kPages = 32;                 /* 128 KiB：跨多个帧，复用必然发生 */
     constexpr u64 kLen   = kPages * 4096;
 
-    /* ---- 3.  对照：全新的 mmap 必须全零 ---- */
+    // 先测同一份代码路径的干净对照组：一个全新的 mmap 必须全零。
+    // 没有这一格，"后来那次 mmap 不为零"就分不清是"帧没清零"还是"我读错了地址"。
+    // 然后把它弄脏再 munmap —— 归还一页脏帧，让下面那次复用必然拿到"带残值的帧"，
+    // 这样根因才可能在测试里现形（否则帧池恰好给了新帧，判据会空转）。
     const i64 fresh = usr::sys6(usr::Nr_mmap, 0, kLen,
                                 usr::Prot_read | usr::Prot_write,
                                 usr::Map_private | usr::Map_anonymous,
@@ -70,8 +73,9 @@ extern "C" void _start(long argc, char** argv) noexcept
     else {
         const u64 nz = count_nonzero(reinterpret_cast<const u8*>(fresh), kLen);
         mark("全新 mmap 的页全零（第一次分配的对照组）", nz == 0, static_cast<i64>(nz));
-        /* 弄脏它，然后还回去 */
+        // 弄脏它，然后还回去：这一步是制造可复现的条件，不是判据本身。
         dirty_fill(reinterpret_cast<u8*>(fresh), kLen, static_cast<u8>(g_dirty));
+        // 反向自查：弄脏之后必须真的不是零。少了这一格，"页全零"那条可能是计数函数坏了。
         const u64 nz2 = count_nonzero(reinterpret_cast<const u8*>(fresh), kLen);
         mark("弄脏之后确实不是零（否则上一条是空转）", nz2 == kLen, static_cast<i64>(nz2));
         const i64 mu = usr::sys2(usr::Nr_munmap, static_cast<u64>(fresh), kLen);
