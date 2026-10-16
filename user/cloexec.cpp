@@ -1,13 +1,13 @@
-/* ★ t13/G5：`FD_CLOEXEC` 的**兑现判据** —— 由**被 exec 出来的新映像**检查。
- *
- * 为什么必须是新映像：`FD_CLOEXEC` 的语义是"execve 时关闭"，所以只有 exec 之后
- * 的那个程序才能观察它。父进程把 `/hello.txt` 接到 **fd 9** 上并置 `FD_CLOEXEC`，
- * 然后 execve 本程序；这里在 `_start` 第一句查 fd 9 —— 期望 `-EBADF`。
- *
- * 判据（可失败）：fd 9 还在 ⇒ 打印 FAIL 并以非 0 退出。 */
+/** @brief FD_CLOEXEC 的兑现判据（@see docs/v1/子代理-t13-修复说明.md）：由被 exec 出来的新映像检查 fd 9 是否已经消失。
+ * @resp    在 `_start` 第一句用 `fcntl(fd 9, F_GETFD)` 回读 fd 9 —— 期望 `-EBADF`(-9)；
+ *          把结果打成 `cloexec: OK` 或 `cloexec: FAIL`，相应地以 0 / 1 退出。
+ * @nonresp 不负责把 fd 9 接上去（那是父进程 `b3` 做的），也不自己 execve —— 它只是观察者。
+ * @onfail  fd 9 还在时就打印 FAIL 并以非 0 退出。判据本身可失败，绝不允许静默通过。
+ * @note    为什么必须由新映像来判：FD_CLOEXEC 的语义就是"execve 时关闭"，所以只有 exec 之后的
+ *          那个程序才能观察到它。父进程把 `/hello.txt` 接到 fd 9 上并置 CLOEXEC，再 execve 本程序。 */
 
 #include "sys.hpp"
-
+// @brief 入口：只做一件事 —— 回读 fd 9 的 FD_CLOEXEC 状态；`argc`/`argv` 与判据无关（这里不读）。
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
