@@ -1,81 +1,9 @@
 # S4.9 注释规范（ADR-0021）存量基线 —— 棘轮门禁
-# 格式: 文件<TAB>B1(Markdown粗体)<TAB>B2B3(★/→/⇒)<TAB>B4(无解释的内部编号)
-# 规则: 每个文件不得超过自己的基线；新文件一律为 0。清理后请下调对应行。
-# 口径: `/**` 与 `*/` 的星号不计入 B1（它们不是 Markdown 粗体）。
-src/arch/riscv64/boot.S	0	0	0
-src/arch/riscv64/console.cpp	0	0	0
-src/arch/riscv64/layout.cpp	0	0	0
-src/arch/riscv64/mem.cpp	0	0	0
-src/arch/riscv64/trap.S	0	0	0
-src/arch/riscv64/trap.cpp	0	0	0
-src/cap/core_slot.cpp	0	0	0
-src/cap/space.cpp	0	0	0
-src/dev/core_blk.cpp	0	0	0
-src/dev/virtio_blk.cpp	0	0	0
-src/fs/core_cpio.cpp	0	0	0
-src/fs/fs.cpp	0	0	0
-src/fs/initramfs.S	0	0	0
-src/ipc/channel.cpp	0	0	0
-src/lib/console.cpp	0	0	0
-src/lib/core_fmt.cpp	0	0	0
-src/lib/core_mem.cpp	0	0	0
-src/proc/proc.cpp	0	0	0
-src/sched/sched.cpp	0	0	0
-src/syscall/boot_seq.cpp	0	0	0
-src/syscall/syscall.cpp	0	0	0
-src/tcb/switch.S	0	0	0
-src/tcb/tcb.cpp	0	0	0
-src/vm/address_space.cpp	0	0	0
-src/vm/core_argblock.cpp	0	0	0
-src/vm/core_elf.cpp	0	0	0
-src/vm/core_map.cpp	0	0	0
-src/vm/core_phys.cpp	0	0	0
-src/vm/core_vaddr.cpp	0	0	0
-src/vm/elf.cpp	0	0	0
-src/vm/phys.cpp	0	0	0
-include/kernel/arch/console.hpp	0	0	0
-include/kernel/arch/csr.hpp	0	0	0
-include/kernel/arch/layout.hpp	0	0	0
-include/kernel/arch/mem.hpp	0	0	0
-include/kernel/arch/riscv64/pte.hpp	0	0	0
-include/kernel/arch/sbi.hpp	0	0	0
-include/kernel/arch/timer.hpp	0	0	0
-include/kernel/arch/trap.hpp	0	0	0
-include/kernel/cap/rights.hpp	0	0	0
-include/kernel/cap/space.hpp	0	0	0
-include/kernel/dev/blk.hpp	0	0	0
-include/kernel/fs/fs.hpp	0	0	0
-include/kernel/ipc/channel.hpp	0	0	0
-include/kernel/lib/assert.hpp	0	0	0
-include/kernel/lib/console.hpp	0	0	0
-include/kernel/lib/core_bitmap.hpp	0	0	0
-include/kernel/lib/core_cap.hpp	0	0	0
-include/kernel/lib/core_fmt.hpp	0	0	0
-include/kernel/lib/core_mem.hpp	0	0	0
-include/kernel/lib/core_optional.hpp	0	0	0
-include/kernel/lib/core_result.hpp	0	0	0
-include/kernel/lib/core_span.hpp	0	0	0
-include/kernel/lib/types.hpp	0	0	0
-include/kernel/proc/proc.hpp	0	0	0
-include/kernel/proc/signal.hpp	0	0	0
-include/kernel/sched/sched.hpp	0	0	0
-include/kernel/syscall/boot_seq.hpp	0	0	0
-include/kernel/syscall/syscall.hpp	0	0	0
-include/kernel/tcb/tcb.hpp	0	0	0
-include/kernel/vm/addr.hpp	0	0	0
-include/kernel/vm/address_space.hpp	0	0	0
-include/kernel/vm/core_argblock.hpp	0	0	0
-include/kernel/vm/core_vaddr.hpp	0	0	0
-include/kernel/vm/elf.hpp	0	0	0
-include/kernel/vm/frame.hpp	0	0	0
-include/kernel/vm/phys.hpp	0	0	0
-user/b3.cpp	0	0	0
-user/chain.cpp	0	0	0
-user/cloexec.cpp	0	0	0
-user/echo.cpp	0	0	0
-user/fault.cpp	0	0	0
-user/fp.cpp	0	0	0
-user/init.cpp	0	0	0
-user/ls.cpp	0	0	0
-user/memtest.cpp	0	0	0
-user/sys.hpp	0	0	0
+#
+# 【迁移已完成：本文件已清空】
+# 2026-10-24 全库集中整改把 130 个源码文件（src/include/user/test/verify）的
+# B1/B2B3/B4 全部降到 0；此后不再登记任何存量行 ⇒
+# 任何文件（含新文件）出现一条违规注释，make gates 立即变红。
+#
+# 格式（若将来确需重新登记存量）: 文件<TAB>B1<TAB>B2B3<TAB>B4
+# 口径: `/**` 与 `*/` 的星号不计入 B1；内部编号要前后都有词边界。
