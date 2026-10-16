@@ -21,6 +21,72 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+# ---------- S4.9 注释规范（ADR-0021）----------
+# 只扫**注释行**（普通门禁会先剥注释，这里正相反）。
+COMMENT_SCOPE = ("src", "include", "user")
+MARK_RE = re.compile(r"\*\*|★|→|⇒")
+CODE_RE = re.compile(r"ADR-\d{3,4}|S[0-9]\.[0-9]|F[0-9]{1,2}\b|C[0-9]\b|P0-[0-9]|t[0-9]{1,2}\b|V[0-9]{1,2}\b")
+
+
+def comment_counts(path: Path) -> tuple[int, int, int]:
+    """返回 (B1 Markdown 粗体, B2+B3 ★/→/⇒, B4 无解释的内部编号) 的行数。"""
+    b1 = b23 = b4 = 0
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        s = line.strip()
+        if not (s.startswith("//") or s.startswith("/*") or s.startswith("*")):
+            continue
+        if MARK_RE.search(s):
+            if "**" in s:
+                b1 += 1
+            if "★" in s or "→" in s or "⇒" in s:
+                b23 += 1
+        if CODE_RE.search(s) and "参见" not in s:
+            b4 += 1
+    return b1, b23, b4
+
+
+def load_comment_baseline() -> dict[str, tuple[int, int, int]]:
+    out: dict[str, tuple[int, int, int]] = {}
+    f = ROOT / "tools" / "comment_baseline.tsv"
+    if not f.exists():
+        return out
+    for line in f.read_text(encoding="utf-8").split("\n"):
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 4:
+            continue
+        out[parts[0]] = (int(parts[1]), int(parts[2]), int(parts[3]))
+    return out
+
+
+def check_comments() -> tuple[list[str], int, int, int]:
+    """棘轮：每个文件不得超过自己的基线；不在基线里的新文件必须为 0。"""
+    base = load_comment_baseline()
+    failures: list[str] = []
+    seen: set[str] = set()
+    tot = [0, 0, 0]
+    for d in COMMENT_SCOPE:
+        for f in sorted((ROOT / d).rglob("*")):
+            if f.suffix not in (".cpp", ".hpp", ".h", ".S"):
+                continue
+            rel = f.relative_to(ROOT).as_posix()
+            seen.add(rel)
+            got = comment_counts(f)
+            tot = [tot[i] + got[i] for i in range(3)]
+            lim = base.get(rel, (0, 0, 0))
+            if any(got[i] > lim[i] for i in range(3)):
+                failures.append(
+                    f"S4.9：{rel} 超过注释基线 —— "
+                    f"B1 {got[0]}/{lim[0]}、B2B3 {got[1]}/{lim[1]}、B4 {got[2]}/{lim[2]}"
+                    f"（新写的注释必须合规，见 S4.9.3）")
+    # 基线里登记过、但文件已删除/改名 ⇒ 提醒维护基线
+    for rel in base:
+        if rel not in seen:
+            failures.append(f"S4.9：基线里的 {rel} 已不存在，请从 tools/comment_baseline.tsv 删除该行")
+    return failures, tot[0], tot[1], tot[2]
+
+
 def strip_comments_and_literals(src: str) -> str:
     """剥掉 /* */、// 注释与字符串/字符字面量，保留换行以维持行号。"""
     out = []
@@ -164,6 +230,13 @@ def main() -> int:
         for f in sources("src/arch/**/*.cpp"):
             n_arch += strip_comments_and_literals(f.read_text(encoding="utf-8")).count("reinterpret_cast")
         print(f"     ✓ arch 之外 0 处；arch 内 {n_arch} 处（登记在 ADR-0015 §1.5）")
+
+    print("  S4.9 注释规范（ADR-0021）—— 棘轮门禁")
+    cmt_fail, c1, c23, c4 = check_comments()
+    if cmt_fail:
+        failures.extend(cmt_fail)
+    else:
+        print(f"     \u2713 无文件超过基线（存量 B1={c1} B2B3={c23} B4={c4}，仅要求不增加）")
 
     # ---------- 结论 ----------
     print()
