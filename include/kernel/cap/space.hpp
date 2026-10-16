@@ -1,17 +1,28 @@
 #ifndef KERNEL_CAP_SPACE_HPP
 #define KERNEL_CAP_SPACE_HPP
 
-/* cap：能力表（V3：创建 / 派生 / 衰减 / 释放）。
+/**
+ * @brief 能力表：创建、派生（只能收窄）、衰减、释放。
  *
- * 两处真相，各司其职（ADR-0010 与 05 §0 的合成）：
- *   **类型层**（`lib::Cap<T,G,S>`）：编译期权利，使"放大"这个**表达式**写不出来。
- *   **槽位层**（本文件的 `Slot.rights`）：**运行期的唯一真相**——跨主体传递之后，
- *   接收方拿到的类型是合法的，但授予可能更窄。`slot_grants` 就是这一道。
+ * @resp    保存每个主体（进程）持有的能力槽位，及其权利与代数（generation）；
+ *          提供收窄式派生 —— 派生出的能力，其权利只能是来源的子集。
+ * @nonresp 判断"该不该授权"。本模块只回答"这个槽位持有什么"，
+ *          是否放行由调用方按策略决定；跨主体传递见 ipc 模块。
+ * @onfail  槽位无效或代数不匹配时返回空 Optional 或 false，不 panic；
+ *          调用方必须处理该失败。参见 S4.5。
  *
- * 不可伪造（C4）在**编译器**层面的落实：
- *   `T::CapFactory::make` 需要一个 `Mint_token`，而 `Mint_token` 的构造函数是私有的、
- *   唯一朋友是 `Space`。⇒ **`cap` 之外没有任何代码能造出一个 `Cap`**。
- *   （ADR-0010 只写了"唯一构造入口"，这里把它做成了编译器强制而不是约定。）*/
+ * @invariant 权利要真正生效，两层必须同时满足：
+ *   1. 类型层 lib::Cap<T, G, S>：编译期的权利上界。收窄后的类型不可能构造出
+ *      放大权利的能力，因此"放大"这个写法根本编译不过。
+ *   2. 槽位层 Slot.rights：运行期的唯一真相。能力跨主体传递之后，接收方的
+ *      静态类型合法，但实际授予可能更窄 —— slot_grants 检查的就是这一层。
+ * @invariant 槽位代数只增不减，因此已释放的 Slot_id 不会重新生效。
+ *
+ * @note 不可伪造性由编译器保证，不由纪律保证：构造一个 Cap 需要
+ *       T::CapFactory::make 与一个 Mint_token；Mint_token 的构造函数私有，
+ *       唯一友元是 Space。因此 cap 模块之外的代码无法凭空造出 Cap。
+ * @see  ADR-0010
+ */
 
 #include <kernel/cap/rights.hpp>
 #include <kernel/lib/core_cap.hpp>

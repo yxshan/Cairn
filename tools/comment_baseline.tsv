@@ -42,7 +42,7 @@ include/kernel/arch/sbi.hpp	0	0	1
 include/kernel/arch/timer.hpp	3	1	1
 include/kernel/arch/trap.hpp	19	5	8
 include/kernel/cap/rights.hpp	4	0	6
-include/kernel/cap/space.hpp	26	6	19
+include/kernel/cap/space.hpp	23	5	15
 include/kernel/dev/blk.hpp	6	2	1
 include/kernel/fs/fs.hpp	17	0	5
 include/kernel/ipc/channel.hpp	20	1	6
