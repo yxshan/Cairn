@@ -283,6 +283,11 @@ struct User_run {
     const auto stop = vm::map_user_stack(as.value());
     if (!stop.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
 
+    /* 信号返回蹦床页（信号蹦床）：引导起的第一个地址空间也要有，
+     * 否则它一装信号处理器就会在返回时踩进未映射地址。 */
+    const auto tramp = vm::map_signal_trampoline(as.value());
+    if (!tramp.has_value()) { proc::free_user_pages(as.value()); return out; }
+
     /* trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 `sizeof(Trap_frame)` 字节
      * （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。 */
     const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);

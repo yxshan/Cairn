@@ -81,8 +81,13 @@ Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u6
         /* 给自己铸造一份 `Cap<Process, Signal|Wait>` ——
          * 自送信号（`raise`）与将来 `wait` 自己的子进程都要用它。
          * **铸造即持有**（C1：没有环境权限，能力只能被铸造出来）。 */
+        /* 注意铸的是 `g_procs[i].caps` 而不是 `*seed`：`caps` 是在上面那一行
+         * 从种子空间拷过来的，往种子里铸的话这份拷贝永远看不到它 
+         * `self_signal_cap` 给出一个在本进程空间里空着的槽位 
+         * `tkill(self, sig)` / `raise()` 一律回 -EPERM。 */
         if (seed != nullptr) {
-            const auto self = seed->create<Process_obj, lib::GAll, Process_obj::full()>(me);
+            const auto self =
+                g_procs[i].caps.create<Process_obj, lib::GAll, Process_obj::full()>(me);
             if (self.has_value()) { g_procs[i].snap.self_cap = self.value().id(); }
         }
         return me;
@@ -121,6 +126,47 @@ void mint_self_cap(Pid child) noexcept
      * @see docs/v1/子代理-t15-修复说明.md */
     const auto self = chi->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
     if (self.has_value()) { chi->snap.self_cap = self.value().id(); }
+}
+
+/* ---- 当前工作目录 ---- */
+
+bool get_cwd(Pid pid, char* out, lib::usize cap) noexcept
+{
+    if (out == nullptr || cap < 2) { return false; }
+    const auto* p = at(pid);
+    /* 没设过  `/`（新进程不在四个创建路径上逐个初始化，少一处漏一处）。 */
+    if (p == nullptr || p->snap.cwd[0] != '/') { out[0] = '/'; out[1] = 0; return true; }
+    lib::usize n = 0;
+    while (p->snap.cwd[n] != 0 && n + 1 < cap) { out[n] = p->snap.cwd[n]; ++n; }
+    out[n] = 0;
+    return true;
+}
+
+void set_cwd(Pid pid, const char* path) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr || path == nullptr) { return; }
+    lib::usize n = 0;
+    while (path[n] != 0 && n + 1 < Max_cwd) { p->snap.cwd[n] = path[n]; ++n; }
+    p->snap.cwd[n] = 0;
+}
+
+void copy_cwd(Pid from, Pid to) noexcept
+{
+    auto* f = at(from);
+    auto* t = at(to);
+    if (f == nullptr || t == nullptr) { return; }
+    for (lib::usize i = 0; i < Max_cwd; ++i) {
+        t->snap.cwd[i] = f->snap.cwd[i];
+        if (f->snap.cwd[i] == 0) { break; }
+    }
+    t->snap.cwd[Max_cwd - 1] = 0;
+}
+
+lib::Slot_id root_dir_cap_of(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    return p == nullptr ? lib::Slot_id{} : p->snap.root_dir_cap;
 }
 
 bool has_children(Pid parent) noexcept
@@ -232,22 +278,22 @@ lib::u32 take_pending(Pid pid) noexcept
     return 0;
 }
 
-void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_restorer) noexcept
+void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_flags) noexcept
 {
     out_handler = Sig_dfl;
-    out_restorer = 0;
+    out_flags = 0;
     auto* p = at(pid);
     if (p == nullptr || sig == 0 || sig >= Nsig) { return; }
-    out_handler  = p->snap.sig.handler[sig];
-    out_restorer = p->snap.sig.restorer[sig];
+    out_handler = p->snap.sig.handler[sig];
+    out_flags   = p->snap.sig.flags[sig];
 }
 
-void set_handler(Pid pid, lib::u32 sig, lib::u64 handler, lib::u64 restorer) noexcept
+void set_handler(Pid pid, lib::u32 sig, lib::u64 handler, lib::u64 flags) noexcept
 {
     auto* p = at(pid);
     if (p == nullptr || sig == 0 || sig >= Nsig || sig_uncatchable(sig)) { return; }
     p->snap.sig.handler[sig] = handler;
-    p->snap.sig.restorer[sig] = restorer;
+    p->snap.sig.flags[sig]   = flags;
 }
 
 void set_blocked(Pid pid, lib::u32 set, lib::u32 how) noexcept

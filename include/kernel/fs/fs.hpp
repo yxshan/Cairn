@@ -121,6 +121,7 @@ enum class Fs_err : lib::u8 {
     No_space,        // 覆盖层的 32 个条目用完了
     Too_big,         // 超出每文件 16 KiB 的上限
     Is_dir,          // 目标是一个目录，不能当文件写
+    Exists,          // 目标名字已经被占用（`mkdirat`/`renameat2` 的失败路径）
 };
 
 inline constexpr lib::u64 Cpio_header_size = 110;   // 6 + 13*8
@@ -254,6 +255,7 @@ inline constexpr Dir_obj::Spec  Dir_lookup_read{ 0x03 };   // Lookup|Read
 
 struct Overlay_info {
     bool      used  = false;   // F14
+    bool      is_dir = false;
     lib::u64  size  = 0;
     lib::u32  mode  = 0;
     lib::u32  mtime = 0;
@@ -301,6 +303,29 @@ overlay_write(lib::u64 entry, lib::u64 off, const void* src, lib::usize n) noexc
 
 /* 把大小改成 `size`：变大时新区域填 0，变小时丢弃尾部字节。 */
 [[nodiscard]] lib::Result<lib::Unit, Fs_err> overlay_set_size(lib::u64 entry, lib::u64 size) noexcept;
+
+/* ---- 覆盖层里的目录（`mkdirat` 的落点）----
+ *
+ * 归档的目录是由名字导出的（没有 `/bin` 这一条）。覆盖层需要一个显式的
+ * 目录条目，否则 `mkdirat` 造出来的名字只是个零长度文件，"是目录吗"这个问题
+ * 就答不对，`chdir` 与 `unlinkat` 的失败路径也就没东西可判。 */
+[[nodiscard]] bool overlay_is_dir(const char* path) noexcept;
+
+/* 建一个目录条目（`is_dir = true`，没有内容）。已存在同名条目返回 `Exists`。
+ * `mode` 只取低 12 位权限，并按固定掩码削减。 */
+[[nodiscard]] lib::Result<lib::u64, Fs_err>
+overlay_mkdir(const char* path, lib::u32 mode, lib::u32 now) noexcept;
+
+/* 删掉一个覆盖层条目（文件或目录）。不存在返回 `No_entry`。 */
+[[nodiscard]] lib::Result<lib::Unit, Fs_err> overlay_unlink(const char* path) noexcept;
+
+/* 改一个覆盖层条目的名字。目录不搬（子项的名字会失配） 返回 `Is_dir`；
+ * 目标名已被占用返回 `Exists`。 */
+[[nodiscard]] lib::Result<lib::Unit, Fs_err>
+overlay_rename(const char* from, const char* to) noexcept;
+
+/* 覆盖层里显式建过的目录：第 `n` 个的名字（与 `overlay_name_at` 同口径）。 */
+[[nodiscard]] bool overlay_dir_at(lib::u64 n, char* out, lib::usize cap) noexcept;
 
 /* 重建整张表（进程表复位时调用，避免上一轮的条目漏到下一轮）。 */
 void overlay_reset() noexcept;

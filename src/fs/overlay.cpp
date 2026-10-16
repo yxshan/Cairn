@@ -28,6 +28,7 @@ using lib::u64;
 /* 一个槽位。`name` 存绝对路径（与归档条目名同一形式，例如 "/f1"）。 */
 struct Slot {
     bool     used  = false;              // F14
+    bool     is_dir = false;             // 显式建过的目录（`mkdirat` 造的）
     char     name[Cpio_max_name] = {};
     lib::u64 size  = 0;
     lib::u32 mode  = 0;
@@ -98,7 +99,8 @@ bool overlay_lookup(const char* path, Overlay_info* out) noexcept
     const lib::u64 idx = find_index(path);
     if (!index_ok(idx)) { return false; }
     if (out != nullptr) {
-        out->used  = true;
+        out->used   = true;
+        out->is_dir = g_slots[idx].is_dir;
         out->size  = g_slots[idx].size;
         out->mode  = g_slots[idx].mode;
         out->mtime = g_slots[idx].mtime;
@@ -129,12 +131,20 @@ bool overlay_info(lib::u64 entry, Overlay_info* out) noexcept
     const lib::u64 idx = index_of_entry(entry);
     if (!index_ok(idx) || !g_slots[idx].used) { return false; }
     if (out != nullptr) {
-        out->used  = true;
+        out->used   = true;
+        out->is_dir = g_slots[idx].is_dir;
         out->size  = g_slots[idx].size;
         out->mode  = g_slots[idx].mode;
         out->mtime = g_slots[idx].mtime;
     }
     return true;
+}
+
+bool overlay_is_dir(const char* path) noexcept
+{
+    if (path == nullptr) { return false; }
+    const lib::u64 idx = find_index(path);
+    return index_ok(idx) && g_slots[idx].is_dir;
 }
 
 lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, lib::u32 now) noexcept
@@ -156,6 +166,7 @@ lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, li
 
     Slot& s = g_slots[idx];
     s.used = true;
+    s.is_dir = false;
     for (lib::usize i = 0; i < n; ++i) { s.name[i] = path[i]; }
     s.name[n] = 0;
     s.size  = 0;
@@ -165,6 +176,111 @@ lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, li
     s.mtime = now;
 
     return lib::Result<lib::u64, Fs_err>{ Overlay_tag | idx };
+}
+
+lib::Result<lib::u64, Fs_err> overlay_mkdir(const char* path, lib::u32 mode, lib::u32 now) noexcept
+{
+    if (path == nullptr) { return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Name_too_long) }; }
+    const lib::usize n = norm_len(path);
+    if (n == 0 || n >= Cpio_max_name) {
+        return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Name_too_long) };
+    }
+    /* 名字已被占用（文件或目录） 明确的 `Exists`，交给调用点翻译成 `-EEXIST`。 */
+    if (index_ok(find_index(path))) {
+        return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Exists) };
+    }
+    const lib::u64 idx = find_index(nullptr);
+    if (!index_ok(idx)) {
+        return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::No_space) };
+    }
+
+    Slot& s = g_slots[idx];
+    s.used = true;
+    s.is_dir = true;
+    for (lib::usize i = 0; i < n; ++i) { s.name[i] = path[i]; }
+    s.name[n] = 0;
+    s.size  = 0;
+    s.mode  = 0o040000u | (mode & 0o777 & ~Fixed_umask);
+    s.mtime = now;
+    return lib::Result<lib::u64, Fs_err>{ Overlay_tag | idx };
+}
+
+lib::Result<lib::Unit, Fs_err> overlay_unlink(const char* path) noexcept
+{
+    if (path == nullptr) { return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
+    const lib::u64 idx = find_index(path);
+    if (!index_ok(idx)) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+    }
+    /* 目录还留着子项就不删：留着的话那些子项会变成"父目录不存在"的孤儿，
+     * 而 `is_dir` 是从名字导出的，它们会看起来仍然可打开。 */
+    if (g_slots[idx].is_dir) {
+        char child[Cpio_max_name]{};
+        const lib::usize plen = norm_len(path);
+        for (lib::u64 k = 0; k < Max_overlay; ++k) {
+            if (!g_slots[k].used || k == idx) { continue; }
+            const lib::usize clen = norm_len(g_slots[k].name);
+            if (clen <= plen + 1) { continue; }
+            bool same = true;
+            for (lib::usize i = 0; i < plen && same; ++i) {
+                if (g_slots[k].name[i] != path[i]) { same = false; }
+            }
+            if (same && g_slots[k].name[plen] == '/') { child[0] = 1; break; }
+        }
+        if (child[0] != 0) {
+            return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_space) };
+        }
+    }
+    Slot& s = g_slots[idx];
+    s.used = false;
+    s.is_dir = false;
+    s.size = 0;
+    s.mode = 0;
+    s.mtime = 0;
+    s.name[0] = 0;
+    return lib::Result<lib::Unit, Fs_err>{ lib::Unit{} };
+}
+
+lib::Result<lib::Unit, Fs_err> overlay_rename(const char* from, const char* to) noexcept
+{
+    if (from == nullptr || to == nullptr) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+    }
+    const lib::u64 src = find_index(from);
+    if (!index_ok(src)) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
+    }
+    /* 目录不搬名字：子项存的是绝对路径，改父目录名会让它们全部失配。 */
+    if (g_slots[src].is_dir) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::Is_dir) };
+    }
+    if (index_ok(find_index(to))) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::Exists) };
+    }
+    const lib::usize n = norm_len(to);
+    if (n == 0 || n >= Cpio_max_name) {
+        return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::Name_too_long) };
+    }
+    for (lib::usize i = 0; i < n; ++i) { g_slots[src].name[i] = to[i]; }
+    g_slots[src].name[n] = 0;
+    return lib::Result<lib::Unit, Fs_err>{ lib::Unit{} };
+}
+
+bool overlay_dir_at(lib::u64 n, char* out, lib::usize cap) noexcept
+{
+    if (out == nullptr || cap == 0) { return false; }
+    lib::u64 seen = 0;
+    for (lib::u64 i = 0; i < Max_overlay; ++i) {
+        if (!g_slots[i].used || !g_slots[i].is_dir) { continue; }
+        if (seen == n) {
+            lib::usize w = 0;
+            for (; g_slots[i].name[w] != 0 && w + 1 < cap; ++w) { out[w] = g_slots[i].name[w]; }
+            out[w] = 0;
+            return true;
+        }
+        ++seen;
+    }
+    return false;
 }
 
 lib::Result<lib::usize, Fs_err>
@@ -255,6 +371,7 @@ void overlay_reset() noexcept
         g_slots[i].mode  = 0;
         g_slots[i].mtime = 0;
         g_slots[i].name[0] = 0;
+        g_slots[i].is_dir = false;
     }
 }
 

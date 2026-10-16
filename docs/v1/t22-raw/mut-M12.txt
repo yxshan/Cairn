@@ -1,0 +1,38 @@
+== M12（关闭 fd 时不再回收通道槽位（槽位泄漏））
+变异后 kernel.bin sha=3fb00dc01ced0297e33e3487c50cb6045d35d16e6695c94ef64981be23ef8d24
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+ffffffe08020d3c0 l     F .text	0000000000000148 _ZN6kernel7syscall12_GLOBAL__N_18close_fdEjm
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: 通道表用完没有回明确错误（-ENFILE），或通道被泄漏
+  ✗ t22: 关闭管道端之后通道没有回收（槽位永久泄漏）
+  ✗ t22:  不成立（管道读 + read 内建 + ppoll）
+  ✗ t22: shell 的 cd/pwd（内建 + chdir + getcwd）不成立
+  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 1
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 1
+T22-OK-TKILL             = 2
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-TKILL-ERRNO       = 1
+T22-OK-SIGPIPE           = 1
+T22-OK-EPIPE             = 1
+T22-OK-CHAN-FULL         = 0
+T22-OK-CHAN-RECLAIM      = 0
+T22-OK-MKDIRAT           = 1
+T22-OK-CHDIR             = 1
+T22-OK-RENAMEAT2         = 1
+T22-OK-UNLINKAT          = 1
+T22-OK-MPROTECT          = 1
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 0
+T22-OK-CD-/bin           = 0
+T22-OK-SH-TRAP-AFTER     = 1
+T22-OK-FOR-c             = 1
+T22-OK-WHILE-2           = 1
+T22-OK-IF-THEN           = 1
+T22-BAD count = 0
+还原后指纹 = 基线 ✓

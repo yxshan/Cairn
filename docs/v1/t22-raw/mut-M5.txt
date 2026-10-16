@@ -1,0 +1,20 @@
+== M5
+变异后 kernel.bin sha=0e80603e8f6d95f9e9465f1d1cf01a7c88ccf96e30b01cd4dcb2177e5d7dd677
+基线  kernel.bin sha=0b6be3912d970e67f81fd438fe10a876f08402598a36c622944cf0f78472a3d6
+✓ 变异体确实进了被测二进制
+--- 二进制级证据 ---
+ffffffe08020ddce l     F .text	000000000000004c _ZN6kernel7syscall12_GLOBAL__N_111do_mprotectEmmm
+vm::protect 的调用点（变异后应为 0）：
+20
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: mprotect 没有真的改页权限（子进程写只读页没被 SIGSEGV 打死）
+  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）
+--- 标记计数 ---
+T22-OK-MPROTECT          = 0
+T22-OK-ARGC-MANY         = 1
+T22-OK-ARGV32            = 1
+日志里“条数太多”出现次数=1
+还原后指纹 = 基线 ✓
+--- 证据补正 ---
+do_mprotect 符号大小：基线 0xf2 → 变异体 0x4c（页表根本没被碰）

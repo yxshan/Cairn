@@ -1,0 +1,36 @@
+== M3（通道永远"有读者"（等于去掉向无读者管道写的 SIGPIPE 判定））
+变异后 kernel.bin sha=6d0a6c90112f7ce59e47ec324d29b9d730a2095cfdec16c1511fbceac2bdf2e2
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+0
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: 向无读者的管道写没有投 SIGPIPE（静默丢数据）
+  ✗ t22: 忽略 SIGPIPE 之后 write 没有回 -EPIPE
+  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 1
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 1
+T22-OK-TKILL             = 2
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-TKILL-ERRNO       = 1
+T22-OK-SIGPIPE           = 0
+T22-OK-EPIPE             = 0
+T22-OK-CHAN-FULL         = 1
+T22-OK-CHAN-RECLAIM      = 1
+T22-OK-MKDIRAT           = 1
+T22-OK-CHDIR             = 1
+T22-OK-RENAMEAT2         = 1
+T22-OK-UNLINKAT          = 1
+T22-OK-MPROTECT          = 1
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 1
+T22-OK-CD-/bin           = 1
+T22-OK-SH-TRAP-AFTER     = 1
+T22-OK-FOR-c             = 1
+T22-OK-WHILE-2           = 1
+T22-OK-IF-THEN           = 1
+T22-BAD count = 0
+还原后指纹 = 基线 ✓

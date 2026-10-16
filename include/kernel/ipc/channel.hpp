@@ -171,6 +171,10 @@ recv(kernel::cap::Space& sp, lib::Cap<Channel, G, S> const& ch) noexcept
 
 [[nodiscard]] lib::usize queued(lib::usize channel) noexcept;
 
+/* 还空着几个通道槽位。用于把"创建失败"的原因说清楚：
+ * `Max_channels` 用完与"进程 fd 表满"是两件不同的事，回同一个 errno 就是静默。 */
+[[nodiscard]] lib::usize channels_free() noexcept;
+
 } // namespace kernel::ipc
 
 #endif

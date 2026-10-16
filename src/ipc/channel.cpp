@@ -249,6 +249,13 @@ lib::usize pipe_pending(lib::usize channel) noexcept
     return channel < Max_channels ? static_cast<lib::usize>(g_queues[channel].used) : 0;
 }
 
+lib::usize channels_free() noexcept
+{
+    lib::usize n = 0;
+    for (lib::usize i = 0; i < Max_channels; ++i) { if (!g_queues[i].live) { ++n; } }
+    return n;
+}
+
 lib::usize queued(lib::usize channel) noexcept
 {
     return channel < Max_channels ? static_cast<usize>(g_queues[channel].count) : 0;

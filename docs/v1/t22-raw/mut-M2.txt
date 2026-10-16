@@ -1,0 +1,57 @@
+== M2（把信号处理器的返回地址设为 0（等于不提供蹦床））
+变异后 kernel.bin sha=2d6fca3da5b20b488782b44b067c4cfaee16f0aee998710287b0c5175e86ba1e
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+2
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ 信号处理器/rt_sigreturn 没跑通
+  ✗ t22: tkill(self, sig) 失败（musl 的 raise() 路径）
+  ✗ t22: 处理器返回之后没有继续执行（rt_sigreturn 没跑通）
+  ✗ t22: tkill 的失败路径 errno 不对（ESRCH/EINVAL）
+  ✗ t22: 向无读者的管道写没有投 SIGPIPE（静默丢数据）
+  ✗ t22: 忽略 SIGPIPE 之后 write 没有回 -EPIPE
+  ✗ t22: 通道表用完没有回明确错误（-ENFILE），或通道被泄漏
+  ✗ t22: 关闭管道端之后通道没有回收（槽位永久泄漏）
+  ✗ t22: mkdirat 的语义/errno 不对（EEXIST / 父不存在）
+  ✗ t22: chdir/getcwd/相对路径解析不对
+  ✗ t22: renameat2 的语义/errno 不对
+  ✗ t22: unlinkat 的语义/errno 不对（EISDIR/EROFS/EINVAL）
+  ✗ t22: mprotect 没有真的改页权限（子进程写只读页没被 SIGSEGV 打死）
+  ✗ t22: shell 的 for 循环不成立（真实 busybox）
+  ✗ t22: shell 的 while + test + 算术不成立（真实 busybox）
+  ✗ t22: shell 的 if/elif 不成立（真实 busybox）
+  ✗ t22:  不成立（管道读 + read 内建 + ppoll）
+  ✗ t22: shell 的 cd/pwd（内建 + chdir + getcwd）不成立
+  ✗ t22: 真实 busybox 的 trap 不成立（musl 布局信号 + 蹦床）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 1
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 1
+T22-OK-TKILL             = 0
+T22-OK-AFTER-HANDLER     = 0
+T22-OK-TKILL-ERRNO       = 0
+T22-OK-SIGPIPE           = 0
+T22-OK-EPIPE             = 0
+T22-OK-CHAN-FULL         = 0
+T22-OK-CHAN-RECLAIM      = 0
+T22-OK-MKDIRAT           = 0
+T22-OK-CHDIR             = 0
+T22-OK-RENAMEAT2         = 0
+T22-OK-UNLINKAT          = 0
+T22-OK-MPROTECT          = 0
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 0
+T22-OK-CD-/bin           = 0
+T22-OK-SH-TRAP-AFTER     = 0
+T22-OK-FOR-c             = 0
+T22-OK-WHILE-2           = 0
+T22-OK-IF-THEN           = 0
+T22-BAD count = 0
+还原后指纹 = 基线 ✓
+--- 运行期症状（变异趟 run.log）---
+143:EXCEPTION scause=0xc stval=0x0 sepc=0x0 spp=0
+479:EXCEPTION scause=0xc stval=0x0 sepc=0x0 spp=0
+基线趟同类行（应为空）：
+0

@@ -58,6 +58,10 @@ enum class State : lib::u8 { Unused = 0, Live, Zombie };
  * `sh` 的一条两段管道（0/1/2 + 两个管道端 = 5~7）都不够。 */
 inline constexpr lib::u64 Max_fds = 32;
 
+/* 当前工作目录的最大长度（与 `fs` 的条目名同一量级；`fs` 的那个常量在这里
+ * 不能引 —— `proc` 不依赖 `fs`）。 */
+inline constexpr lib::usize Max_cwd = 256;
+
 /* 一个打开的文件（v1 只读）。**存归档条目偏移**而不是裸指针 ——
  * `Snapshot` 会按值跨模块传出，裸指针会违反 F10。 */
 /* ★ F3（t8）：**打开文件描述**（Linux `struct file` 的 v1 替身）。
@@ -122,6 +126,9 @@ struct Snapshot {
     lib::Slot_id self_cap{};           // 自己那份 `Cap<Process,…>`（在自己空间里）
     lib::Slot_id root_dir_cap{};       // 自己空间里那份 `Cap<Dir>`（`/`，7 个权利全给）
     lib::Slot_id parent_cap{};         // **父进程**空间里指向本进程的那份
+    /* 当前工作目录（`chdir` 落地）。空串按 `/` 读：新进程没有显式设过，
+     * 而把它初始化写在四个创建路径上（root/child/clone/exec）迟早漏一个。 */
+    char       cwd[Max_cwd]{};         // F14
     lib::u64 entry     = 0;
     lib::u64 stack_top = 0;
     lib::u64 frame_va  = 0;           // 它的 trap 帧（在 trap 栈顶之下）
@@ -188,6 +195,18 @@ cap::Space::Inherit_stat last_inherit_stat() noexcept;
  * 旧接口没有 `wanted` ⇒ `wait4(a0=9999)` 会返回**任意**一个僵尸子进程的 pid（t8 实测）。 */
 [[nodiscard]] lib::Optional<Pid> find_zombie_child(Pid parent, Pid wanted = No_pid) noexcept;
 
+/* ---- 当前工作目录（`chdir`）----
+ *
+ * 走专用入口而不是"取一份 `Snapshot` 再看 `cwd`"：`Snapshot` 现在有近 1 KiB
+ * （信号表 520 + 路径 256 + 地址空间 + 若干 id），按值取一份会直接顶到
+ * `-Wframe-larger-than=4096`，而调用点还常常要存两份（返回值 + 局部量）。 */
+[[nodiscard]] bool get_cwd(Pid pid, char* out, lib::usize cap) noexcept;
+void set_cwd(Pid pid, const char* path) noexcept;
+void copy_cwd(Pid from, Pid to) noexcept;
+
+/* 根目录能力的槽位（`openat`/`chdir` 的授权起点）。 */
+[[nodiscard]] lib::Slot_id root_dir_cap_of(Pid pid) noexcept;
+
 /* 记下"被信号杀死"（`wait4` 要能报出来）。 */
 void mark_signalled(Pid pid, lib::u32 sig) noexcept;
 [[nodiscard]] lib::u64 exit_status_of(Pid pid) noexcept;
@@ -198,10 +217,11 @@ void mark_signalled(Pid pid, lib::u32 sig) noexcept;
  * **取出即投递** —— 同时清掉待决位。 */
 [[nodiscard]] lib::u32 take_pending(Pid pid) noexcept;
 
-/* 该信号的处理方式（用户地址 / `Sig_dfl` / `Sig_ign`）与用户蹦床。 */
-void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_restorer) noexcept;
+/* 该信号的处理方式（用户地址 / `Sig_dfl` / `Sig_ign`）与内核侧 `sa_flags`。
+ * 没有用户蹦床这一项：riscv64 的 musl 不传 `sa_restorer`，返回地址由内核给。 */
+void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_flags) noexcept;
 
-void set_handler(Pid pid, lib::u32 sig, lib::u64 handler, lib::u64 restorer) noexcept;
+void set_handler(Pid pid, lib::u32 sig, lib::u64 handler, lib::u64 flags) noexcept;
 void set_blocked(Pid pid, lib::u32 set, lib::u32 how) noexcept;
 [[nodiscard]] lib::u32 blocked_of(Pid pid) noexcept;
 

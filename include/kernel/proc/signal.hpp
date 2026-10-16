@@ -74,7 +74,7 @@ struct Signal_state {
     lib::u32 pending  = 0;                  // F14：位 i = 信号 i 待决
     lib::u32 blocked  = 0;                  // 位 i = 信号 i 被阻塞
     lib::u64 handler[Nsig]{};               // 0 = SIG_DFL，1 = SIG_IGN，其余 = 用户地址
-    lib::u64 restorer[Nsig]{};              // `SA_RESTORER` 给的用户蹦床
+    lib::u64 flags[Nsig]{};                 // 内核侧 ksa 里的 sa_flags（回读 oldact 要用）
 };
 
 /* 保存的上下文**与 `Trap_frame` 同形**（`sizeof(arch::Trap_frame)` = 544 B；ADR-0020）。

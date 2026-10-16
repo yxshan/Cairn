@@ -62,8 +62,25 @@ inline constexpr lib::u64 USER_HEAP_BASE   = 0x0000'0000'0200'0000ull;   // 32 M
 inline constexpr lib::u64 USER_HEAP_MAX    = 0x0000'0000'0400'0000ull;   // 64 MiB（brk 上限）
 inline constexpr lib::u64 USER_MMAP_BASE   = 0x0000'0000'0800'0000ull;   // 128 MiB（mmap 起点）
 
+/* 信号返回蹦床页（B5 的 信号蹦床）。
+ *
+ * musl 在 riscv64 上没有用户态 `rt_sigreturn` 蹦床：`__libc_sigaction` 构造的
+ * 内核结构里没有 `sa_restorer` 字段（实测：`lw a4,136(a5)` 读用户结构的 `sa_flags@136`，
+ * 之后只把 handler/flags/mask 各 8 字节放到栈上，`li a3,8` 传 sigsetsize）
+ *  处理器的返回地址只能由内核给。Linux 给的是 vDSO 里的 `__vdso_rt_sigreturn`，
+ * 而本内核没有 vDSO  固定映射一页，内容是 `addi a7,zero,139; ecall`。 */
+inline constexpr lib::u64 USER_TRAMPOLINE  = 0x0000'0000'00F0'0000ull;   // 15 MiB
+
+/* 蹦床两条指令的编码。写成常量是为了让 `vm` 与用户侧的判据引同一个数，
+ * 而不是各自抄一遍机器码。 */
+inline constexpr lib::u32 Trampoline_insn0 = 0x08B0'0893u;   // addi a7, zero, 139
+inline constexpr lib::u32 Trampoline_insn1 = 0x0000'0073u;   // ecall
+
 static_assert(USER_CODE_BASE < USER_IMAGE_MAX, "镜像必须有正的可用区间");
 static_assert(USER_IMAGE_MAX <= USER_STACK_BASE, "镜像上限不得越过栈底");
+/* 蹦床页夹在"镜像上限"与"栈底"之间，两头都不许碰。 */
+static_assert(USER_TRAMPOLINE >= USER_IMAGE_MAX, "蹦床页不得落进镜像区间");
+static_assert(USER_TRAMPOLINE + PAGE_SIZE <= USER_STACK_BASE, "蹦床页不得越进栈");
 static_assert(USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE <= USER_HEAP_BASE, "栈与堆不得重叠");
 static_assert(USER_HEAP_BASE < USER_HEAP_MAX, "堆区间必须非空");
 static_assert(USER_HEAP_MAX < USER_MMAP_BASE, "堆与 mmap 区不得重叠");

@@ -65,6 +65,19 @@ inline constexpr lib::u64 Nr_getppid       = 173;  // __NR_getppid
 inline constexpr lib::u64 Nr_utimensat     = 88;   // __NR_utimensat
 inline constexpr lib::u64 Nr_prlimit64     = 261;  // __NR_prlimit64
 
+/* ---- 本轮 第三波：可写目录面 + 页权限 + 线程信号 ----
+ * 依据同上一批：`user/busybox` 的静态画像（这六项都有 `li a7,N; ecall` 位点）
+ * 加上"让 busybox 自己报缺什么"。 */
+inline constexpr lib::u64 Nr_mkdirat      = 34;    // __NR_mkdirat
+inline constexpr lib::u64 Nr_unlinkat     = 35;    // __NR_unlinkat
+inline constexpr lib::u64 Nr_chdir        = 49;    // __NR_chdir
+inline constexpr lib::u64 Nr_tkill        = 130;   // __NR_tkill（musl 的 raise() 走它）
+inline constexpr lib::u64 Nr_mprotect     = 226;   // __NR_mprotect
+inline constexpr lib::u64 Nr_renameat2    = 276;   // __NR_renameat2
+/* `ppoll` 是"按观测"补上的（B3-5）：`while read` 的管道循环里 busybox 实测报
+ * `ENOSYS nr=73`，而 B3-3 的判据正需要那条循环。 */
+inline constexpr lib::u64 Nr_ppoll        = 73;    // __NR_ppoll
+
 /* U 态 `ecall` 的入口（由 `arch` 的钩子调用）。 */
 void on_user_ecall(arch::Trap_frame& f) noexcept;
 

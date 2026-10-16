@@ -1,0 +1,17 @@
+== M11（execve 换地址空间时不再映射蹦床页）
+变异后 kernel.bin sha=6e641db37eabf49dd0495e1042a77c222536c43361154b5382d6f05dede49dc8
+基线  kernel.bin sha=0b6be3912d970e67f81fd438fe10a876f08402598a36c622944cf0f78472a3d6
+✓ 变异体确实进了被测二进制
+--- 二进制级证据 ---
+ffffffe08020f4c8 g     F .text	000000000000009c _ZN6kernel2vm21map_signal_trampolineERNS0_13Address_spaceE
+2
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: 真实 busybox 的 trap 不成立（musl 布局信号 + 蹦床）
+--- 标记计数 ---
+T22-OK-TRAMPOLINE        = 1
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-SH-TRAP-AFTER     = 0
+560:EXCEPTION scause=0xc stval=0xf00000 sepc=0xf00000 spp=0
+562:[m0] user: pid=2 的 U 态故障 scause=0xc stval=0xf00000 sepc=0xf00000 ⇒ 投 SIG11 并终止该进程（内核继续）
+还原后指纹 = 基线 ✓

@@ -104,6 +104,16 @@ inline void wr_le32(lib::u8* p, lib::u32 v) noexcept
 {
     for (int i = 0; i < 4; ++i) { p[i] = static_cast<lib::u8>(v >> (i * 8)); }
 }
+inline lib::u16 rd_le16(const lib::u8* p) noexcept
+{
+    return static_cast<lib::u16>(static_cast<lib::u16>(p[0])
+                                 | (static_cast<lib::u16>(p[1]) << 8));
+}
+inline void wr_le16(lib::u8* p, lib::u16 v) noexcept
+{
+    p[0] = static_cast<lib::u8>(v & 0xFF);
+    p[1] = static_cast<lib::u8>((v >> 8) & 0xFF);
+}
 
 /* ★ B1：`execve` 的参数。
  *
@@ -251,12 +261,15 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
  *
  * 出参 `too_big`：把两条静默截断都变成可检出的拒绝 ——
  *   · 某条字符串长过 `Arg_max_len`（来自 `read_user_cstr_checked` 的 `too_long`）；
- *   · 条数到 `Max_args` 还没见到终止的 NULL（修前直接 `return true`）。
+ *   · 条数超过 `Max_args`。
+ *   出参 `too_many` 进一步说明是哪一侧越界（日志里要能直接读出来，
+ *   否则读日志的人还得回去数条目）。
  *   调用点（`execve`）据此回 `-E2BIG`(-7) 并打一条自解释日志。 */
 [[nodiscard]] bool read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[Arg_max_len],
-                                 bool* too_big = nullptr) noexcept
+                                 bool* too_big = nullptr, bool* too_many = nullptr) noexcept
 {
     if (too_big != nullptr) { *too_big = false; }
+    if (too_many != nullptr) { *too_many = false; }
     if (uptr == 0) { return true; }
     for (lib::u64 i = 0; i < Max_args; ++i) {
         lib::u8 p[8]{};
@@ -283,9 +296,23 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         out.len[i] = n;
         out.count = i + 1;
     }
-    /* 循环走满 `Max_args` 而没有碰到 NULL 就是条目数超限。
-     *  `i` 已经不在作用域里（for 的声明），所以用 `out.count == Max_args` 判： */
-    if (out.count == Max_args && too_big != nullptr) { *too_big = true; }
+    /* 走满 `Max_args` 条不一定是超限：数组的第 Max_args+1 格是终止 NULL
+     * 时，恰好 `Max_args` 条是合法的（Linux 的 `MAX_ARG_STRINGS` 也是这样）。
+     * 旧实现不探这一格，于是"恰好 32 条"被当成超限 —— 上一轮验证 把这条取舍登记了下来，
+     * 这里按它的建议修掉：多读一格指针（仍然是数组内的合法位置）。 */
+    if (out.count == Max_args) {
+        bool terminator = false;
+        if (vm::user_ok(uptr + Max_args * 8, 8, false)) {
+            lib::u8 p[8]{};
+            arch::copy_from_user(p, uptr + Max_args * 8, 8);
+            terminator = (rd_le64(p) == 0);
+        }
+        /* 那一格读不到  数组没有终止 NULL  条目数超限（这是唯一能给出的判断）。 */
+        if (!terminator) {
+            if (too_big != nullptr) { *too_big = true; }
+            if (too_many != nullptr) { *too_many = true; }
+        }
+    }
     return true;
 }
 
@@ -317,6 +344,18 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
                      static_cast<unsigned long>(static_cast<unsigned>(stop.error())));
         proc::free_user_pages(fresh.value());
         return false;
+    }
+
+    /* 信号返回蹦床页：新地址空间必须重新映射（旧空间的映射随它一起被回收）。
+     * 不映射的话，信号处理器返回时 `ra` 指向未映射地址  页错误  进程被打死。 */
+    {
+        const auto tr = vm::map_signal_trampoline(fresh.value());
+        if (!tr.has_value()) {
+            lib::kprintf("[m0] execve: 蹦床页映射失败 err=%u\n",
+                         static_cast<unsigned long>(static_cast<unsigned>(tr.error())));
+            proc::free_user_pages(fresh.value());
+            return false;
+        }
     }
 
     /* ★★ **内核栈水位自检（R2 的守门人）。**
@@ -382,8 +421,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     const lib::u32 sig = proc::take_pending(pid);
     if (sig == 0) { return true; }
 
-    lib::u64 h = 0, rest = 0;
-    proc::handler_of(pid, sig, h, rest);
+    lib::u64 h = 0, flags = 0;
+    proc::handler_of(pid, sig, h, flags);
 
     if (h == proc::Sig_ign) { return true; }                 // 忽略
 
@@ -397,7 +436,9 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
     /* ---- 调用处理器 ----
      * 把**当前上下文**（`sizeof(Trap_frame)` = 544 字节，含 FP）压到用户栈上，
-     * 然后让 `sret` 落到处理器；`ra` 指向用户提供的蹦床，它 `ecall rt_sigreturn`。 */
+     * 然后让 `sret` 落到处理器；`ra` 指向内核提供的蹦床页（`USER_TRAMPOLINE`），
+     * 它 `ecall rt_sigreturn`。用户侧没有蹦床 —— musl 的内核结构里没有
+     * `sa_restorer` 字段（信号蹦床 的实测），所以 `ra` 只能由内核给。 */
     const lib::u64 fv = snap.value().frame_va;
     const lib::u64 old_sp = arch::load_u64(fv + 16);
     const lib::u64 new_sp = (old_sp - sizeof(arch::Trap_frame)) & ~0xFull;   // 16 字节对齐
@@ -418,11 +459,15 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
     arch::store_u64(fv + 16, new_sp);                        // sp  = 上下文之上
     arch::store_u64(fv + 80, sig);                           // a0  = 信号号
-    arch::store_u64(fv + 8, rest);                           // ra  = 用户蹦床
+    /* ra = 蹦床页的地址。这一点是信号蹦床的要害：用户给的蹦床在 musl 上不存在，
+     * 设成 0 或用户结构里的垃圾  处理器一 `ret` 就飞进未映射地址。 */
+    arch::store_u64(fv + 8, vm::USER_TRAMPOLINE);            // ra  = 内核蹦床
     arch::store_u64(fv + 256, h);                            // sepc = 处理器
-    lib::kprintf("[m0] sig: pid=%u -> handler 0x%x (sig %u, restorer 0x%x)\n",
+    lib::kprintf("[m0] sig: pid=%u -> handler 0x%x (sig %u, ra=trampoline 0x%x, flags 0x%x)\n",
                  static_cast<unsigned long>(pid), static_cast<unsigned long>(h),
-                 static_cast<unsigned long>(sig), static_cast<unsigned long>(rest));
+                 static_cast<unsigned long>(sig),
+                 static_cast<unsigned long>(vm::USER_TRAMPOLINE),
+                 static_cast<unsigned long>(flags));
     return true;
 }
 
@@ -501,6 +546,47 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return false;
 }
 
+/* 这条通道还有活着的读端吗？与 `channel_has_writer` 同一套口径（跨进程、只认
+ * 活着的进程）。`write` 靠它判"SIGPIPE 该不该投"：向一个没有读者的管道写
+ * 是错误（POSIX 回 `-EPIPE` 并投 `SIGPIPE`），而不是"写进去了但没人收"。 */
+[[nodiscard]] bool channel_has_reader(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept
+{
+    for (lib::u64 p = 1; p <= proc::Max_procs; ++p) {
+        const auto pid = static_cast<proc::Pid>(p);
+        const auto snap = proc::get(pid);
+        if (!snap.has_value() || snap.value().state != proc::State::Live) { continue; }
+        auto& sp = proc::space_of(pid);
+        for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+            if (pid == me && k == fd) { continue; }
+            const auto x = proc::fd_get(pid, k);
+            if (!x.has_value() || !x.value().used) { continue; }
+            if (x.value().kind != proc::Fd_kind_channel) { continue; }
+            if (x.value().object != ch) { continue; }
+            if (sp.usable_raw(x.value().cap, cap::Kind::Channel,
+                              static_cast<lib::u16>(ipc::Channel::R::Recv),
+                              lib::GAll.mask)) { return true; }
+        }
+    }
+    return false;
+}
+
+/* 通道创建失败的 errno，并且说清是哪一侧不够。
+ *
+ * `Max_channels` 用完与"本进程 fd 表满"是两件不同的事：前者是系统级资源
+ * （`-ENFILE`），后者是每进程资源（`-EMFILE`）。回同一个 errno 就等于把
+ * "通道表满"这条本来最该被看见的边界症状藏起来 —— 而它正是要判的那条语义。 */
+[[nodiscard]] lib::i64 channel_full_errno(const char* what) noexcept
+{
+    if (ipc::channels_free() == 0) {
+        lib::kprintf("[m0] %s: 通道表满（Max_channels=%u 个槽位全在用）⇒ -ENFILE(-23)\n",
+                     what, static_cast<unsigned long>(ipc::Max_channels));
+        return -23;                                                  // -ENFILE
+    }
+    lib::kprintf("[m0] %s: 通道创建失败（仍有空槽位，见 cap::Space 的槽位上限）⇒ -EMFILE(-24)\n",
+                 what);
+    return -24;                                                      // -EMFILE
+}
+
 [[nodiscard]] lib::i64 fd_write(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -517,6 +603,19 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
                                            static_cast<lib::u16>(ipc::Channel::R::Send),
                                            lib::GAll.mask)) {
             return -9;                                                 // -EBADF
+        }
+        /* POSIX：向没有读者的管道写是错误 —— 投 SIGPIPE（默认动作终止本进程）
+         * 并回 `-EPIPE`。缺了这一条，"写进一个没人读的管道"会静默成功，
+         * 而 `a | true` 这类命令会看起来正常（数据掉进黑洞）。
+         * 信号在此刻只是挂上待决位，真正的投递在系统调用的收尾（`deliver_signal`）。 */
+        if (!channel_has_reader(me, fd, d.value().object)) {
+            lib::kprintf("[m0] write: pid=%u 向无读者的通道 %u 写 %u 字节"
+                         " ⇒ 投 SIGPIPE(13) 并回 -EPIPE(-32)\n",
+                         static_cast<unsigned long>(me),
+                         static_cast<unsigned long>(d.value().object),
+                         static_cast<unsigned long>(len));
+            (void)proc::raise_signal(me, 13);
+            return -32;                                                // -EPIPE
         }
         lib::u8 chunk[kChunk]{};
         lib::u64 done = 0;
@@ -769,6 +868,111 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     return false;
 }
 
+/* `chdir` 落地的当前工作目录，写进调用者给的缓冲并返回它。
+ *
+ * 有意不返回"指向 `Snapshot` 内部的指针"：`proc::get` 是按值返回的，
+ * 那个临时量在本函数一返回就没了，指针会变成悬垂（旧版本正是这样写的，
+ * 只是那几字节恰好还没被覆盖）。`noinline` 还有第二个理由：它内部那份
+ * `Optional<Snapshot>` 有近 1 KiB，内联进 `on_user_ecall` 会直接顶爆帧上限。 */
+[[nodiscard, gnu::noinline]] const char* cwd_into(proc::Pid me, char* out,
+                                                   lib::usize cap) noexcept
+{
+    out[0] = '/';
+    out[1] = 0;
+    (void)proc::get_cwd(me, out, cap);
+    out[cap - 1] = 0;
+    return out;
+}
+
+/* 一次路径解析的全部结果（解析 + 该有的权利）。
+ *
+ * 抽出它是因为"从哪个目录开始解析"与"用谁的能力去授权"这两件事在
+ * `openat`/`mkdirat`/`unlinkat`/`renameat2`/`utimensat` 里必须一字不差 ——
+ * 各处各写一遍，迟早出现"能 open 但不能 mkdir"这类说不清的差。
+ *
+ * 授权口径（`Dir` 的派生基线）：从根能力出发的同一个目录里，权利照原样；一旦
+ * 跨进子目录（或者起点本身就是子目录，例如 `chdir` 之后的相对路径），拿到的只是
+ * 派生的目录能力（`Lookup`+`Read`） 在那里创建/改写会被拒。
+ * `err` 非 0 表示失败，值是负 errno。 */
+struct Path_res {
+    char       full[fs::Cpio_max_name]{};
+    char       parent[fs::Cpio_max_name]{};
+    char       base[fs::Cpio_max_name]{};
+    lib::Slot_id parent_cap{};
+    bool       lookup  = false;
+    bool       write   = false;
+    bool       create  = false;
+    bool       unlink  = false;
+    bool       rn_src  = false;
+    bool       rn_tgt  = false;
+    lib::i64   err     = 0;
+};
+
+/* 解析 `dirfd` + `rel` 到父目录，并把父目录上那几项权利算出来。
+ * 返回 false 表示失败（`out.err` 是负 errno）。 */
+[[nodiscard, gnu::noinline]] bool resolve_path(proc::Pid me, lib::u64 dirfd,
+                                               const char* rel, Path_res& out) noexcept
+{
+    const auto snap = proc::get(me);
+
+    /* ---- 1. 从哪里开始解析 ---- */
+    char base_dir[fs::Cpio_max_name]{};
+    lib::Slot_id dir_cap{};
+    bool base_derived = false;
+    if (dirfd == static_cast<lib::u64>(-100) || rel[0] == '/') {          // AT_FDCWD 或绝对路径
+        base_dir[0] = '/'; base_dir[1] = 0;
+        if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+        /* 相对路径从当前工作目录开始。它不在根上时按派生口径授权 ——
+         * 与"直接写绝对路径 `/d1/f`"的判定必须一致，否则 `cd` 就成了一条提权路。 */
+        if (rel[0] != '/') {
+            char cbuf[fs::Cpio_max_name]{};
+            const char* c = cwd_into(me, cbuf, sizeof(cbuf));
+            if (!str_eq(c, "/")) {
+                lib::usize k = 0;
+                while (c[k] != 0 && k + 1 < sizeof(base_dir)) { base_dir[k] = c[k]; ++k; }
+                base_dir[k] = 0;
+                base_derived = true;
+            }
+        }
+    } else {
+        const auto d = proc::fd_get(me, dirfd);
+        if (!d.has_value() || !d.value().used) { out.err = -9; return false; }     // -EBADF
+        if (d.value().kind != proc::Fd_kind_dir) { out.err = -20; return false; }  // -ENOTDIR
+        dir_cap = d.value().cap;
+        if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) { out.err = -9; return false; }
+    }
+
+    if (!path_join(base_dir, rel, out.full, sizeof(out.full))) { out.err = -36; return false; }  // -ENAMETOOLONG
+    if (!path_split(out.full, out.parent, sizeof(out.parent),
+                    out.base, sizeof(out.base))) { out.err = -36; return false; }
+    if (!fs::is_dir(out.parent)) { out.err = -2; return false; }                   // -ENOENT
+
+    /* ---- 2. 用父目录的能力去授权 ---- */
+    auto& sp = proc::space_of(me);
+    const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
+        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), lib::GAll.mask);
+    };
+    const bool same_dir    = str_eq(out.parent, base_dir);
+    const bool parent_root = str_eq(out.parent, "/");
+    lib::Slot_id parent_cap = dir_cap;
+    bool derived = base_derived;
+    if (!same_dir) {
+        if (parent_root && snap.has_value() && !base_derived) {
+            parent_cap = snap.value().root_dir_cap;
+        } else {
+            derived = true;
+        }
+    }
+    out.parent_cap = parent_cap;
+    out.lookup = may_on(parent_cap, fs::Dir_obj::R::Lookup);
+    out.write  = !derived && may_on(parent_cap, fs::Dir_obj::R::Write);
+    out.create = !derived && may_on(parent_cap, fs::Dir_obj::R::Create);
+    out.unlink = !derived && may_on(parent_cap, fs::Dir_obj::R::Unlink);
+    out.rn_src = !derived && may_on(parent_cap, fs::Dir_obj::R::RenameSource);
+    out.rn_tgt = !derived && may_on(parent_cap, fs::Dir_obj::R::RenameTarget);
+    return true;
+}
+
 /* 铸造一个能力并把它装进一个最小可用的 fd。返回 0 表示失败。
  *
  * 失败路径必须是"什么都不留下"：能力表的槽位在任一后续步骤失败时都归还，
@@ -866,6 +1070,19 @@ void close_cloexec_fds(proc::Pid me) noexcept
     }
 }
 
+/* 把一个进程的 fd 全部收掉（`exit` 与 `reap` 共用）。
+ * 作用不只是"释放 fd 槽位"：通道的回收只挂在 `close` 这一条路径上，
+ * 而退出/被杀的进程不会再自己 `close`。少了这一步，一个持有管道端的子进程死掉
+ * 就等于永久吃掉一个通道槽位（`channel_others_refer` 看的是 fd 表，
+ * 不看进程是否还活着 —— 见 `channel_has_writer` 里"僵尸写端不算活写端"的口径）。 */
+void release_all_fds(proc::Pid me) noexcept
+{
+    for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+        const auto d = proc::fd_get(me, k);
+        if (d.has_value() && d.value().used) { close_fd(me, k); }
+    }
+}
+
 /* 找一个**最小可用**的 fd（`from` 起）。0 表示没有空位。 */
 [[nodiscard]] lib::u64 alloc_fd(proc::Pid me, lib::u64 from) noexcept
 {
@@ -906,6 +1123,298 @@ constinit lib::u64 g_exit_code = 0;
  * 本来就允许 S 模式访问，`SUM` 拦不住它）。它已被 `vm::user_ok(uva,len,write)` 取代：
  * **逐页查叶 PTE，要求 U=1**（写访问还要可写）。 */
 
+/* ================= 本轮 第三波：目录面 / 页权限 / 线程信号的实现 =================
+ *
+ * 这六条没有内联进 `on_user_ecall` 的 `switch` —— 它们的局部量各有一个
+ * `Path_res`（三个 256 字节的路径缓冲），内联之后那一个函数的栈帧直接越过
+ * `-Wframe-larger-than=4096`（实测 4784 B）。`switch` 的分支共享同一帧，
+ * 所以"帧最大"由最大的那个分支决定；把它拆出来是唯一不靠调大限制的解法。 */
+
+[[nodiscard, gnu::noinline]] lib::i64 do_chdir(lib::u64 uptr) noexcept
+{
+    char rel[fs::Cpio_max_name]{};
+    if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }      // -EFAULT
+    const auto me = proc::current();
+
+    char cbuf[fs::Cpio_max_name]{};
+    char full[fs::Cpio_max_name]{};
+    if (!path_join(cwd_into(me, cbuf, sizeof(cbuf)), rel, full, sizeof(full))) {
+        return -36;                                                          // -ENAMETOOLONG
+    }
+    if (!fs::is_dir(full)) {
+        /* 区分"不存在"与"存在但不是目录"：POSIX 里这是两个 errno，
+         * 而 `cd` 的失败路径正是拿它判别的。 */
+        return (fs::archive_has(full) || fs::overlay_lookup(full, nullptr)) ? -20 : -2;
+    }
+    /* 授权：`cd` 是读操作，目标在根之下时需要的只是 `Lookup`。 */
+    const bool at_root = str_eq(full, "/");
+    const bool ok = at_root
+        || proc::space_of(me).usable_raw(proc::root_dir_cap_of(me), cap::Kind::Dir,
+                                         static_cast<lib::u16>(fs::Dir_obj::R::Lookup),
+                                         lib::GAll.mask);
+    if (!ok) { return -13; }                                                 // -EACCES
+    proc::set_cwd(me, full);
+    lib::kprintf("[m0] chdir: pid=%u -> %s\n", static_cast<unsigned long>(me), full);
+    return 0;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_mkdirat(lib::u64 dirfd, lib::u64 uptr, lib::u64 mode) noexcept
+{
+    char rel[fs::Cpio_max_name]{};
+    if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }
+    Path_res pr{};
+    if (!resolve_path(proc::current(), dirfd, rel, pr)) { return pr.err; }
+
+    const bool exists = str_eq(pr.full, "/") || fs::is_dir(pr.full)
+                        || fs::archive_has(pr.full) || fs::overlay_lookup(pr.full, nullptr);
+    if (exists) {
+        lib::kprintf("[m0] mkdirat: %s 已存在 ⇒ -EEXIST(-17)\n", pr.full);
+        return -17;
+    }
+    if (!pr.create) { return -13; }                                          // -EACCES
+    const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
+    const auto made = fs::overlay_mkdir(pr.full, static_cast<lib::u32>(mode), now);
+    if (!made.has_value()) {
+        const lib::i64 code = (made.error() == fs::Fs_err::No_space) ? -28 : -5;   // -ENOSPC
+        lib::kprintf("[m0] mkdirat: %s 失败 err=%u ⇒ %d\n", pr.full,
+                     static_cast<unsigned long>(static_cast<unsigned>(made.error())),
+                     static_cast<long>(code));
+        return code;
+    }
+    return 0;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_unlinkat(lib::u64 dirfd, lib::u64 uptr, lib::u64 flags) noexcept
+{
+    char rel[fs::Cpio_max_name]{};
+    if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }
+    if (flags != 0) {
+        lib::kprintf("[m0] unlinkat: flags=0x%x 未支持（AT_REMOVEDIR=0x200）⇒ -EINVAL(-22)\n",
+                     static_cast<unsigned long>(flags));
+        return -22;
+    }
+    Path_res pr{};
+    if (!resolve_path(proc::current(), dirfd, rel, pr)) { return pr.err; }
+
+    if (str_eq(pr.full, "/") || fs::is_dir(pr.full)) { return -21; }          // -EISDIR
+    const auto ov = fs::overlay_open(pr.full);
+    if (!ov.has_value()) {
+        /* 归档条目删不掉：它在内核镜像里，改它就是改代码段。 */
+        if (fs::archive_has(pr.full)) {
+            lib::kprintf("[m0] unlinkat: %s 在只读归档里 ⇒ -EROFS(-30)\n", pr.full);
+            return -30;
+        }
+        lib::kprintf("[m0] unlinkat: %s 不存在 ⇒ -ENOENT(-2)\n", pr.full);
+        return -2;
+    }
+    if (!pr.unlink) {
+        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink ⇒ -EACCES(-13)\n", pr.full);
+        return -13;
+    }
+    const auto del = fs::overlay_unlink(pr.full);
+    if (!del.has_value()) { return -39; }                                    // -ENOTEMPTY
+    return 0;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_renameat2(lib::u64 oldfd, lib::u64 oldp, lib::u64 newfd,
+                                    lib::u64 newp, lib::u64 flags) noexcept
+{
+    char rold[fs::Cpio_max_name]{};
+    char rnew[fs::Cpio_max_name]{};
+    if (!read_user_cstr_checked(oldp, rold, sizeof(rold)) ||
+        !read_user_cstr_checked(newp, rnew, sizeof(rnew))) {
+        return -14;
+    }
+    if (flags != 0) {
+        lib::kprintf("[m0] renameat2: flags=0x%x 未支持 ⇒ -EINVAL(-22)\n",
+                     static_cast<unsigned long>(flags));
+        return -22;
+    }
+    const auto me = proc::current();
+    Path_res po{}, pn{};
+    if (!resolve_path(me, oldfd, rold, po)) { return po.err; }
+    if (!resolve_path(me, newfd, rnew, pn)) { return pn.err; }
+
+    if (!str_eq(po.parent, pn.parent)) {
+        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 ⇒ -EXDEV(-18)\n", po.full, pn.full);
+        return -18;
+    }
+    if (fs::is_dir(po.full)) { return -21; }                                 // -EISDIR
+    if (!fs::overlay_open(po.full).has_value()) {
+        if (fs::archive_has(po.full)) {
+            lib::kprintf("[m0] renameat2: %s 在只读归档里 ⇒ -EROFS(-30)\n", po.full);
+            return -30;
+        }
+        return -2;                                                           // -ENOENT
+    }
+    if (!po.rn_src || !pn.rn_tgt) { return -13; }                            // -EACCES
+    if (fs::is_dir(pn.full)) { return -21; }                                 // -EISDIR
+    /* 目标是归档条目：覆盖层不能把它盖掉（那会让"东西还在"这条判据失真）。 */
+    if (!fs::overlay_lookup(pn.full, nullptr) && fs::archive_has(pn.full)) { return -30; }
+    const auto mv = fs::overlay_rename(po.full, pn.full);
+    if (!mv.has_value()) {
+        const lib::i64 code = (mv.error() == fs::Fs_err::Exists) ? -17 : -5;
+        lib::kprintf("[m0] renameat2: %s -> %s 失败 err=%u ⇒ %d\n", po.full, pn.full,
+                     static_cast<unsigned long>(static_cast<unsigned>(mv.error())),
+                     static_cast<long>(code));
+        return code;
+    }
+    lib::kprintf("[m0] renameat2: %s -> %s OK\n", po.full, pn.full);
+    return 0;
+}
+
+/* `ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)` 的 v1 最小实现。
+ *
+ * 只做一件被实测需要的事：报告每个 fd 当前的可读/可写状态（零超时的用法）。
+ * busybox 在管道循环里用零超时的 `ppoll` 判"这几个 fd 现在能不能读"，
+ * 而 B3-3 的 `echo x | while read l` 正落在那条路径上（实测它报 `ENOSYS nr=73`）。
+ *
+ * 已知偏离（如实登记，不假装支持）：不阻塞、超时被忽略。真正要睡就走
+ * `nanosleep`；v1 没有等待队列，假装阻塞只会在别处变成挂死。 */
+[[nodiscard, gnu::noinline]] lib::i64 do_ppoll(lib::u64 ufds, lib::u64 nfds) noexcept
+{
+    constexpr lib::u16 kPollin = 0x1, kPollout = 0x4, kPollhup = 0x10;
+    if (nfds > 16) { return -22; }                                       // -EINVAL
+    const auto me = proc::current();
+    lib::u64 ready = 0;
+    for (lib::u64 i = 0; i < nfds; ++i) {
+        if (!vm::user_ok(ufds + i * 8, 8, true)) { return -14; }         // -EFAULT
+        lib::u8 pb[8]{};
+        arch::copy_from_user(pb, ufds + i * 8, sizeof(pb));
+        const auto raw_fd = static_cast<lib::i32>(rd_le32(pb));
+        const lib::u16 want = rd_le16(pb + 4);
+        lib::u16 rev = 0;
+        if (raw_fd >= 0) {
+            const auto d = proc::fd_get(me, static_cast<lib::u64>(raw_fd));
+            if (d.has_value() && d.value().used
+                && d.value().kind == proc::Fd_kind_channel) {
+                if ((want & kPollin) != 0) {
+                    rev |= kPollin;
+                    /* 写端全关  也是"可读"（`read` 会立刻回 0 = EOF），
+                     * 顺带报 `POLLHUP`。不报 EOF 可读的话读循环会挂住。 */
+                    if (!channel_has_writer(me, static_cast<lib::u64>(raw_fd),
+                                            d.value().object)) {
+                        rev |= kPollhup;
+                    }
+                }
+                if ((want & kPollout) != 0) { rev |= kPollout; }
+            } else if (want != 0) {
+                /* 控制台 / 文件 / 目录：v1 没有等待队列，如实报"随时可读可写"
+                 * （不是猜：这三类在我们的实现里确实不会阻塞）。 */
+                rev |= static_cast<lib::u16>(want & (kPollin | kPollout));
+            }
+        }
+        wr_le16(pb + 6, rev);
+        arch::copy_to_user(ufds + i * 8, pb, sizeof(pb));
+        if (rev != 0) { ++ready; }
+    }
+    return static_cast<lib::i64>(ready);
+}
+
+/* `brk`/`mmap`/`munmap` 必须改进程自己那份地址空间。
+ *
+ * 旧实现走 `vm::user_brk/user_mmap/user_munmap` —— 那三个入口改的是 `vm` 模块内部
+ * 持有的一份拷贝（`g_user`），进程记录里的 `as` 从不更新。后果不是慢而是错：
+ * `fork` 复制的是进程记录里的 `as.mmap_top`（= 0），于是子进程的第一次 `mmap`
+ * 又落到 `USER_MMAP_BASE`，撞上从父进程复制来的那一页  `Already_mapped`。
+ * 实测症状就是"父进程 mmap 成功、子进程 mmap 失败"（本轮 的 mprotect 判据踩到）。 */
+[[nodiscard, gnu::noinline]] lib::i64 do_brk(lib::u64 new_brk) noexcept
+{
+    const auto me = proc::current();
+    auto snap = proc::get(me);
+    if (!snap.has_value()) { return -12; }
+    auto ns = snap.value();
+    const auto r = vm::brk_set(ns.as, new_brk);
+    if (!r.has_value()) {
+        lib::kprintf("[m0] brk(0x%x) 失败 err=%u ⇒ 断点保持原值 0x%x\n",
+                     static_cast<unsigned long>(new_brk),
+                     static_cast<unsigned long>(static_cast<unsigned>(r.error())),
+                     static_cast<unsigned long>(ns.as.brk));
+        return static_cast<lib::i64>(ns.as.brk == 0 ? vm::USER_HEAP_BASE : ns.as.brk);
+    }
+    proc::update(me, ns);
+    return static_cast<lib::i64>(r.value());
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_mmap(lib::u64 len) noexcept
+{
+    const auto me = proc::current();
+    auto snap = proc::get(me);
+    if (!snap.has_value()) { return -12; }
+    auto ns = snap.value();
+    const auto r = vm::mmap_anon(ns.as, len);
+    if (!r.has_value()) { return -12; }
+    proc::update(me, ns);
+    return static_cast<lib::i64>(r.value());
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_munmap(lib::u64 va, lib::u64 len) noexcept
+{
+    const auto me = proc::current();
+    auto snap = proc::get(me);
+    if (!snap.has_value()) { return -22; }
+    auto ns = snap.value();
+    const auto r = vm::munmap_anon(ns.as, va, len);
+    if (!r.has_value()) { return -22; }
+    proc::update(me, ns);
+    return 0;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_mprotect(lib::u64 addr, lib::u64 len, lib::u64 prot) noexcept
+{
+    if (addr % vm::PAGE_SIZE != 0) { return -22; }                           // -EINVAL
+    if (prot == 0 || (prot & ~7ull) != 0) { return -22; }
+    if (len == 0) { return -22; }
+    /* RISC-V 没有"只写"的页：W 而无 R 是非法组合（与 `map` 同一条判定）。 */
+    if ((prot & 2) != 0 && (prot & 1) == 0) { return -22; }
+    auto snap = proc::get(proc::current());
+    if (!snap.has_value()) { return -3; }
+    const auto plen = (len + vm::PAGE_SIZE - 1) & ~(vm::PAGE_SIZE - 1);
+    const auto r = vm::protect(snap.value().as, addr, plen,
+                               vm::Map_flags{ (prot & 1) != 0, (prot & 2) != 0,
+                                              (prot & 4) != 0, true });
+    if (!r.has_value()) {
+        /* 段里有一页没有映射  Linux 也回 ENOMEM（不是 EFAULT）。 */
+        const lib::i64 code = (r.error() == vm::Map_err::Not_mapped) ? -12 : -22;
+        lib::kprintf("[m0] mprotect: 0x%x len=0x%x prot=0x%x 失败 err=%u ⇒ %d\n",
+                     static_cast<unsigned long>(addr), static_cast<unsigned long>(plen),
+                     static_cast<unsigned long>(prot),
+                     static_cast<unsigned long>(static_cast<unsigned>(r.error())),
+                     static_cast<long>(code));
+        return code;
+    }
+    return 0;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_tkill(lib::u64 a0, lib::u64 a1) noexcept
+{
+    /* musl 的 `raise()` 走的就是它（从 TCB 读 tid）。授权与 `kill` 同一套：
+     * 先取"自己那份 `Cap<Process,Signal>`"，再过运行期检查。 */
+    const auto me = proc::current();
+    const auto tid = static_cast<proc::Pid>(a0);
+    const auto sig = static_cast<lib::u32>(a1);
+    if (sig == 0 || sig >= proc::Nsig) { return -22; }                       // -EINVAL
+    if (tid == 0 || tid > proc::Max_procs) { return -3; }                    // -ESRCH
+    lib::Slot_id cap{};
+    if (tid == me) {
+        const auto c = proc::self_signal_cap(me);
+        if (!c.has_value()) { return -3; }
+        cap = c.value();
+    } else {
+        if (proc::find_child(me, tid) == proc::No_pid) { return -3; }
+        const auto c = proc::signal_cap_for_child(me, tid);
+        if (!c.has_value()) { return -3; }
+        cap = c.value();
+    }
+    if (!proc::space_of(me).usable_raw(cap, cap::Kind::Process,
+                                       static_cast<lib::u16>(proc::Process_obj::R::Signal),
+                                       lib::GAll.mask)) {
+        return -1;                                                           // -EPERM
+    }
+    if (!proc::raise_signal(tid, sig)) { return -3; }
+    return 0;
+}
+
 } // namespace
 
 void on_user_ecall(arch::Trap_frame& f) noexcept
@@ -915,6 +1424,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     const u64 a1 = f.x[11];
     const u64 a2 = f.x[12];
     const u64 a3 = f.x[13];
+    const u64 a4 = f.x[14];
 
     switch (nr) {
     case Nr_execve: {
@@ -937,12 +1447,22 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         Arg_list envs{};
         bool args_big = false;
         bool envs_big = false;
-        if (!read_arg_list(a1, args, g_arg_store, &args_big)) { f.x[10] = static_cast<u64>(-14); break; }
-        if (!read_arg_list(a2, envs, g_env_store, &envs_big)) { f.x[10] = static_cast<u64>(-14); break; }
+        bool args_many = false;
+        bool envs_many = false;
+        if (!read_arg_list(a1, args, g_arg_store, &args_big, &args_many)) {
+            f.x[10] = static_cast<u64>(-14); break;
+        }
+        if (!read_arg_list(a2, envs, g_env_store, &envs_big, &envs_many)) {
+            f.x[10] = static_cast<u64>(-14); break;
+        }
         if (args_big || envs_big) {
-            lib::kprintf("[m0] execve: %s 超限（已读 %u 条，条数上限 %u；单条上限 %u 字节）"
+            /* 日志必须说清是哪一侧越界（条数太多 / 单条太长）：
+             * 两种越界的修法完全不同，而读日志的人看不到用户的那块内存。 */
+            const bool mny = args_big ? args_many : envs_many;
+            lib::kprintf("[m0] execve: %s 超限（%s）：已读 %u 条、条数上限 %u；单条上限 %u 字节"
                          " ⇒ -E2BIG(-7)（不静默截断）\n",
                          args_big ? "argv" : "envp",
+                         mny ? "条数太多" : "单条太长",
                          static_cast<unsigned long>(args_big ? args.count : envs.count),
                          static_cast<unsigned long>(Max_args),
                          static_cast<unsigned long>(Arg_max_len));
@@ -1006,28 +1526,20 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = static_cast<u64>(total);
         break;
     }
-    case Nr_brk: {
-        /* brk(addr) —— 堆在 `[USER_HEAP_BASE, USER_HEAP_MAX)` */
-        /* **失败时返回原断点**（不是错误码）—— POSIX 的 `brk` 惯例，
-         * 也是 V9 的判据："耗尽时 `brk` 返回原值"。`user_brk(0)` 表示只查询。 */
-        const auto r = vm::user_brk(a0);
-        if (r.has_value()) { f.x[10] = r.value(); break; }
-        const auto cur = vm::user_brk(0);
-        f.x[10] = cur.has_value() ? cur.value() : 0;
+    case Nr_brk:
+        f.x[10] = static_cast<u64>(do_brk(a0));
         break;
-    }
-    case Nr_mmap: {
+
+    case Nr_mmap:
         /* mmap(addr, len, prot, flags, fd, off) —— v1 只做**匿名**映射：
          * 其余参数一律忽略（没有文件映射、没有共享）。 */
-        const auto r = vm::user_mmap(a1);
-        f.x[10] = r.has_value() ? r.value() : static_cast<u64>(-12);
+        f.x[10] = static_cast<u64>(do_mmap(a1));
         break;
-    }
-    case Nr_munmap: {
-        const auto r = vm::user_munmap(a0, a1);
-        f.x[10] = r.has_value() ? 0 : static_cast<u64>(-22);                     // -EINVAL
+
+    case Nr_munmap:
+        f.x[10] = static_cast<u64>(do_munmap(a0, a1));
         break;
-    }
+
     case Nr_clone: {
         /* clone(flags, stack, ptid, tls, ctid) —— v1 只接受 `clone(SIGCHLD, 0)`：
          * `flags` 一律忽略（无线程、无命名空间、无 `CLONE_VFORK`）。
@@ -1099,6 +1611,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
         proc::inherit_caps(me, cpid);
         proc::mint_self_cap(cpid);              // 顺序：先镜像父空间，再铸自己的
+        /*  本轮：当前工作目录随 fork 继承（POSIX）。`create_child` 建的是一张
+         *   空快照，所以这里显式抄过去 —— 漏了的话 `cd /d1 && pwd` 里的子壳会回到 `/`，
+         *   而 shell 的每一条命令、每一个命令替换都是子壳。 */
+        proc::copy_cwd(me, cpid);
         {
             const auto ist = proc::last_inherit_stat();
             if (ist.blocked != 0 || ist.gen_kept != 0) {
@@ -1170,9 +1686,23 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* ---- 1. 从哪里开始解析 ---- */
         char base_dir[fs::Cpio_max_name]{};
         lib::Slot_id dir_cap{};
+        bool base_derived = false;
         if (a0 == static_cast<u64>(-100) || rel[0] == '/') {                  // AT_FDCWD 或绝对路径
             base_dir[0] = '/'; base_dir[1] = 0;
             if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+            /* 相对路径从当前工作目录开始（`chdir` 落地后才有非根的情形）。
+             * 起点不在根上时按派生口径授权，与直接写绝对路径的判定一致 ——
+             * 否则 `cd /d1; echo x > f` 会绕过 `/d1/f` 上本该有的拒绝。 */
+            if (rel[0] != '/') {
+                char cbuf[fs::Cpio_max_name]{};
+                const char* c = cwd_into(me, cbuf, sizeof(cbuf));
+                if (!str_eq(c, "/")) {
+                    lib::usize k = 0;
+                    while (c[k] != 0 && k + 1 < sizeof(base_dir)) { base_dir[k] = c[k]; ++k; }
+                    base_dir[k] = 0;
+                    base_derived = true;
+                }
+            }
         } else {
             const auto d = proc::fd_get(me, a0);
             if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
@@ -1207,10 +1737,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const bool same_dir    = str_eq(parent, base_dir);
         const bool parent_root = str_eq(parent, "/");
         lib::Slot_id parent_cap = dir_cap;
-        bool derived = false;
+        bool derived = base_derived;
         if (!same_dir) {
-            if (parent_root && snap.has_value()) { parent_cap = snap.value().root_dir_cap; }
-            else { derived = true; }
+            if (parent_root && snap.has_value() && !base_derived) {
+                parent_cap = snap.value().root_dir_cap;
+            } else {
+                derived = true;
+            }
         }
         const bool p_lookup = may_on(parent_cap, fs::Dir_obj::R::Lookup);
         const bool p_write  = !derived && may_on(parent_cap, fs::Dir_obj::R::Write);
@@ -1305,11 +1838,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
     case Nr_pipe2: {
         /* `pipe2(fds, flags)` —— `fds` 是用户内存里的 int[2]。
-         * v1 忽略 flags（没有 O_NONBLOCK / O_CLOEXEC 的语义）。 */
+         * v1 忽略 flags（没有 O_NONBLOCK / O_CLOEXEC 的语义）。
+         *
+         * 顺序有意是"先占 fd，再造通道"：反过来的话，fd 表满时那条刚造好的
+         * 通道没有任何 fd 指着它  永远回收不掉（`close` 是唯一的回收路径），
+         * 于是失败一次就永久吃掉一个通道槽位。 */
         const auto me = proc::current();
-        const auto ends = ipc::create_pipe(proc::space_of(me));
-        if (!ends.has_value()) { f.x[10] = static_cast<u64>(-24); break; }   // -EMFILE
-
         lib::u64 fd_r = 0, fd_w = 0;
         for (lib::u64 k = 3; k < proc::Max_fds && (fd_r == 0 || fd_w == 0); ++k) {
             const auto d = proc::fd_get(me, k);
@@ -1317,7 +1851,14 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                 if (fd_r == 0) { fd_r = k; } else { fd_w = k; }
             }
         }
-        if (fd_r == 0 || fd_w == 0) { f.x[10] = static_cast<u64>(-24); break; }
+        if (fd_r == 0 || fd_w == 0) {
+            lib::kprintf("[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=%u）⇒ -EMFILE(-24)\n",
+                         static_cast<unsigned long>(proc::Max_fds));
+            f.x[10] = static_cast<u64>(-24); break;                              // -EMFILE
+        }
+
+        const auto ends = ipc::create_pipe(proc::space_of(me));
+        if (!ends.has_value()) { f.x[10] = static_cast<u64>(channel_full_errno("pipe2")); break; }
 
         /* 读端 = `recv` 那一边；写端 = `send` 那一边（管道是**单向**通道） */
         proc::File_desc dr{};
@@ -1340,7 +1881,9 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* socketpair(domain, type, protocol, sv[2]) —— v1 忽略前三个参数 */
         const auto me = proc::current();
         const auto ends = ipc::create_socketpair(proc::space_of(me));
-        if (!ends.has_value()) { f.x[10] = static_cast<u64>(-24); break; }    // -EMFILE
+        if (!ends.has_value()) {
+            f.x[10] = static_cast<u64>(channel_full_errno("socketpair")); break;
+        }
 
         lib::u64 fd_a = 0, fd_b = 0;
         for (lib::u64 k = 3; k < proc::Max_fds && (fd_a == 0 || fd_b == 0); ++k) {
@@ -1517,32 +2060,48 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_rt_sigaction: {
-        /* rt_sigaction(sig, act*, oldact*, sigsetsize) */
+        /* rt_sigaction(sig, act*, oldact*, sigsetsize)。
+         *
+         * 布局是 musl 实际传过来的那个内核结构（实测得来，不是照抄某份文档）：
+         *   handler@0（8 B）、sa_flags@8（8 B）、sa_mask@16（8 B，因为 sigsetsize = 8）
+         * 一共 24 字节。没有 `sa_restorer` —— 返回地址由内核的蹦床页给。
+         *
+         * 佐证（`riscv64-elf-objdump -d user/busybox`，`__libc_sigaction` @0xb9bbe）：
+         *   `lw a4,136(a5)`  读**用户态结构**的 sa_flags（136 = 8 + 128 的 sa_mask）
+         *   `sd a3,0(sp)` / `sd a4,8(sp)` / memcpy(sp+16, a5+8, 8)   内核结构 24 B
+         *   `li a3,8`        sigsetsize
+         * 旧实现按 `{handler@0, sa_mask@8, sa_flags@16, sa_restorer@24}` 读 
+         * `sa_flags` 落在掩码中段、`sa_restorer` 是垃圾（handler 的偏移恰好相同，
+         * 所以老的信号判据"碰巧过"）。 */
         const auto sig = static_cast<lib::u32>(a0);
         if (sig == 0 || sig >= proc::Nsig || proc::sig_uncatchable(sig)) {
             f.x[10] = static_cast<u64>(-22); break;                                     // -EINVAL
         }
+        /* `sigsetsize` 必须是 sigset_t 的大小（实测 musl 传 8）。Linux 同样校验，
+         * 不校验就等于接受任意布局的指针。 */
+        if (a3 != 8) {
+            lib::kprintf("[m0] rt_sigaction: sigsetsize=%u != 8 ⇒ -EINVAL\n",
+                         static_cast<unsigned long>(a3));
+            f.x[10] = static_cast<u64>(-22); break;                                     // -EINVAL
+        }
+        constexpr lib::u64 kKsa_size = 24;
         const auto me = proc::current();
-        lib::u64 oh = 0, orr = 0;
-        proc::handler_of(me, sig, oh, orr);
+        lib::u64 oh = 0, ofl = 0;
+        proc::handler_of(me, sig, oh, ofl);
 
-        if (a2 != 0) {                                    // 回写旧动作
-            if (!vm::user_ok(a2, 32, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 ob[32]{};
+        if (a2 != 0) {                                    // 回写旧动作（同一布局）
+            if (!vm::user_ok(a2, kKsa_size, true)) { f.x[10] = static_cast<u64>(-14); break; }
+            lib::u8 ob[kKsa_size]{};
             wr_le64(ob + 0, oh);
-            wr_le64(ob + 8, 0);                           // sa_mask
-            wr_le32(ob + 16, 0);                          // sa_flags
-            wr_le64(ob + 24, orr);                        // sa_restorer
+            wr_le64(ob + 8, ofl);                         // sa_flags
+            wr_le64(ob + 16, 0);                          // sa_mask（v1 不保存掩码）
             arch::copy_to_user(a2, ob, sizeof(ob));
         }
         if (a1 != 0) {
-            if (!vm::user_ok(a1, 32, false)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 nb[32]{};
+            if (!vm::user_ok(a1, kKsa_size, false)) { f.x[10] = static_cast<u64>(-14); break; }
+            lib::u8 nb[kKsa_size]{};
             arch::copy_from_user(nb, a1, sizeof(nb));
-            /* riscv64 走 asm-generic 的**非** `__ARCH_HAS_SA_RESTORER` 布局：
-             *   handler@0, sa_mask@8, sa_flags@16, sa_restorer@24
-             * ⚠️ 这一条**未取得 riscv64 的一手确认**（见 A8 类的做法），记在 V13 记录里。 */
-            proc::set_handler(me, sig, rd_le64(nb + 0), rd_le64(nb + 24));
+            proc::set_handler(me, sig, rd_le64(nb + 0), rd_le64(nb + 8));
         }
         f.x[10] = 0;
         break;
@@ -1828,6 +2387,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                                             static_cast<lib::u8>((code >> 8) & 0xFF), 0, 0 };
                     arch::copy_to_user(a1, st, 4);
                 }
+                /* 收尸之前先把它的 fd 收掉：**被信号杀死**的进程走不到 `exit`
+                 * 系统调用（它由 `deliver_signal` 直接 `sched::exit_current`），
+                 * 于是它持有的管道端只能在这里回收。 */
+                release_all_fds(z.value());
                 proc::reap(z.value());
                 /* ★ F7（t8）：收尸之后**立刻**回收已死的执行体槽位 ——
                  *   不然一个批次里 fork 超过 `Max_entities` 就开始失败
@@ -1871,15 +2434,47 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_getcwd:
-        /* v1 没有 `chdir`（B3-4 的按观测项），所以 cwd 恒为 `/`。 */
+        /* cwd 由 `chdir` 维护（没设过就是 `/`）。`buf == 0` 在 Linux 上是"内核分配"，
+         * v1 不支持  `-EINVAL`（不假装支持）。 */
         if (a0 == 0) { f.x[10] = static_cast<u64>(-22); break; }        // -EINVAL
         if (!vm::user_ok(a0, a1, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        if (a1 < 2) { f.x[10] = static_cast<u64>(-34); break; }         // -ERANGE
         {
-            const lib::u8 root[2] = { static_cast<lib::u8>('/'), 0 };
-            arch::copy_to_user(a0, root, 2);
+            char cbuf[fs::Cpio_max_name]{};
+            const char* c = cwd_into(proc::current(), cbuf, sizeof(cbuf));
+            lib::usize n = 0;
+            while (c[n] != 0) { ++n; }
+            if (a1 < n + 1) { f.x[10] = static_cast<u64>(-34); break; }  // -ERANGE
+            arch::copy_to_user(a0, c, n + 1);
         }
         f.x[10] = a0;
+        break;
+
+    case Nr_chdir:
+        f.x[10] = static_cast<u64>(do_chdir(a0));
+        break;
+
+    case Nr_mkdirat:
+        f.x[10] = static_cast<u64>(do_mkdirat(a0, a1, a2));
+        break;
+
+    case Nr_unlinkat:
+        f.x[10] = static_cast<u64>(do_unlinkat(a0, a1, a2));
+        break;
+
+    case Nr_renameat2:
+        f.x[10] = static_cast<u64>(do_renameat2(a0, a1, a2, a3, a4));
+        break;
+
+    case Nr_mprotect:
+        f.x[10] = static_cast<u64>(do_mprotect(a0, a1, a2));
+        break;
+
+    case Nr_tkill:
+        f.x[10] = static_cast<u64>(do_tkill(a0, a1));
+        break;
+
+    case Nr_ppoll:
+        f.x[10] = static_cast<u64>(do_ppoll(a0, a1));
         break;
 
     case Nr_dup: {
@@ -2223,6 +2818,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         g_exited = true;
         g_exit_code = a0;
         proc::mark_zombie(proc::current(), a0);     // 让父进程的 wait4 能看到
+        /* 退出前把自己的 fd 收干净。**管道端必须在这里回收**：
+         * `close` 是通道唯一的回收路径，而退出的进程不会再调 `close` ——
+         * 不回收的话它持有的每一个管道端都永久占住一个通道槽位
+         * （实测：跑完十几条带管道的命令之后 `pipe2` 开始回 `-ENFILE`，
+         * 而"通道表满"本来只在极端情形下才该出现）。 */
+        release_all_fds(proc::current());
         lib::kprintf("[m0] user: exit(%u), ecalls=%u, exceptions=%u\n",
                      static_cast<unsigned long>(a0),
                      static_cast<unsigned long>(arch::ecall_count()),

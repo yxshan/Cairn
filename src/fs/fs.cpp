@@ -214,6 +214,22 @@ namespace {
     return true;
 }
 
+/* 归档里 `path` 是不是一个目录（有没有以 `path + "/"` 开头的条目）。
+ * 抽出来是因为 `is_dir` 与 `dir_path` 都要问同一个问题 ——
+ * 两处各写一遍就会出现"找得到却列不出来"。 */
+[[nodiscard]] bool archive_dir(const char* path, lib::usize plen) noexcept
+{
+    char buf[Cpio_max_name]{};
+    for (lib::usize i = 0; i < g_count; ++i) {
+        if (!name_at(i, buf, sizeof(buf))) { continue; }
+        const lib::usize nlen = str_len(buf);
+        if (nlen <= plen) { continue; }
+        if (!starts_with(buf, nlen, path, plen)) { continue; }
+        if (buf[plen] == '/') { return true; }
+    }
+    return false;
+}
+
 } // namespace
 
 bool is_dir(const char* path) noexcept
@@ -222,12 +238,20 @@ bool is_dir(const char* path) noexcept
     const lib::usize plen = norm_len(path);
     if (plen == 1 && path[0] == '/') { return true; }          // 根恒存在
 
+    /* 覆盖层里显式建过的目录条目 */
+    if (overlay_is_dir(path)) { return true; }
+
     /* 存在某个条目以 `path + "/"` 开头 ⇒ 它是目录 */
-    char buf[Cpio_max_name]{};
-    for (lib::usize i = 0; i < g_count; ++i) {
-        if (!name_at(i, buf, sizeof(buf))) { continue; }
-        if (!starts_with(buf, str_len(buf), path, plen)) { continue; }
-        if (buf[plen] == '/') { return true; }
+    if (archive_dir(path, plen)) { return true; }
+
+    /* 覆盖层里的条目也可能给出子目录（在归档目录里 `mkdirat` 之后再往里写） */
+    char oname[Cpio_max_name]{};
+    const lib::u64 ov_n = overlay_total();
+    for (lib::u64 k = 0; k < ov_n; ++k) {
+        if (!overlay_name_at(k, oname, sizeof(oname))) { continue; }
+        const lib::usize olen = str_len(oname);
+        if (olen <= plen) { continue; }
+        if (starts_with(oname, olen, path, plen) && oname[plen] == '/') { return true; }
     }
     return false;
 }
@@ -312,7 +336,9 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
             const auto osz = open(oname);
             out.size = (osz.has_value() && size_of(osz.value()).has_value())
                            ? size_of(osz.value()).value() : 0;
-            out.is_dir = false;
+            /* 覆盖层里显式建过的目录要报成 `DT_DIR` —— 写死 `false` 的话
+             * `ls -l` 会把目录显示成普通文件，而"它是目录"这件事只能靠 `stat`。 */
+            out.is_dir = overlay_is_dir(oname);
             out.valid  = true;
             return out;
         }
@@ -351,6 +377,21 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
             }
             ++seen;
         }
+    }
+
+    /* 归档扫完之后：覆盖层里显式建过的目录继续占号。
+     * 归档里已经数过的（同一个前缀目录）跳过 —— 否则同一个目录会有两个号，
+     * `dir_id_of` 与 `dir_item` 就指不到一起。 */
+    char dname[Cpio_max_name]{};
+    for (lib::u64 k = 0; overlay_dir_at(k, dname, sizeof(dname)); ++k) {
+        const lib::usize dlen2 = norm_len(dname);
+        if (archive_dir(dname, dlen2)) { continue; }
+        if (seen == id) {
+            for (lib::usize i = 0; i < dlen2 && i + 1 < cap; ++i) { out[i] = dname[i]; }
+            out[dlen2 < cap ? dlen2 : cap - 1] = 0;
+            return true;
+        }
+        ++seen;
     }
     return false;
 }

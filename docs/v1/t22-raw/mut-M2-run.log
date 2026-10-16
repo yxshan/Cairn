@@ -1,0 +1,486 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe080206d10
+[m0] satp = 0x80000000000803f7
+[m0] stvec = 0xffffffe080210640
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=1022 free=130050 (kernel_end=0x803fe000)
+[m0] alloc/free 256 frames -> free=130050 (expect 130050)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x803fe000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1098232 bytes, 11 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/fault /bin/cloexec /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+hello from U-mode
+1 MiB
+16 MiB
+128 MiB
+[m0] brk(0x6000000) 失败 err=2 ⇒ 断点保持原值 0x2000000
+memtest OK
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 38984 bytes, entry=0x12830 end=0x17000
+fdpass: child read the file it never opened: "hello from the initramfs"
+[m0] user: exit(0), ecalls=33, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+fdpass: parent sent fd 3, child exit=0
+[m0] sig: pid=2 terminated by signal 15 (default action)
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+sig1: reaped=2 status=15 -> KILLED BY SIGTERM
+sig2: child survived SIG_IGN
+[m0] user: exit(0), ecalls=62, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+sig2: parent reaped, status=0 -> SURVIVED
+[m0] sig: pid=2 -> handler 0x10000 (sig 12, ra=trampoline 0xf00000, flags 0x0)
+sig3: handler ran, sig=12
+EXCEPTION scause=0xc stval=0x0 sepc=0x0 spp=0
+  ↑ 来自 U 模式的故障 ⇒ 交给组合根**杀掉该进程**（不 panic 内核）
+[m0] user: pid=2 的 U 态故障 scause=0xc stval=0x0 sepc=0x0 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+sig3: status=11
+hostile: read(kernel addr) -> 18446744073709551602 (EFAULT) OK
+hostile: read(unmapped) -> 18446744073709551602 (EFAULT) OK
+hostile: read(valid buf) -> 4 OK
+init: start
+pipe: read "through the pipe" (16 bytes)
+t20: EOF-CLOSED read=0 耗时(tick,10MHz)=1240
+t20: T20-OK-EOF-CLOSED
+[m0] user: exit(0), ecalls=125, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+t20: BLOCK-WAIT read=4 data="late"
+t20: T20-OK-BLOCK-WAIT
+[m0] user: exit(0), ecalls=139, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+t20: EOF-ZOMBIE read=0
+t20: T20-OK-EOF-ZOMBIE
+file: read "hello from the initramfs"
+parent: wait4
+child: execve
+[m0] execve: pid=2 -> /bin/fp (entry=0x10000 argc=2)
+fp: U-mode FP probe start
+fp: 1/3*3-1 = 0 (x1000，必须为 0)
+fp: wrote f8=42.0, frm=1; now re-reading after a trap... f8=0x4045000000000000 frm=1
+fp: f8 + fcsr survived a trap OK
+fp: child f8=0x4045000000000000 -> child inherited f8=42.0 OK
+[m0] user: exit(0), ecalls=174, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+fp: fork child exit=0 U-mode FP OK
+fp: execve -> /bin/chain with f8 still 0x4045000000000000 (chain 必须读到 0)
+[m0] execve: pid=2 -> /bin/chain (entry=0x10000 argc=2)
+chain: fp: execve reset f8=0x0000000000000000 -> RESET OK
+chain: 第 1 个镜像；现在做第 2 次 execve -> /bin/echo
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=2)
+echo: hello from exec
+echo: argv = echo hello-from-execve
+[m0] user: exit(7), ecalls=194, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+parent: reaped=2 code=7
+[m0] execve: pid=2 -> /bin/b3 (entry=0x10000 argc=1)
+b3: syscall 语义验收开始
+b3: getpid > 0 = 2  OK
+b3: getppid > 0 = 1  OK
+b3: set_tid_address == getpid = 2  OK
+b3: getcwd -> "/" = 17038928  OK
+b3: ioctl(fd1,TCGETS) == 0 = 0  OK
+[m0] ioctl: fd=1 req=0xdeadbeef -> ENOTTY
+b3: ioctl(未知) == -ENOTTY = 18446744073709551591  OK
+b3: clock_gettime == 0 = 0  OK
+b3: clock_gettime 纳秒 < 1e9 = 474543000  OK
+b3: uname == 0 = 0  OK
+b3: uname.sysname == "Linux" = 0  OK
+b3: uname.machine == "riscv64" = 0  OK
+b3: prlimit64(NOFILE) == 0 = 0  OK
+b3: prlimit64.cur == Max_fds(32) = 32  OK
+b3: prlimit64(new != 0) == -EPERM = 18446744073709551615  OK
+b3: setuid(0) == -EPERM = 18446744073709551615  OK
+b3: umask(022) == -EPERM = 18446744073709551615  OK
+[m0] user: ENOSYS nr=9999 (?)
+b3: 未知编号 == -ENOSYS = 18446744073709551578  OK
+b3: openat(/hello.txt) >= 3 = 5  OK
+b3: fstat == 0 = 0  OK
+b3: fstat.st_size == 25 = 25  OK
+b3: fstat.st_mode 是普通文件 = 0  OK
+b3: lseek(SEEK_END) == 25 = 25  OK
+b3: lseek(SEEK_CUR) == 25 = 25  OK
+b3: lseek(SEEK_SET,6) == 6 = 6  OK
+b3: fcntl(F_GETFD) == 0 = 0  OK
+b3: readv 累计 19 = 19  OK
+b3: readv 第 1 段是 "from t" = 0  OK
+b3: dup >= 3 = 6  OK
+b3: dup 是**不同**的 fd = 6  OK
+b3: pipe2 == 0 = 0  OK
+b3: dup3(pipe_w, 1) == 1 = 1  OK
+b3: close(1) == 0（0/1/2 也是合法 fd） = 0  OK
+b3: write(fd1) 走了管道 = 18  OK
+b3: 从管道读回同样字节数 = 18  OK
+b3: 管道内容与写入一致 = 0  OK
+b3: close(1) 之后 write(1) == -EBADF（没有串口回落） = 18446744073709551607  OK
+b3: dup3(2,1) == 1（把标准输出接回控制台） = 1  OK
+b3: dup3(1,2) == 2（shell 的 2>&1） = 2  OK
+b3: read(0) == 0（EOF；旧行为是 -EBADF） = 0  OK
+b3: fcntl(1, F_GETFD) == 0（fd 1 是真表项） = 0  OK
+writev-two
+b3: writev 累计 11 = 11  OK
+b3: 四个 fd 全部 close 成功 = 0  OK
+b3: dup 共享文件偏移（第二个 fd 从偏移 3 读到 'l'） = 1  OK
+b3: dup 共享偏移（一边 lseek(END)，另一边 SEEK_CUR 也到 25） = 25  OK
+b3: wait4(存在的子进程, WNOHANG) 未阻塞且回 0 = 0  OK
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+b3: wait4(WNOHANG|WUNTRACED) 同样不阻塞（内核日志登记 options） = 0  OK
+b3: wait4(9999) == -ECHILD（按 pid 过滤） = 18446744073709551606  OK
+[m0] user: exit(0), ecalls=528, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: wait4(成立的 pid) 收尸成功且状态为 0 = 3  OK
+b3: openat(已存在文件, O_WRONLY) == -EROFS（不返回只读 fd） = 18446744073709551586  OK
+b3: openat(O_CREAT) 能新建文件并返回 fd = 5  OK
+b3: 新建的文件能写入 3 字节 = 3  OK
+b3: 新建的文件读回来是刚写的 3 字节 = 3  OK
+b3: 子目录里的文件先撞权利（/bin/echo, O_WRONLY 回 -EACCES） = 18446744073709551603  OK
+b3: 没有该目录的 Create 时新建回 -EACCES（/bin/nf） = 18446744073709551603  OK
+b3: openat(O_TRUNC) == -EROFS = 18446744073709551586  OK
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] unlinkat: /bin/echo 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/echo': Read-only file system
+[m0] unlinkat: /bin/ls 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/ls': Read-only file system
+[m0] unlinkat: /bin/chain 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/chain': Read-only file system
+[m0] unlinkat: /bin/fp 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/fp': Read-only file system
+[m0] unlinkat: /bin/b3 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/b3': Read-only file system
+[m0] unlinkat: /bin/fault 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/fault': Read-only file system
+[m0] unlinkat: /bin/cloexec 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/cloexec': Read-only file system
+[m0] unlinkat: /bin/busybox 在只读归档里 ⇒ -EROFS(-30)
+rm: can't remove '/bin/busybox': Read-only file system
+[m0] user: exit(1), ecalls=644, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: busybox rm -rf /bin 非 0 退出（unlinkat 范围外 ⇒ 真失败） = 1  OK
+b3: rm -rf 之后 /bin/echo 仍然打得开（只读 fs 未被删） = 5  OK
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=48 (faccessat)
+rm: descend into directory '/bin'? [m0] user: exit(0), ecalls=676, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: INFO busybox rm -r /bin（无 -f）的退出码 = 0  ← 只看退出码会**假通过**（见 docs/v1/子代理-t10-修复说明.md §F6）
+b3: rm -r 之后 /bin/echo 仍然打得开（这才是能抓到的判据） = 5  OK
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+riscv64
+[m0] user: exit(0), ecalls=705, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=723, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: INFO 一次 applet exec 的固有墙钟秒数 = 0；sleep 1 全程 = 1
+b3: busybox sleep 1 比同构 exec 多花 >=1 秒（墙钟，不看退出码） = 1  OK
+b3: busybox sleep 1 退出码为 0（实现后不再是假成功） = 0  OK
+b3: clone returned kid=3
+b3: child -> exit_group(42)
+[m0] user: exit(42), ecalls=746, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: exit_group(42) 穿过 wait4 = 42  OK
+b3: H1-fcntl F_DUPFD_CLOEXEC 返回 >=10 的 fd = 10  OK
+b3: H1-F_DUPFD_CLOEXEC 的新 fd 带 FD_CLOEXEC = 1  OK
+b3: H1-F_DUPFD 的新 fd 不带 FD_CLOEXEC（对照） = 0  OK
+[m0] fcntl: fd=1 cmd=0x7ff -> EINVAL
+b3: H1-未实现的 fcntl 命令回 EINVAL = 18446744073709551594  OK
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/ls (entry=0x10000 argc=2)
+[m0] user: exit(1), ecalls=827, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: H1-单层 2>&1 送进管道 = 29  OK
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/ls (entry=0x10000 argc=2)
+[m0] user: exit(1), ecalls=919, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: H1-嵌套 2>&1 送进管道 = 29  OK
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+ERR
+[m0] user: exit(0), ecalls=1006, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: H1-嵌套对照（显式 stderr，无 2>&1）管道为空 = 0  OK
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1095, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: H1-嵌套 2>&1 把显式 stderr 改道进管道 = 4  OK
+b3: INFO 管道字节数：单层 = 29，嵌套 = 29，嵌套对照 = 0
+[m0] execve: pid=3 -> /bin/cloexec (entry=0x10000 argc=1)
+cloexec: OK fd 9 已在 execve 时关闭
+[m0] user: exit(0), ecalls=1119, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+b3: FD_CLOEXEC 在 execve 时兑现（/bin/cloexec 以 0 退出） = 0  OK
+b3: 全部系统调用语义判据通过
+[m0] user: exit(0), ecalls=1127, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+b3: child exit=0
+[m0] execve: pid=2 -> /bin/fault (entry=0x1000c argc=1)
+fault: U 态故障必须只杀该进程（F1）
+EXCEPTION scause=0xf stval=0x0 sepc=0x10000 spp=0
+  ↑ 来自 U 模式的故障 ⇒ 交给组合根**杀掉该进程**（不 panic 内核）
+[m0] user: pid=3 的 U 态故障 scause=0xf stval=0x0 sepc=0x10000 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+fault: 空指针写的 wait 状态 = 11
+fault: OK 用户写地址 0 ⇒ 子进程被 SIGSEGV 杀死且内核活着 = 11
+EXCEPTION scause=0x2 stval=0x0 sepc=0x10006 spp=0
+  ↑ 来自 U 模式的故障 ⇒ 交给组合根**杀掉该进程**（不 panic 内核）
+[m0] user: pid=3 的 U 态故障 scause=0x2 stval=0x0 sepc=0x10006 ⇒ 投 SIG4 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+fault: 非法指令的 wait 状态 = 4
+fault: OK 用户执行非法指令 ⇒ 子进程被 SIGILL 杀死 = 4
+[m0] user: exit(7), ecalls=1157, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+fault: OK 故障之后内核仍能 fork/exit/wait（子进程正常退出码 7） = 7
+fault: 全部判据通过（内核没有被用户故障打死）
+[m0] user: exit(0), ecalls=1164, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+fault: child exit=0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+hi-from-busybox-sh
+[m0] user: exit(0), ecalls=1201, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+busybox: child exit=0 status=0
+busybox: 现在跑 applet `uname -m` ->
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+riscv64
+[m0] user: exit(0), ecalls=1225, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+busybox: applet uname child exit=0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1269, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+t16: T16-OK-NEW
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1316, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+t16: T16-OK-APP
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1363, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+t16: T16-OK-TRUNC
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1418, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+t16: T16-OK-TOUCH
+t16: T16-OK-UTIM
+t18: T18-OK-MTIME
+t18: mtime fstat=1700000000 newfstatat=1700000000
+t18: 脚本长度 = 156
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+v18
+[m0] user: exit(0), ecalls=1515, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+T18-OK-LONGARG
+[m0] user: exit(0), ecalls=1518, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1587, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+T18-OK-CMDSUB-abc
+[m0] user: exit(0), ecalls=1593, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=4 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1663, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 3/16，峰值 4）
+[m0] user: exit(0), ecalls=1666, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 4）
+S4=[abc]
+T20-CMDSUB-SLOW-is-abc
+[m0] user: exit(0), ecalls=1673, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+t20: 超长脚本长度 = 1137
+[m0] execve: argv 超限（单条太长）：已读 3 条、条数上限 32；单条上限 1024 字节 ⇒ -E2BIG(-7)（不静默截断）
+t20: 超长 argv 的 execve 返回 = 18446744073709551609
+t20: T20-OK-E2BIG
+[m0] user: exit(0), ecalls=1684, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=11)
+echo: hello from exec
+echo: argv = echo a1 a2 a3 a4 a5 a6 a7 a8 a9 a10
+[m0] user: exit(7), ecalls=1713, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+t20: argv10 子进程 exit=7
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=32)
+echo: hello from exec
+echo: argv = echo b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31
+[m0] user: exit(7), ecalls=1787, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+t22: argv32 子进程 exit=7
+t22: T22-OK-ARGV32
+t22: rt_sigaction rc=0 old.flags=0x0000000040000000 old.handler=0x00000000000105a8
+t22: T22-OK-SAFLAGS
+[m0] rt_sigaction: sigsetsize=4 != 8 ⇒ -EINVAL
+t22: T22-OK-SIGSETSIZE
+[m0] sig: pid=1 -> handler 0x105a8 (sig 10, ra=trampoline 0xf00000, flags 0x40000000)
+t22: handler ran, sig=10 -> T22-OK-TRAMPOLINE
+EXCEPTION scause=0xc stval=0x0 sepc=0x0 spp=0
+  ↑ 来自 U 模式的故障 ⇒ 交给组合根**杀掉该进程**（不 panic 内核）
+[m0] user: pid=1 的 U 态故障 scause=0xc stval=0x0 sepc=0x0 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] init: pid=1 exit=0
+[m0] proc: fork inherited 30 slots (dup-only cap present: 0); init exit=0
+[m0] proc OK
+[m0] V0 reached. halting.
+qemu-system-riscv64: terminating on signal 15 from pid 96083 (<unknown process>)

@@ -1,0 +1,35 @@
+== M4（通道表满不再回 -ENFILE（和别的失败共用同一个码））
+变异后 kernel.bin sha=79ef49fe090fc4ee36c96a19a7baefc60bd7c95f7a6287176eeef23201480514
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+0
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: 通道表用完没有回明确错误（-ENFILE），或通道被泄漏
+  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 1
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 1
+T22-OK-TKILL             = 2
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-TKILL-ERRNO       = 1
+T22-OK-SIGPIPE           = 1
+T22-OK-EPIPE             = 1
+T22-OK-CHAN-FULL         = 0
+T22-OK-CHAN-RECLAIM      = 1
+T22-OK-MKDIRAT           = 1
+T22-OK-CHDIR             = 1
+T22-OK-RENAMEAT2         = 1
+T22-OK-UNLINKAT          = 1
+T22-OK-MPROTECT          = 1
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 1
+T22-OK-CD-/bin           = 1
+T22-OK-SH-TRAP-AFTER     = 1
+T22-OK-FOR-c             = 1
+T22-OK-WHILE-2           = 1
+T22-OK-IF-THEN           = 1
+T22-BAD count = 0
+还原后指纹 = 基线 ✓

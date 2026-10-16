@@ -1,0 +1,37 @@
+== M7（tkill 不再被分派（回到 ENOSYS））
+变异后 kernel.bin sha=2afb2b308ed6bc5ccbc33b3657dc39714aed731966112e04955348bc1c86eb29
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+ffffffe08020ded2 l     F .text	00000000000000c0 _ZN6kernel7syscall12_GLOBAL__N_18do_tkillEmm
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: 信号处理器没跑（内核蹦床页缺失或 ra 没接到它上面）
+  ✗ t22: tkill(self, sig) 失败（musl 的 raise() 路径）
+  ✗ t22: tkill 的失败路径 errno 不对（ESRCH/EINVAL）
+  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 1
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 0
+T22-OK-TKILL             = 0
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-TKILL-ERRNO       = 0
+T22-OK-SIGPIPE           = 1
+T22-OK-EPIPE             = 1
+T22-OK-CHAN-FULL         = 1
+T22-OK-CHAN-RECLAIM      = 1
+T22-OK-MKDIRAT           = 1
+T22-OK-CHDIR             = 1
+T22-OK-RENAMEAT2         = 1
+T22-OK-UNLINKAT          = 1
+T22-OK-MPROTECT          = 1
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 1
+T22-OK-CD-/bin           = 1
+T22-OK-SH-TRAP-AFTER     = 1
+T22-OK-FOR-c             = 1
+T22-OK-WHILE-2           = 1
+T22-OK-IF-THEN           = 1
+T22-BAD count = 0
+还原后指纹 = 基线 ✓

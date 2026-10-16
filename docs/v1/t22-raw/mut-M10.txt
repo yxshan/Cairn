@@ -1,0 +1,39 @@
+== M10（mkdirat/unlinkat/renameat2 三条都不再被分派）
+变异后 kernel.bin sha=ca96228350c9f3e8bf07c6fd2ba9440911e73d4799e31705b2d3643ab59e92ac
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+ffffffe08020dacc l     F .text	0000000000000332 _ZN6kernel7syscall12_GLOBAL__N_112do_renameat2Emmmmm
+ffffffe08020d6f8 l     F .text	00000000000001e8 _ZN6kernel7syscall12_GLOBAL__N_110do_mkdiratEmmm
+ffffffe08020d8e0 l     F .text	00000000000001ec _ZN6kernel7syscall12_GLOBAL__N_111do_unlinkatEmmm
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: mkdirat 的语义/errno 不对（EEXIST / 父不存在）
+  ✗ t22: renameat2 的语义/errno 不对
+  ✗ t22: unlinkat 的语义/errno 不对（EISDIR/EROFS/EINVAL）
+  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 1
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 1
+T22-OK-TKILL             = 2
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-TKILL-ERRNO       = 1
+T22-OK-SIGPIPE           = 1
+T22-OK-EPIPE             = 1
+T22-OK-CHAN-FULL         = 1
+T22-OK-CHAN-RECLAIM      = 1
+T22-OK-MKDIRAT           = 0
+T22-OK-CHDIR             = 1
+T22-OK-RENAMEAT2         = 0
+T22-OK-UNLINKAT          = 0
+T22-OK-MPROTECT          = 1
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 1
+T22-OK-CD-/bin           = 1
+T22-OK-SH-TRAP-AFTER     = 1
+T22-OK-FOR-c             = 1
+T22-OK-WHILE-2           = 1
+T22-OK-IF-THEN           = 1
+T22-BAD count = 0
+还原后指纹 = 基线 ✓

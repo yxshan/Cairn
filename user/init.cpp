@@ -19,14 +19,14 @@ struct Msghdr {
 static_assert(sizeof(Iovec) == 16, "iovec 必须 16 字节");
 static_assert(sizeof(Msghdr) == 56, "msghdr 必须 56 字节");
 
-/* 用户提供的**蹦床**：处理器 return 之后落到这里，它负责 `rt_sigreturn`。
- * 与 Linux 的 `sa_restorer` 同一个角色（riscv64 上 glibc 也是这么做的）。 */
-extern "C" void sig_restorer() noexcept;
-
-/* 用户处理器。参数是信号号（内核放在 `a0`）。 */
+/* 用户处理器。参数是信号号（内核放在 `a0`）。
+ *
+ * 处理器返回不需要用户侧蹦床：内核把 `ra` 设成自己的蹦床页
+ * （`usr::Rt_sigreturn_trampoline`，内容是 `addi a7,zero,139; ecall`）。
+ * 这与真实 musl 的情形一致 —— 它的 `__libc_sigaction` 根本不传 sa_restorer。 */
 extern "C" void on_usr2(int s) noexcept
 {
-    usr::write_str("sig3: **handler ran**, sig=");
+    usr::write_str("sig3: handler ran, sig=");
     usr::write_num(static_cast<u64>(s));
     usr::write_str("\n");
 }
@@ -38,12 +38,6 @@ inline u32 rd32(const u8* p) noexcept
 }
 
 /* `memset`/`memcpy` 已抽到 `user/rt.cpp`（所有用户程序共享）。*/
-
-extern "C" void sig_restorer() noexcept
-{
-    (void)usr::sys0(usr::Nr_rt_sigreturn);      // 信号返回的**唯一**路径
-    for (;;) { }
-}
 
 /* 信号测试单独成一个**外部链接**的函数 —— 不让优化器把它当成
  * `_start` 里某段流程的一部分（M0-17 实测：内联在同一函数里时整块被删掉，
@@ -70,10 +64,10 @@ extern "C" void signal_tests() noexcept
         {
             const i64 kid = usr::sys0(usr::Nr_clone);
             if (kid == 0) {
-                usr::Sigaction sa{};
+                usr::Ksigaction sa{};
                 sa.handler = usr::SIG_IGN;
                 (void)usr::sys4(usr::Nr_rt_sigaction, usr::SIGUSR1,
-                                reinterpret_cast<u64>(&sa), 0, 0);
+                                reinterpret_cast<u64>(&sa), 0, usr::Sigset_size);
                 for (int i = 0; i < 6; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }
                 usr::write_str("sig2: child survived SIG_IGN\n");
                 (void)usr::sys1(usr::Nr_exit, 0);
@@ -86,15 +80,18 @@ extern "C" void signal_tests() noexcept
             usr::write_str(st == 0 ? " -> SURVIVED\n" : " -> WRONG\n");
         }
 
-        /* 场景 3：**处理器 + rt_sigreturn** —— 信号返回的唯一路径 */
+        /* 场景 3：处理器 + 内核蹦床 + rt_sigreturn —— 信号返回的唯一路径。
+         *
+         * 用户侧不提供蹦床（真实 musl 就是这样）：内核把 `ra` 设成它自己的
+         * 蹦床页，处理器 `ret` 之后由那两条指令发起 `rt_sigreturn`。
+         * 内核若没映射蹦床页、或把 `ra` 设成别的东西，这里就会崩在未映射地址。 */
         {
             const i64 kid = usr::sys0(usr::Nr_clone);
             if (kid == 0) {
-                usr::Sigaction sa{};
+                usr::Ksigaction sa{};
                 sa.handler = reinterpret_cast<u64>(&on_usr2);
-                sa.restorer = reinterpret_cast<u64>(&sig_restorer);
                 (void)usr::sys4(usr::Nr_rt_sigaction, usr::SIGUSR2,
-                                reinterpret_cast<u64>(&sa), 0, 0);
+                                reinterpret_cast<u64>(&sa), 0, usr::Sigset_size);
                 for (int i = 0; i < 10; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }
                 usr::write_str("sig3: child continued AFTER the handler\n");
                 (void)usr::sys1(usr::Nr_exit, 0);
@@ -105,6 +102,398 @@ extern "C" void signal_tests() noexcept
             (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
             usr::write_str("sig3: status="); usr::write_num(st); usr::write_str("\n");
         }
+    }
+}
+
+/* ================= 本轮 第三波：六条系统调用 + 信号 ABI + SIGPIPE + 通道上限 =
+ *
+ * 每条判据都只在成立时打一个 `T22-OK-*` 标记，`make test` 逐条 grep 它们；
+ * 失败时打 `MISS`/`BAD` 字样并把实测到的数打出来，便于从日志直接定位。
+ * 与 `signal_tests` 分开是因为这里要判"新补的那一层"，而它启动得很晚
+ * （`chdir` 会改 cwd，前面的重定向判据不能被它影响）。 */
+
+/* 信号蹦床 的处理器：它自己什么都不做，只证明"信号帧被投递、处理器被执行、
+ * 返回地址被接到内核的蹦床页上"。 */
+extern "C" void on_usr1(int s) noexcept
+{
+    usr::write_str("t22: handler ran, sig=");
+    usr::write_num(static_cast<u64>(s));
+    usr::write_str(" -> T22-OK-TRAMPOLINE\n");
+}
+
+extern "C" void v14c_tests() noexcept
+{
+    const u64 me = static_cast<u64>(usr::sys0(usr::Nr_getpid));
+
+    /* ---- ① 信号 ABI：按 musl 的内核结构读，且 `sa_flags` 回读得到 ----
+     *
+     * 旧实现按 `{handler@0, sa_mask@8, sa_flags@16, sa_restorer@24}` 读，
+     * 于是 flags 落在掩码中段（恒 0）。这条判据把 flags 置一个可辨识的值再回读：
+     * 偏移读错了就不可能相等。 */
+    {
+        usr::Ksigaction sa{};
+        sa.handler = reinterpret_cast<u64>(&on_usr1);
+        sa.flags = usr::SA_NODEFER;
+        const i64 rc = usr::sys4(usr::Nr_rt_sigaction, usr::SIGUSR1,
+                                 reinterpret_cast<u64>(&sa), 0, usr::Sigset_size);
+        usr::Ksigaction old{};
+        const i64 rb = usr::sys4(usr::Nr_rt_sigaction, usr::SIGUSR1, 0,
+                                 reinterpret_cast<u64>(&old), usr::Sigset_size);
+        usr::write_str("t22: rt_sigaction rc=");
+        usr::write_num(static_cast<u64>(rc));
+        usr::write_str(" old.flags=");
+        usr::write_hex(old.flags);
+        usr::write_str(" old.handler=");
+        usr::write_hex(old.handler);
+        usr::write_str("\n");
+        const bool ok = (rc == 0) && (rb == 0)
+                        && (old.handler == reinterpret_cast<u64>(&on_usr1))
+                        && (old.flags == usr::SA_NODEFER);
+        usr::write_str(ok ? "t22: T22-OK-SAFLAGS\n" : "t22: MISS saflags\n");
+
+        /* `sigsetsize` 不是 8  `-EINVAL`（Linux 同样校验；不校验就等于接受任意布局） */
+        const i64 bad = usr::sys4(usr::Nr_rt_sigaction, usr::SIGUSR1, 0, 0, 4);
+        usr::write_str(bad == -22 ? "t22: T22-OK-SIGSETSIZE\n" : "t22: MISS sigsetsize\n");
+    }
+
+    /* ---- ② 内核蹦床：处理器必须能返回 ----
+     *
+     * 用户侧不提供蹦床（真实 musl 就是这样：它的内核结构里没有 `sa_restorer`）。
+     * 处理器打完标记 `ret` 之后落到内核映射的蹦床页（`addi a7,zero,139; ecall`），
+     * 由它发起 `rt_sigreturn`。内核没映射那一页、或 `ra` 设成别的东西，
+     * 这里就会崩在未映射地址 —— 后面那行 `AFTER` 不会出现。 */
+    {
+        const i64 tk = usr::sys2(usr::Nr_tkill, me, usr::SIGUSR1);
+        usr::write_str("t22: tkill(self,USR1)=");
+        usr::write_num(static_cast<u64>(tk));
+        usr::write_str("\n");
+        usr::write_str(tk == 0 ? "t22: T22-OK-TKILL\n" : "t22: MISS tkill\n");
+        usr::write_str("t22: T22-OK-AFTER-HANDLER\n");
+        /* 失败路径：tid=0  -ESRCH；信号号非法  -EINVAL */
+        const i64 e1 = usr::sys2(usr::Nr_tkill, 0, usr::SIGUSR1);
+        const i64 e2 = usr::sys2(usr::Nr_tkill, me, 999);
+        usr::write_str("t22: tkill 失败路径 esrch=");
+        usr::write_num(static_cast<u64>(e1));
+        usr::write_str(" einval=");
+        usr::write_num(static_cast<u64>(e2));
+        usr::write_str("\n");
+        usr::write_str((e1 == -3 && e2 == -22) ? "t22: T22-OK-TKILL-ERRNO\n"
+                                               : "t22: MISS tkill-errno\n");
+    }
+
+    /* ---- ③ SIGPIPE：向无读者的管道写  投 SIGPIPE，默认动作终止 ----
+     *
+     * 缺这一条的时候，"写进一个没人读的管道"会静默成功（数据掉进黑洞），
+     * `a | true` 这类命令行会看起来一切正常。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            u32 p[2] = { 0, 0 };
+            if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) {
+                usr::write_str("t22: MISS pipe2(sigpipe)\n");
+                (void)usr::sys1(usr::Nr_exit_group, 21);
+            }
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));   // 关掉唯一的读者
+            static const char z[] = "z";
+            (void)usr::sys3(usr::Nr_write, static_cast<u64>(p[1]),
+                            reinterpret_cast<u64>(z), 1);
+            /* 到不了这里：默认动作是终止。到了就说明 SIGPIPE 没投。 */
+            usr::write_str("t22: BAD write 到无读者管道竟然返回了\n");
+            (void)usr::sys1(usr::Nr_exit_group, 22);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+        usr::write_str("t22: SIGPIPE 默认动作 wait 状态=");
+        usr::write_num(st);
+        usr::write_str("\n");
+        usr::write_str(st == usr::SIGPIPE ? "t22: T22-OK-SIGPIPE\n" : "t22: MISS sigpipe\n");
+    }
+
+    /* ---- ④ 忽略 SIGPIPE 之后必须回 `-EPIPE`（不是回 0 假装写成功）---- */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            usr::Ksigaction ig{};
+            ig.handler = usr::SIG_IGN;
+            (void)usr::sys4(usr::Nr_rt_sigaction, usr::SIGPIPE,
+                            reinterpret_cast<u64>(&ig), 0, usr::Sigset_size);
+            u32 p[2] = { 0, 0 };
+            (void)usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0);
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
+            static const char z[] = "z";
+            const i64 rc = usr::sys3(usr::Nr_write, static_cast<u64>(p[1]),
+                                     reinterpret_cast<u64>(z), 1);
+            usr::write_str("t22: 忽略 SIGPIPE 后 write=");
+            usr::write_num(static_cast<u64>(rc));
+            usr::write_str("\n");
+            usr::write_str(rc == -32 ? "t22: T22-OK-EPIPE\n" : "t22: MISS epipe\n");
+            (void)usr::sys1(usr::Nr_exit, 0);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    /* ---- ⑤ Max_channels：槽位用完必须回明确错误，而不是静默 ----
+     *
+     * 做法：反复 `pipe2` 并把写端关掉（只留读端），直到失败。失败必须是
+     * `-ENFILE`(23)（系统级通道表满），不能是 0、也不能和不相关的失败混成同一个码。
+     * 最后把留下的读端全部关掉，再建一条 —— 必须又能用（说明那是资源上限，
+     * 不是"坏了"；这一步同时验证"进程退出/关闭时通道真的被回收"）。 */
+    {
+        static u64 held[20] = { 9 };          // 非零初值：用户程序不能有 .bss
+        unsigned n = 0;
+        i64 err = 0;
+        for (unsigned k = 0; k < 20; ++k) {
+            u32 p[2] = { 0, 0 };
+            const i64 rc = usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0);
+            if (rc != 0) { err = rc; break; }
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
+            if (n < 20) { held[n++] = p[0]; }
+        }
+        usr::write_str("t22: 通道耗尽前建成的管道数=");
+        usr::write_num(n);
+        usr::write_str(" 失败 errno=");
+        usr::write_num(static_cast<u64>(err));
+        usr::write_str("\n");
+        usr::write_str((err == -23 && n >= 4) ? "t22: T22-OK-CHAN-FULL\n"
+                                             : "t22: MISS chan-full\n");
+        for (unsigned k = 0; k < n; ++k) {
+            (void)usr::sys1(usr::Nr_close, held[k]);
+        }
+        u32 q[2] = { 0, 0 };
+        const i64 again = usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(q), 0);
+        usr::write_str((again == 0) ? "t22: T22-OK-CHAN-RECLAIM\n"
+                                    : "t22: MISS chan-reclaim\n");
+        if (again == 0) {
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(q[0]));
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(q[1]));
+        }
+    }
+
+    /* ---- ⑥ mkdirat / chdir / getcwd ---- */
+    {
+        const i64 m1 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/d1"), 0o755);
+        const i64 m2 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/d1"), 0o755);
+        const i64 m3 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/nodir/x"), 0o755);
+        usr::write_str("t22: mkdirat rc=");
+        usr::write_num(static_cast<u64>(m1));
+        usr::write_str(" 重复=");
+        usr::write_num(static_cast<u64>(m2));
+        usr::write_str(" 父不存在=");
+        usr::write_num(static_cast<u64>(m3));
+        usr::write_str("\n");
+        usr::write_str((m1 == 0 && m2 == -17 && m3 == -2) ? "t22: T22-OK-MKDIRAT\n"
+                                                         : "t22: MISS mkdirat\n");
+
+        /* `chdir` 到归档里的目录 `/bin`，然后相对路径必须相对它解析：
+         * `/bin/echo` 存在，而 `/echo` 不存在 —— 这一对才把"cwd 真的生效"判开。 */
+        const i64 c1 = usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/bin"));
+        char cw[64] = { ' ' };
+        const i64 g1 = usr::sys2(usr::Nr_getcwd, reinterpret_cast<u64>(cw), sizeof(cw));
+        const i64 rel_ok = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                     reinterpret_cast<u64>("echo"), 0, 0);
+        if (rel_ok >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(rel_ok)); }
+        const i64 c2 = usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/"));
+        const i64 rel_bad = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                      reinterpret_cast<u64>("echo"), 0, 0);
+        const i64 c3 = usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/hello.txt"));
+        const i64 c4 = usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/nosuchdir"));
+        usr::write_str("t22: chdir(/bin)=");
+        usr::write_num(static_cast<u64>(c1));
+        usr::write_str(" cwd=\"");
+        usr::write_str(cw);
+        usr::write_str("\" 相对打开 echo=");
+        usr::write_num(static_cast<u64>(rel_ok));
+        usr::write_str(" 回根后再打开=");
+        usr::write_num(static_cast<u64>(rel_bad));
+        usr::write_str(" chdir(文件)=");
+        usr::write_num(static_cast<u64>(c3));
+        usr::write_str(" chdir(不存在)=");
+        usr::write_num(static_cast<u64>(c4));
+        usr::write_str("\n");
+        const bool cw_ok = (cw[0] == '/' && cw[1] == 'b' && cw[2] == 'i' && cw[3] == 'n'
+                            && cw[4] == 0);
+        usr::write_str((c1 == 0 && c2 == 0 && g1 > 0 && cw_ok && rel_ok >= 3 && rel_bad == -2
+                        && c3 == -20 && c4 == -2) ? "t22: T22-OK-CHDIR\n"
+                                                  : "t22: MISS chdir\n");
+    }
+
+    /* ---- ⑦ rename at 2：成功路径 + 三条失败路径 ---- */
+    {
+        constexpr u64 kO_CREAT = 0x40, kO_WRONLY = 1;
+        const i64 f1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f9"),
+                                 kO_CREAT | kO_WRONLY, 0o644);
+        if (f1 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(f1)); }
+        const i64 r1 = usr::sys6(usr::Nr_renameat2, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f9"), static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), 0, 0);
+        const i64 r2 = usr::sys6(usr::Nr_renameat2, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        const i64 r3 = usr::sys6(usr::Nr_renameat2, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/nosuch"), static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f11"), 0, 0);
+        const i64 r4 = usr::sys6(usr::Nr_renameat2, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), 1 /*RENAME_NOREPLACE*/, 0);
+        const i64 op = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), 0, 0);
+        if (op >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(op)); }
+        const i64 gone = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                   reinterpret_cast<u64>("/f9"), 0, 0);
+        usr::write_str("t22: renameat2 rc=");
+        usr::write_num(static_cast<u64>(r1));
+        usr::write_str(" 目标归档=");
+        usr::write_num(static_cast<u64>(r2));
+        usr::write_str(" 源不存在=");
+        usr::write_num(static_cast<u64>(r3));
+        usr::write_str(" flags!=0=");
+        usr::write_num(static_cast<u64>(r4));
+        usr::write_str(" 新名可开=");
+        usr::write_num(static_cast<u64>(op));
+        usr::write_str(" 旧名=");
+        usr::write_num(static_cast<u64>(gone));
+        usr::write_str("\n");
+        usr::write_str((r1 == 0 && r2 == -30 && r3 == -2 && r4 == -22 && op >= 3
+                        && gone == -2) ? "t22: T22-OK-RENAMEAT2\n"
+                                       : "t22: MISS renameat2\n");
+    }
+
+    /* ---- ⑧ unlinkat：成功路径 + 三条失败路径 ---- */
+    {
+        const i64 u1 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), 0);
+        const i64 gone = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                   reinterpret_cast<u64>("/f10"), 0, 0);
+        const i64 u2 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), 0);
+        const i64 u3 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/hello.txt"), 0);
+        const i64 u4 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f10"), 0x200 /*AT_REMOVEDIR*/);
+        usr::write_str("t22: unlinkat rc=");
+        usr::write_num(static_cast<u64>(u1));
+        usr::write_str(" 之后打开=");
+        usr::write_num(static_cast<u64>(gone));
+        usr::write_str(" 再删=");
+        usr::write_num(static_cast<u64>(u2));
+        usr::write_str(" 归档=");
+        usr::write_num(static_cast<u64>(u3));
+        usr::write_str(" AT_REMOVEDIR=");
+        usr::write_num(static_cast<u64>(u4));
+        usr::write_str("\n");
+        usr::write_str((u1 == 0 && gone == -2 && u2 == -2 && u3 == -30 && u4 == -22)
+                       ? "t22: T22-OK-UNLINKAT\n" : "t22: MISS unlinkat\n");
+    }
+
+    /* ---- ⑨ mprotect：权限真的改了（子进程写只读页必须被 SIGSEGV 打死）----
+     *
+     * 只判"返回 0"是假成功：`mprotect` 返回 0 而页权限没变，在日志上与成功一模一样。
+     * 这条判据让一个子进程在 `mprotect(PROT_READ)` 之后去写那一页 ——
+     * 它必须被 SIGSEGV(11) 终止。 */
+    {
+        const i64 mp = usr::sys6(usr::Nr_mmap, 0, 4096,
+                                 usr::Prot_read | usr::Prot_write,
+                                 usr::Map_private | usr::Map_anonymous, 0, 0);
+        i64 e_unmapped = 0, e_align = 0, e_wonly = 0, e_ok = 0, keep = 0;
+        if (mp > 0) {
+            auto* const page = reinterpret_cast<volatile unsigned char*>(mp);
+            page[0] = 0x5A;
+            e_ok = usr::sys3(usr::Nr_mprotect, static_cast<u64>(mp), 4096, usr::Prot_read);
+            keep = page[0];                          // 只读仍然读得到
+            e_unmapped = usr::sys3(usr::Nr_mprotect, 0x9000'0000ull, 4096, usr::Prot_read);
+            e_align = usr::sys3(usr::Nr_mprotect, static_cast<u64>(mp) + 1, 4096,
+                                usr::Prot_read);
+            e_wonly = usr::sys3(usr::Nr_mprotect, static_cast<u64>(mp), 4096,
+                                usr::Prot_write);
+        }
+        usr::write_str("t22: mprotect 成功=");
+        usr::write_num(static_cast<u64>(e_ok));
+        usr::write_str(" 未映射=");
+        usr::write_num(static_cast<u64>(e_unmapped));
+        usr::write_str(" 未对齐=");
+        usr::write_num(static_cast<u64>(e_align));
+        usr::write_str(" 只写=");
+        usr::write_num(static_cast<u64>(e_wonly));
+        usr::write_str(" 只读后读到=");
+        usr::write_num(static_cast<u64>(keep));
+        usr::write_str("\n");
+
+        /* 关键的判别：同一个页，改成只读之后再去写  必须死 */
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            const i64 c = usr::sys6(usr::Nr_mmap, 0, 4096,
+                                    usr::Prot_read | usr::Prot_write,
+                                    usr::Map_private | usr::Map_anonymous, 0, 0);
+            if (c <= 0) { (void)usr::sys1(usr::Nr_exit_group, 31); }
+            auto* const cp = reinterpret_cast<volatile unsigned char*>(c);
+            cp[0] = 1;
+            (void)usr::sys3(usr::Nr_mprotect, static_cast<u64>(c), 4096, usr::Prot_read);
+            cp[0] = 2;                               // 必须在这里被 SIGSEGV 打死
+            usr::write_str("t22: BAD 只读页竟然写成功（mprotect 假成功）\n");
+            (void)usr::sys1(usr::Nr_exit_group, 32);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+        usr::write_str("t22: 写只读页的 wait 状态=");
+        usr::write_num(st);
+        usr::write_str("\n");
+        const bool ok = (e_ok == 0 && e_unmapped == -12 && e_align == -22 && e_wonly == -22
+                         && keep == 0x5A && st == 11);
+        usr::write_str(ok ? "t22: T22-OK-MPROTECT\n" : "t22: MISS mprotect\n");
+        if (mp > 0) { (void)usr::sys2(usr::Nr_munmap, static_cast<u64>(mp), 4096); }
+    }
+
+    /* ---- ⑩ 这一版 范围内的 shell 特性：`for` / `while` / `if` / 内建 ----
+     *
+     * 由真实的 busybox sh 执行，标记由脚本自己打，`make test` 逐条 grep。 */
+    {
+        static const char script_a[] =
+            "for i in a b c; do echo T22-OK-FOR-$i; done; "
+            "i=0; while [ $i -lt 3 ]; do echo T22-OK-WHILE-$i; i=$((i+1)); done; "
+            "if false; then echo T22-BAD-IF; elif true; then echo T22-OK-IF-THEN; "
+            "else echo T22-BAD-ELSE; fi";
+        static const char script_b[] =
+            "echo pipe-x | while read l; do echo T22-OK-READ-$l; done";
+        static const char script_c[] =
+            "cd /bin && echo T22-OK-CD-$(pwd)";
+        /* `trap` 是真实 musl 布局的信号判据：ash 的 trap 内建走 `sigaction()`
+         * 装处理器，处理器返回必须经由内核的蹦床页。它同时覆盖 SA_RESTART 等
+         * flags 被读对（旧实现读到的 flags 是掩码里的一字节，全是垃圾）。 */
+        static const char script_d[] =
+            "trap 'echo T22-OK-SH-TRAP' USR1; kill -USR1 $$; echo T22-OK-SH-TRAP-AFTER";
+        static const char* const scripts[4] = { script_a, script_b, script_c, script_d };
+        for (unsigned s = 0; s < 4; ++s) {
+            const i64 kid = usr::sys0(usr::Nr_clone);
+            if (kid == 0) {
+                static char q0[] = "busybox";
+                static char q1[] = "sh";
+                static char q2[] = "-c";
+                static char buf[256] = { ' ' };
+                unsigned w = 0;
+                while (scripts[s][w] != 0 && w < sizeof(buf) - 1) { buf[w] = scripts[s][w]; ++w; }
+                buf[w] = 0;
+                static char* qav[5] = { q0, q1, q2, buf, nullptr };
+                qav[3] = buf;                        // 每次都用刚填好的那份脚本
+                (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                                reinterpret_cast<u64>(qav), 0, 0);
+                usr::write_str("t22: MISS exec shell-features\n");
+                (void)usr::sys1(usr::Nr_exit_group, 41);
+            }
+            u64 st = 0;
+            (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                            reinterpret_cast<u64>(&st), 0, 0);
+        }
+        /* `cd` 会把 shell 自己的 cwd 改掉，但它跑在子进程里  不影响我们。
+         * 这里把本进程的 cwd 复位，免得后续（若有）判据踩到。 */
+        (void)usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/"));
     }
 }
 
@@ -852,6 +1241,80 @@ extern "C" void _start(long argc, char** argv) noexcept
         usr::write_num((st >> 8) & 0xFF);
         usr::write_str("\n");
     }
+
+    /* ---- Max_args 的边界：恰好 32 条必须被接受 ----
+     *
+     * 修前 `read_arg_list` 走满 32 条就直接判超限，于是"32 条 + 终止 NULL"
+     * （合法的 argv 长度）被误拒（上一轮把这条取舍登记了下来）。修法是多探
+     * 一格指针：那一格是 NULL 就合法。这条判据把两侧都钉住：
+     * 32 条便跑起来（echo 回显 30 个参数），33 条回 `-E2BIG`。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char a0s[] = "echo";
+            static char b1[] = "b1"; static char b2[] = "b2"; static char b3[] = "b3";
+            static char b4[] = "b4"; static char b5[] = "b5"; static char b6[] = "b6";
+            static char b7[] = "b7"; static char b8[] = "b8"; static char b9[] = "b9";
+            static char b10[] = "b10"; static char b11[] = "b11"; static char b12[] = "b12";
+            static char b13[] = "b13"; static char b14[] = "b14"; static char b15[] = "b15";
+            static char b16[] = "b16"; static char b17[] = "b17"; static char b18[] = "b18";
+            static char b19[] = "b19"; static char b20[] = "b20"; static char b21[] = "b21";
+            static char b22[] = "b22"; static char b23[] = "b23"; static char b24[] = "b24";
+            static char b25[] = "b25"; static char b26[] = "b26"; static char b27[] = "b27";
+            static char b28[] = "b28"; static char b29[] = "b29"; static char b30[] = "b30";
+            static char b31[] = "b31";
+            /* 32 条参数 + 终止 NULL：数组 33 格，最后一格是 NULL */
+            static char* av32[33] = { a0s, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10,
+                                      b11, b12, b13, b14, b15, b16, b17, b18, b19, b20,
+                                      b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31 };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/echo"),
+                            reinterpret_cast<u64>(av32), 0, 0);
+            usr::write_str("t22: MISS exec argv32\n");
+            (void)usr::sys1(usr::Nr_exit_group, 51);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+        usr::write_str("t22: argv32 子进程 exit=");
+        usr::write_num((st >> 8) & 0xFF);
+        usr::write_str("\n");
+        /* `echo` 的退出码按设计就是 7（`make test` 的 `code=7` 判据用的就是它），
+         * 所以这里判"它跑起来了"而不是"退出码 0"；真正的证据是下面门禁 grep 的那行
+         * argv 回显（32 条一条不少）。 */
+        usr::write_str((st >> 8) == 7 ? "t22: T22-OK-ARGV32\n" : "t22: MISS argv32\n");
+    }
+
+    /* ---- argv 条数超限：日志必须说清是哪一侧越界 ----
+     *
+     * 34 条（前 33 格都不是 NULL），回 -E2BIG。O1 要求内核日志那一行能
+     * 直接读出"是条数太多还是单条太长"，所以除了单条太长那侧（在上一块里，
+     * 标记是 T20-OK-E2BIG）这里再补条数那侧，并且门禁 grep 日志原文。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char c0s[] = "echo";
+            static char p1[] = "p";
+            /*
+             * 34 格非 NULL（数组 35 格，最后一格隐式为 nullptr）：
+             * 内核读满 32 条之后去探第 33 格，那里不是 NULL，判条数超限。
+             */
+            static char* a34[35] = { c0s, p1, p1, p1, p1, p1, p1, p1, p1, p1, p1, p1,
+                                     p1, p1, p1, p1, p1, p1, p1, p1, p1, p1, p1, p1,
+                                     p1, p1, p1, p1, p1, p1, p1, p1, p1, p1 };
+            const i64 rc = usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/echo"),
+                                     reinterpret_cast<u64>(a34), 0, 0);
+            usr::write_str("t22: 34 条 argv 的 execve 返回=");
+            usr::write_num(static_cast<u64>(rc));
+            usr::write_str("\n");
+            usr::write_str(rc == -7 ? "t22: T22-OK-ARGC-MANY\n" : "t22: MISS argc-many\n");
+            (void)usr::sys1(usr::Nr_exit_group, 0);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    v14c_tests();
 
     (void)usr::sys1(usr::Nr_exit, 0);
     for (;;) { }

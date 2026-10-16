@@ -1,0 +1,35 @@
+== M13（判据变异：shell 脚本的 for 列表 a b c → a b）
+变异后 kernel.bin sha=feb8518d7e50290331cfad39dd4b00995bfee1d668e61486c990f10d4542a032
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+5679032b7b7998aba07306367b0ba2f8fce83579fd10d83c0792604090dde7d2  build/initramfs.cpio
+6
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: shell 的 for 循环不成立（真实 busybox）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 1
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 1
+T22-OK-TKILL             = 2
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-TKILL-ERRNO       = 1
+T22-OK-SIGPIPE           = 1
+T22-OK-EPIPE             = 1
+T22-OK-CHAN-FULL         = 1
+T22-OK-CHAN-RECLAIM      = 1
+T22-OK-MKDIRAT           = 1
+T22-OK-CHDIR             = 1
+T22-OK-RENAMEAT2         = 1
+T22-OK-UNLINKAT          = 1
+T22-OK-MPROTECT          = 1
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 1
+T22-OK-CD-/bin           = 1
+T22-OK-SH-TRAP-AFTER     = 1
+T22-OK-FOR-c             = 0
+T22-OK-WHILE-2           = 1
+T22-OK-IF-THEN           = 1
+T22-BAD count = 0
+还原后指纹 = 基线 ✓

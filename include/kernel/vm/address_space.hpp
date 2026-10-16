@@ -110,6 +110,18 @@ munmap_anon(Address_space& as, lib::u64 va, lib::u64 len) noexcept;
 /* 给一个地址空间配上用户栈（`USER_STACK_PAGES` 页），返回栈顶。 */
 [[nodiscard]] lib::Result<lib::u64, Map_err> map_user_stack(Address_space& as) noexcept;
 
+/* 映射信号返回蹦床页（`USER_TRAMPOLINE`，只读可执行）。
+ * 内容是两条指令：`addi a7,zero,139` + `ecall` —— 信号处理器返回后落到这里，
+ * 由它发起 `rt_sigreturn`。每个用户地址空间一份（`execve` 换空间时要重新映射）。 */
+[[nodiscard]] lib::Result<lib::Unit, Map_err> map_signal_trampoline(Address_space& as) noexcept;
+
+/* 改一段已映射用户页的权限（`mprotect` 的机制）。
+ * 只改叶 PTE 的 R/W/X 位，不搬页、不实现 COW：`[va, va+len)` 里每一页都必须
+ * 已有 U=1 的叶映射，否则回 `Not_mapped`（调用点翻译成 `-ENOMEM`）。
+ * `w == true` 时同时置 R（RISC-V 不允许 W 而无 R）。 */
+[[nodiscard]] lib::Result<lib::Unit, Map_err>
+protect(Address_space& as, lib::u64 va, lib::u64 len, Map_flags f) noexcept;
+
 /* ---- 当前用户地址空间（模块持有，避免裸指针跨越接口）---- */
 
 /* 装载当前用户地址空间（组合根在进用户态前调用）。**按值传**。 */

@@ -1,0 +1,37 @@
+== M1（回退旧布局：rt_sigaction 写回 flags 的偏移改回 16（掩码中段））
+变异后 kernel.bin sha=3302b7308f0b3d292cc1e74f7ca1c902dda140b62f14abd461d4565f58032346
+基线  kernel.bin sha=aa9defcc5ade37e2637f16575d5bf32d7be6c57c78fc4448065e3fd8c414a007
+✓ 变异体确实进了被测二进制（sha 与基线不同）
+--- 二进制级证据 ---
+2096:            wr_le64(ob + 16, ofl);                         // sa_flags
+2097:            wr_le64(ob + 16, 0);                          // sa_mask（v1 不保存掩码）
+3302b7308f0b3d292cc1e74f7ca1c902dda140b62f14abd461d4565f58032346  build/kernel.bin
+make test-l2 exit=2
+--- 变红门禁 ---
+  ✗ t22: rt_sigaction 没按真实布局读 sa_flags（P0-9）
+  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）
+--- 标记计数（0 = 该判据在变异内核上不成立）---
+T22-OK-SAFLAGS           = 0
+T22-OK-SIGSETSIZE        = 1
+T22-OK-TRAMPOLINE        = 1
+T22-OK-TKILL             = 2
+T22-OK-AFTER-HANDLER     = 1
+T22-OK-TKILL-ERRNO       = 1
+T22-OK-SIGPIPE           = 1
+T22-OK-EPIPE             = 1
+T22-OK-CHAN-FULL         = 1
+T22-OK-CHAN-RECLAIM      = 1
+T22-OK-MKDIRAT           = 1
+T22-OK-CHDIR             = 1
+T22-OK-RENAMEAT2         = 1
+T22-OK-UNLINKAT          = 1
+T22-OK-MPROTECT          = 1
+T22-OK-ARGV32            = 1
+T22-OK-READ-pipe-x       = 1
+T22-OK-CD-/bin           = 1
+T22-OK-SH-TRAP-AFTER     = 1
+T22-OK-FOR-c             = 1
+T22-OK-WHILE-2           = 1
+T22-OK-IF-THEN           = 1
+T22-BAD count = 0
+还原后指纹 = 基线 ✓

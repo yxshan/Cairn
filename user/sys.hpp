@@ -58,6 +58,15 @@ inline constexpr u64 Nr_nanosleep      = 101;
 inline constexpr u64 Nr_setuid         = 146;
 inline constexpr u64 Nr_umask          = 166;
 
+/* 本轮 第三波：可写目录面 / 页权限 / 线程信号 */
+inline constexpr u64 Nr_mkdirat        = 34;
+inline constexpr u64 Nr_unlinkat       = 35;
+inline constexpr u64 Nr_chdir          = 49;
+inline constexpr u64 Nr_tkill          = 130;
+inline constexpr u64 Nr_mprotect       = 226;
+inline constexpr u64 Nr_renameat2      = 276;
+inline constexpr u64 Nr_ppoll          = 73;
+
 /* `ioctl` 的白名单请求码 */
 inline constexpr u64 TCGETS     = 0x5401;
 inline constexpr u64 TIOCGWINSZ = 0x5413;
@@ -66,15 +75,39 @@ inline constexpr u64 TIOCGWINSZ = 0x5413;
 inline constexpr u64 SIGTERM = 15;
 inline constexpr u64 SIGUSR1 = 10;
 inline constexpr u64 SIGUSR2 = 12;
+inline constexpr u64 SIGPIPE = 13;
 inline constexpr u64 SIG_DFL = 0;
 inline constexpr u64 SIG_IGN = 1;
 
-/* `struct sigaction`（riscv64 走 asm-generic 的非 `__ARCH_HAS_SA_RESTORER` 布局）：
- *   handler@0  sa_mask@8  sa_flags@16  sa_restorer@24  —— 共 32 字节 */
+/* 信号掩码位（`sa_flags` 的判据用得到：挑一个可辨识的值，回读必须逐位相等） */
+inline constexpr u64 SA_NODEFER = 0x4000'0000ull;
+
+/* musl 的用户态 `struct sigaction`（riscv64，实测布局）：
+ *   sa_handler@0、sa_mask@8（128 字节）、sa_flags@136（int）、sa_restorer@144
+ * 依据：`objdump -d user/busybox` 的 `__libc_sigaction` 里有一条 `lw a4,136(a5)`
+ * 读 flags —— 136 = 8 + 128。这个结构不是内核收到的那个（见 `Ksigaction`）。 */
 struct Sigaction {
-    u64 handler; u64 mask; u32 flags; u32 pad; u64 restorer;
+    u64 handler;
+    u64 mask[16];
+    u32 flags;
+    u32 pad;
+    u64 restorer;
 };
-static_assert(sizeof(Sigaction) == 32, "sigaction 必须 32 字节");
+static_assert(sizeof(Sigaction) == 152, "musl 的用户态 sigaction 必须 152 字节");
+static_assert(__builtin_offsetof(Sigaction, flags) == 136, "sa_flags 必须在 136");
+
+/* `rt_sigaction` 真正收到的那个结构（musl 的 `__libc_sigaction` 构造出来的内核侧
+ * 结构，实测）：handler@0、sa_flags@8、sa_mask@16，共 24 字节，且没有 sa_restorer
+ * 字段；第四个参数 sigsetsize 传 8。直接调 syscall 时用这个，不要用 `Sigaction`。 */
+struct Ksigaction {
+    u64 handler; u64 flags; u64 mask;
+};
+static_assert(sizeof(Ksigaction) == 24, "内核侧 ksa 必须 24 字节");
+inline constexpr u64 Sigset_size = 8;
+
+/* 内核提供的信号返回蹦床页：`addi a7,zero,139; ecall`。
+ * 处理器 `ret` 之后落到这里（内核把它设成 ra），由它发起 rt_sigreturn。 */
+inline constexpr u64 Rt_sigreturn_trampoline = 0x00F0'0000ull;
 
 inline constexpr u64 Prot_read  = 1;
 inline constexpr u64 Prot_write = 2;

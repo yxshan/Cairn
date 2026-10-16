@@ -181,6 +181,66 @@ lib::Result<lib::u64, Map_err> map_user_stack(Address_space& as) noexcept
     return lib::Result<lib::u64, Map_err>{ USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE };
 }
 
+lib::Result<lib::Unit, Map_err> map_signal_trampoline(Address_space& as) noexcept
+{
+    const auto f = alloc_frame();
+    if (!f.has_value()) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::No_frame) };
+    }
+    arch::zero_page_pa(f.value().raw);
+    /* 两条指令写进帧的头部。写物理帧走直映射 ——
+     * 只能经 `arch` 的 store 接口（cast 禁令：本文件不得有 reinterpret_cast）。 */
+    arch::store_u32(direct_kva(f.value().raw), Trampoline_insn0);
+    arch::store_u32(direct_kva(f.value().raw) + 4, Trampoline_insn1);
+    /* 取指前必须让 I-cache 看到刚写的字节（帧是复用来的，可能刚被别人取指过）。 */
+    arch::fence_i();
+    /* 只读可执行：蹦床不需要可写，写成"只 X"也不行（取指前要能读页表项）——
+     * R+X 是 Linux vDSO 页的同一组位。 */
+    const auto m = map(as, USER_TRAMPOLINE, f.value(), Map_flags{ true, false, true, true });
+    if (!m.has_value()) {
+        free_frame(f.value());
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(m.error()) };
+    }
+    return lib::Result<lib::Unit, Map_err>{ lib::Unit{} };
+}
+
+lib::Result<lib::Unit, Map_err>
+protect(Address_space& as, lib::u64 va, lib::u64 len, Map_flags f) noexcept
+{
+    if (va % PAGE_SIZE != 0 || len == 0 || len % PAGE_SIZE != 0) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Misaligned) };
+    }
+    /* `Bad_flags` 的判定与 `map` 共用一份（`pte_bits_for`）——
+     * "W 而无 R" 这种非法组合只在一处判，不会漂移。 */
+    const auto bits = pte_bits_for(Map_flags{ f.read, f.write, f.execute, true });
+    if (!bits.has_value()) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(bits.error()) };
+    }
+    const lib::u64 flags = bits.value();
+
+    /* 先整段校验再改：中途失败会让"改了一半"变成可观察状态。 */
+    for (lib::u64 p = va; p < va + len; p += PAGE_SIZE) {
+        const auto cur = pte_at(as, p);
+        if (!cur.has_value() || !arch::pte_is_user(cur.value())) {
+            return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Not_mapped) };
+        }
+    }
+    for (lib::u64 p = va; p < va + len; p += PAGE_SIZE) {
+        const auto cur = pte_at(as, p);
+        const lib::u64 pa = arch::pte_pa(cur.value());
+        lib::u64 table = 0;
+        lib::usize idx = 0;
+        if (!walk_to_leaf_table(as, p, table, idx)) {
+            return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Not_mapped) };
+        }
+        /* 保留 Accessed/Dirty：它们由硬件维护，抹掉只会让下一次访问重设一遍。 */
+        const lib::u64 keep = cur.value() & (arch::PteAccessed | arch::PteDirty);
+        arch::pte_store(table, idx, arch::make_leaf_pte(pa, flags | keep));
+    }
+    arch::sfence_vma_all();
+    return lib::Result<lib::Unit, Map_err>{ lib::Unit{} };
+}
+
 /* ---- 当前用户地址空间 ---- */
 
 namespace {

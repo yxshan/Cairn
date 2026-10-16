@@ -369,6 +369,58 @@ test-l2: $(BIN) $(DISK)
 	for n in 1 16 128; do grep -q "^$$n MiB" $(BUILD)/run.log || { echo "  ✗ 缺 $$n MiB 的字节级校验"; ok=0; }; done; \
 	grep -E '^\[m0\] [AB][0-9]' $(BUILD)/run.log | awk '{ if (NR>1 && substr($$2,1,1)==prev) bad=1; prev=substr($$2,1,1) } END { if (NR!=6 || bad) exit 1 }' \
 	  || { echo "  ✗ 两个执行体没有交替输出"; ok=0; }; \
+	grep -q 't22: T22-OK-SAFLAGS' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: rt_sigaction 没按真实布局读 sa_flags（P0-9）"; ok=0; }; \
+	grep -q 't22: T22-OK-SIGSETSIZE' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: sigsetsize != 8 没有回 -EINVAL（P0-9）"; ok=0; }; \
+	grep -q 'T22-OK-TRAMPOLINE' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 信号处理器没跑（内核蹦床页缺失或 ra 没接到它上面）"; ok=0; }; \
+	grep -q 't22: T22-OK-TKILL' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: tkill(self, sig) 失败（musl 的 raise() 路径）"; ok=0; }; \
+	grep -q 't22: T22-OK-AFTER-HANDLER' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 处理器返回之后没有继续执行（rt_sigreturn 没跑通）"; ok=0; }; \
+	grep -q 't22: T22-OK-TKILL-ERRNO' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: tkill 的失败路径 errno 不对（ESRCH/EINVAL）"; ok=0; }; \
+	grep -q 't22: T22-OK-SIGPIPE' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 向无读者的管道写没有投 SIGPIPE（静默丢数据）"; ok=0; }; \
+	grep -q 't22: T22-OK-EPIPE' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 忽略 SIGPIPE 之后 write 没有回 -EPIPE"; ok=0; }; \
+	grep -q 't22: T22-OK-CHAN-FULL' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 通道表用完没有回明确错误（-ENFILE），或通道被泄漏"; ok=0; }; \
+	grep -q 't22: T22-OK-CHAN-RECLAIM' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 关闭管道端之后通道没有回收（槽位永久泄漏）"; ok=0; }; \
+	grep -q 'echo: argv = echo b1 b2 .*b31' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 恰好 32 条 argv 被误拒或截断（Max_args 边界没修）"; ok=0; }; \
+	grep -q 't22: T22-OK-ARGV32' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 32 条参数的 execve 没有跑起来"; ok=0; }; \
+	grep -q 'execve: argv 超限（条数太多）' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 超限日志没说清是哪一侧越界（O1：条数太多那一侧）"; ok=0; }; \
+	grep -q 't22: T22-OK-ARGC-MANY' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 条数超限没有回 -E2BIG（或日志没用到）"; ok=0; }; \
+	grep -q 't22: T22-OK-MKDIRAT' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: mkdirat 的语义/errno 不对（EEXIST / 父不存在）"; ok=0; }; \
+	grep -q 't22: T22-OK-CHDIR' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: chdir/getcwd/相对路径解析不对"; ok=0; }; \
+	grep -q 't22: T22-OK-RENAMEAT2' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: renameat2 的语义/errno 不对"; ok=0; }; \
+	grep -q 't22: T22-OK-UNLINKAT' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: unlinkat 的语义/errno 不对（EISDIR/EROFS/EINVAL）"; ok=0; }; \
+	grep -q 't22: T22-OK-MPROTECT' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: mprotect 没有真的改页权限（子进程写只读页没被 SIGSEGV 打死）"; ok=0; }; \
+	grep -q 'T22-OK-FOR-c' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: shell 的 for 循环不成立（真实 busybox）"; ok=0; }; \
+	grep -q 'T22-OK-WHILE-2' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: shell 的 while + test + 算术不成立（真实 busybox）"; ok=0; }; \
+	grep -q 'T22-OK-IF-THEN' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: shell 的 if/elif 不成立（真实 busybox）"; ok=0; }; \
+	grep -q 'T22-OK-READ-pipe-x' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: `echo x | while read l` 不成立（管道读 + read 内建 + ppoll）"; ok=0; }; \
+	grep -q 'T22-OK-CD-/bin' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: shell 的 cd/pwd（内建 + chdir + getcwd）不成立"; ok=0; }; \
+	grep -q 'T22-OK-SH-TRAP-AFTER' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 真实 busybox 的 trap 不成立（musl 布局信号 + 蹦床）"; ok=0; }; \
+	[ "$$(grep -cE 't22: (MISS|BAD)|T22-BAD' $(BUILD)/run.log)" = "0" ] \
+	  || { echo "  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）"; ok=0; }; \
 	  echo "=== 持久化（V12 的 L3 判据：**重启后数据仍在**）==="; \
 	  grep -q '超块无效' $(BUILD)/run.log || { echo "  ✗ 第 1 趟本应是全新磁盘"; ok=0; }; \
 	  $(QEMU) $(QEMUFLAGS) > $(BUILD)/run2.log 2>&1 & \
