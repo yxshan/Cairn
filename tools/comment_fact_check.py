@@ -7,10 +7,19 @@
 「反引号标识符 + 全部数值字面量」，逐个检查是否仍出现在**新版注释**里；
 把不再出现的列出来给人复核。
 
+⚠️ 还有一条判断纪律（t8 实测）：**若新版比旧版更准，按「改写等价」处理，不要回退** ——
+   例：静态缓冲算式旧注释写 `8×128×2`（过期常量），现行是 `32 × 1024 × 2`；
+   `channel_others_refer` 已改名 `channel_has_writer`，**旧注释才是过期的那一方**。
+
 ⚠️ 这是【复核辅助】，不是门禁。A 区实测：首轮 53 处告警里 14 处是真缺失
 （其余是改写后语义等价、或换到代码里去了）⇒ 信噪比约 1:3，必须人看一眼再决定。
 
-用法：python3 tools/comment_fact_check.py [路径前缀 ...]   （默认全库）
+用法：
+    python3 tools/comment_fact_check.py [--base REV] [路径前缀 ...]
+    --base 省略时，取「加入 docs/v1/注释整改要求.md 的那个提交」为基点
+    （★ 必须给基点：各区都已提交，拿 HEAD 比会得到"没有改动文件"而失效）
+
+⚠️ 只比【注释里的】记号；标识符挪到代码里去了也会被列出来 ⇒ 仍需人看一眼。
 """
 from __future__ import annotations
 
@@ -20,7 +29,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TOKEN_RE = re.compile(r"`([^`\n]{2,60})`|(\b\d[\w.]*\b)")
+# 数值前面不能紧跟字母 / '-' / '.'，否则 M0-13 会拆出 13、S5.3 会拆出 3。
+TOKEN_RE = re.compile(r"`([^`\n]{2,60})`|((?<![\w.\-])\d[\w.]*)")
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*)")
 
 
@@ -38,9 +48,25 @@ def facts(src: str) -> set[str]:
     return out
 
 
+def default_base() -> str:
+    rev = subprocess.run(["git", "log", "--format=%H", "--diff-filter=A", "-1",
+                          "--", "docs/v1/注释整改要求.md"],
+                         cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return rev or "HEAD"
+
+
 def main(argv: list[str]) -> int:
-    paths = argv[1:] or ["src/", "include/", "user/", "test/", "verify/"]
-    changed = subprocess.run(["git", "diff", "--name-only", "HEAD", "--", *paths],
+    args = argv[1:]
+    base = "HEAD"
+    if "--base" in args:
+        i = args.index("--base")
+        base = args[i + 1]
+        del args[i:i + 2]
+    else:
+        base = default_base()
+    paths = args or ["src/", "include/", "user/", "test/", "verify/"]
+    print(f"  基点: {base[:12]}")
+    changed = subprocess.run(["git", "diff", "--name-only", base, "--", *paths],
                              cwd=ROOT, capture_output=True, text=True).stdout.split()
     if not changed:
         print("  没有相对 HEAD 的改动文件")
@@ -49,10 +75,13 @@ def main(argv: list[str]) -> int:
     for rel in changed:
         if Path(rel).suffix not in (".cpp", ".hpp", ".h", ".S"):
             continue
-        old = subprocess.run(["git", "show", f"HEAD:{rel}"], cwd=ROOT,
+        old = subprocess.run(["git", "show", f"{base}:{rel}"], cwd=ROOT,
                              capture_output=True, text=True).stdout
         new = (ROOT / rel).read_text(encoding="utf-8")
-        lost = sorted(f for f in facts(old) - facts(new))
+        new_text = comment_text(new)
+        # ① 去掉反引号再找子串：D 区在 .S 与内核里统一不加反引号，
+        #    若要求带反引号会把 Trap_frame / proc::trap_stack_top 这类整体误报为缺失。
+        lost = sorted(f for f in facts(old) if f.replace("`", "") not in new_text)
         if lost:
             total += len(lost)
             print(f"  {rel}")
