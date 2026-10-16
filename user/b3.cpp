@@ -1,21 +1,21 @@
-/* ★ V14/B3-1 的**独立验收程序**：逐个系统调用验语义，不依赖"代码里写了 case"。
- *
- * 为什么必须有它：busybox 的报告只能说明"某个编号被调到过"，说明不了"语义对不对"。
- * 这里对每个编号都给出**可判别的判据**（返回值、errno、以及数据是否真的流动），
- * 失败时打印 `b3: FAIL <名字>` 并以非零码退出 ⇒ `make test` 的门禁会炸。
- *
- * 覆盖：getpid/getppid/getcwd/set_tid_address/dup/dup3/fcntl/lseek/fstat/ioctl/
- *       clock_gettime/readv/writev/uname/prlimit64/exit_group（子进程）+ Deny 表。
- *
- * ⚠️ 用户程序**不能有 `.bss`**（`user.ld` 的 ASSERT）：所有缓冲都在栈上或显式初始化。 */
-
+/** @brief V14/B3-1 的独立验收程序（@see docs/v1/子代理-v14-B3-任务单.md）：逐个系统调用验语义。
+ * @resp    对每个编号给出可判别的判据（返回值、errno、以及数据是否真的流动），覆盖
+ *          getpid/getppid/getcwd/set_tid_address/dup/dup3/fcntl/lseek/fstat/ioctl/clock_gettime/
+ *          readv/writev/uname/prlimit64/exit_group（子进程）+ Deny 表 + 重定向 + 2>&1（编号源见 @see docs/abi/riscv64-syscalls.tsv）。
+ * @nonresp 不回答"某个编号有没有被调到过"（那是 busybox 的 ENOSYS 报告做的事）：它只回答"语义对不对"。
+ * @onfail  每条判据失败就打一行 `b3: <判据名> = <实测值>  FAIL`，最后以非零码退出 —— make test 的门禁会炸。
+ * @note    为什么必须有它：busybox 的报告只能说明"某个编号被调到过"，说明不了"语义对不对"；
+ *          两者互为交叉证据（busybox 说谁被调到，本程序说语义对不对）。
+ * @warning 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）：所有缓冲都在栈上或显式初始化，
+ *          静态数组一律用非零初值（例如 `{ ' ' }`）以便落到 `.data`。
+ * @see     docs/v1/子代理-v14-实现说明.md */
 #include "sys.hpp"
 
 namespace {
 
-/* ★ 报告一律走 **stderr（fd 2）**：本程序有一段要把 fd 1 重定向进管道
- *   （验 `dup3` + "fd 1 是真表项"），若判据也写 fd 1，那几行会跟着进管道 ——
- *   实测现象是"日志在这里整段消失"，很难与"挂住"区分。 */
+// 报告一律走 stderr（fd 2）：本程序有一段要把 fd 1 重定向进管道（验 dup3 与"fd 1 是真表项"），
+// 若判据也写 fd 1，那几行会跟着进管道 —— 实测现象是"日志在这里整段消失"，很难与"挂住"区分。
+// 所以 es/en 的 fd 写死为 2；这也顺带让管道里收到的字节能单独判（对照那几条 2>&1 判据）。
 void es(const char* s) noexcept
 {
     u64 n = 0;
@@ -34,12 +34,12 @@ void en(u64 v) noexcept
     while (t > 0) { buf[k++] = tmp[--t]; }
     (void)usr::sys3(usr::Nr_write, 2, reinterpret_cast<u64>(buf), k);
 }
-
-/* ⚠️ 初值**故意非零**：`int g_fail = 0;` 是零初始化 ⇒ 落 `.bss`，而用户程序不能有
- * `.bss`（`user.ld` 的 ASSERT；装载器只按 PT_LOAD 的 memsz 清零，链接脚本要求
- * SIZEOF(.bss)==0 好让"没有隐藏依赖"这条可判别）。`_start` 一进来就把它复位成 0。 */
+// 失败计数（最终也当退出码），初值故意非零。
+// 为什么必须非零：`int g_fail = 0;` 是零初始化，因此会落 `.bss`，而用户程序不能有 `.bss`
+// （`user.ld` 的 ASSERT：装载器只按 PT_LOAD 的 memsz 清零，链接脚本要求 SIZEOF(.bss)==0，
+// 好让"没有隐藏依赖"这条可判别）。代价是初值会被当成"已有失败"，所以 `_start` 一进来就把它复位成 0。
 int g_fail = -1;
-
+// @brief 打印一条判据（`b3: <名字> = <实测值>  OK/FAIL`）；@post 失败时 `g_fail` 加一，退出码由它决定。
 void report(const char* what, bool ok, i64 got) noexcept
 {
     es("b3: ");
@@ -49,7 +49,7 @@ void report(const char* what, bool ok, i64 got) noexcept
     es(ok ? "  OK\n" : "  FAIL\n");
     if (!ok) { ++g_fail; }
 }
-
+// @brief 从字节流里读小端的 u32 / u64（直接调 syscall 时没有 libc 的 helper）。
 [[nodiscard]] u32 rd32(const u8* p) noexcept
 {
     return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) |
@@ -61,14 +61,14 @@ void report(const char* what, bool ok, i64 got) noexcept
     for (int i = 7; i >= 0; --i) { v = (v << 8) | p[i]; }
     return v;
 }
-
+// Iovec：`readv`/`writev` 的散列表项（base/len 各 8 字节，与内核收到的布局一致）。
 struct Iovec { u64 base; u64 len; };
 
-/* 跑 `busybox sh -c <脚本>`，把它的 stdout 收进 buf，返回字节数（0 = 管道里没有东西）。
- *
- * 为什么要捕获：fd 1 与 fd 2 都是控制台，`2>&1` 成功与失败在串口上长得一样；
- * 只有把 sh 的 stdout 换成管道，才能用"管道里有没有字节"来判别。
- * 管道的 read 在本内核是"空就回 0"而不是阻塞，所以这里用 WNOHANG 轮询 + 让出。 */
+// @brief 跑 `busybox sh -c <脚本>`，把它的 stdout 收进 `buf`；@return 读到的字节数（0 = 管道里没有东西）。
+// @pre   `cap` 要留出结尾 NUL 的位置（函数内部会写 `buf[n] = 0`）。
+// 为什么要捕获：fd 1 与 fd 2 都是控制台，`2>&1` 成功与失败在串口上长得一样；
+// 只有把 sh 的 stdout 换成管道，才能用"管道里有没有字节"来判别。
+// @note  管道的 read 在本内核是"空就回 0"而不是阻塞，所以这里用 WNOHANG 轮询 + 让出重试。
 [[nodiscard]] u64 capture_sh(const char* script, char* buf, u64 cap) noexcept
 {
     u32 pfd[2] = { 0, 0 };
@@ -116,20 +116,20 @@ struct Iovec { u64 base; u64 len; };
     buf[n] = 0;
     return n;
 }
-
-/* 跑一个 busybox **applet**：`busybox <a1> [a2] [a3]`，返回退出码；负 = 被信号杀死。
- *
- * ⚠️ 为什么不用 `busybox sh -c '…'`：busybox 的 `sh` 把 `rm`/`sleep` 当**外部命令**，
- *   按 PATH 找 `/bin/rm` —— 而我们的 initramfs 里只有 `/bin/busybox`（没有 applet 的别名
- *   条目，也没有符号链接）⇒ `sh: rm: not found`（exit 127）。
- *   直接按 applet 名分派才是"真的跑到那个 applet"，也是 t8 探针用的形式。 */
+// 为什么不用 `busybox sh -c '…'` 来跑 applet：busybox 的 `sh` 把 `rm`/`sleep` 当外部命令，
+// 按 PATH 找 `/bin/rm` —— 而我们的 initramfs 里只有 `/bin/busybox`（没有 applet 的别名条目，
+// 也没有符号链接），于是只会得到 `sh: rm: not found`（exit 127）。
+// 直接按 applet 名分派才是"真的跑到那个 applet"，也是 t8 探针用的形式（@see docs/v1/子代理-t8-独立验证.md）。
+// @brief 跑 `busybox <a1> [a2] [a3]`；@return 退出码；负值 = 被信号杀死（-信号号）。
+// @pre   三个参数按序截到 63 字节；参数放静态缓冲（用户程序不能有 .bss，静态数组一律非零初值）。
+// @warning 退出码本身不可全信：范围外的 applet 可能"假成功"（F6 有留档，@see docs/v1/子代理-t10-修复说明.md）。
 [[nodiscard]] i64 run_busybox_applet(const char* a1, const char* a2, const char* a3) noexcept
 {
     const i64 kid = usr::sys0(usr::Nr_clone);
     if (kid < 0) { return -1; }
     if (kid == 0) {
         static char b0[] = "busybox";
-        static char buf[4][64] = { { ' ' }, { ' ' }, { ' ' }, { ' ' } };  // 非零初值 ⇒ .data
+        static char buf[4][64] = { { ' ' }, { ' ' }, { ' ' }, { ' ' } };  // 非零初值，落到 .data（不能有 .bss）
         const char* src[3] = { a1, a2, a3 };
         static char* av[5] = { b0, nullptr, nullptr, nullptr, nullptr };
         unsigned n = 1;
@@ -152,43 +152,43 @@ struct Iovec { u64 base; u64 len; };
 }
 
 } // namespace
-
+// @brief 入口：按编号逐个跑判据，全部通过才以 0 退出（失败计数在 `g_fail` 里，非 0 即失败）。
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
     g_fail = 0;
     es("b3: syscall 语义验收开始\n");
-
-    /* ---- ① getpid / getppid ---- */
+// 下面每一节对应一组编号；每节的判据都自带"能失败"的期望值（失败行会被 make test 的门禁抓到）。
+    // ---- ① getpid / getppid：两个都要 > 0，且 pid 与后面的 set_tid_address 必须一致 ----
     const i64 pid  = usr::sys0(usr::Nr_getpid);
     const i64 ppid = usr::sys0(usr::Nr_getppid);
     report("getpid > 0", pid > 0, pid);
     report("getppid > 0", ppid > 0, ppid);
 
-    /* ---- ② set_tid_address：**必须返回 tid（不是 0）** ---- */
+    // ---- ② set_tid_address：必须返回 tid（不是 0）----
     const i64 tid = usr::sys1(usr::Nr_set_tid_address, 0);
     report("set_tid_address == getpid", tid == pid, tid);
 
-    /* ---- ③ getcwd ---- */
+    // ---- ③ getcwd：要填出 "/"，且首字节就是 '/'（写坏指针/漏写 NUL 都会在这里露出来）----
     char cwd[8] = {};
     const i64 gc = usr::sys2(usr::Nr_getcwd, reinterpret_cast<u64>(cwd), sizeof(cwd));
     report("getcwd -> \"/\"", gc > 0 && cwd[0] == '/' && cwd[1] == 0, gc);
 
-    /* ---- ④ ioctl：白名单内成功、白名单外 -ENOTTY（三态可判别） ---- */
+    // ---- ④ ioctl：三态可判别 —— 白名单内回 0、白名单外回 -ENOTTY ----
     u8 term[64] = {};
     const i64 io1 = usr::sys3(usr::Nr_ioctl, 1, usr::TCGETS, reinterpret_cast<u64>(term));
     report("ioctl(fd1,TCGETS) == 0", io1 == 0, io1);
     const i64 io2 = usr::sys3(usr::Nr_ioctl, 1, 0xDEAD'BEEFull, 0);
     report("ioctl(未知) == -ENOTTY", io2 == -25, io2);
 
-    /* ---- ⑤ clock_gettime ---- */
+    // ---- ⑤ clock_gettime：回 0，且 tv_nsec 必须 < 1e9（否则是拿 tick 当纳秒）----
     u8 ts[16] = {};
     const i64 cg = usr::sys2(usr::Nr_clock_gettime, 1 /*MONOTONIC*/, reinterpret_cast<u64>(ts));
     report("clock_gettime == 0", cg == 0, cg);
     report("clock_gettime 纳秒 < 1e9", rd64(ts + 8) < 1000000000ull,
            static_cast<i64>(rd64(ts + 8)));
 
-    /* ---- ⑥ uname（合成视图） ---- */
+    // ---- ⑥ uname：合成视图 —— sysname/machine 必须是 "Linux"/"riscv64"（偏移按 65 字节一项算）----
     char uts[390] = {};
     const i64 un = usr::sys1(usr::Nr_uname, reinterpret_cast<u64>(uts));
     report("uname == 0", un == 0, un);
@@ -196,7 +196,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("uname.machine == \"riscv64\"",
            uts[4 * 65 + 0] == 'r' && uts[4 * 65 + 1] == 'i' && uts[4 * 65 + 6] == '4', 0);
 
-    /* ---- ⑦ prlimit64：只读查询 ---- */
+    // ---- ⑦ prlimit64：只读查询回 0 且 cur == Max_fds(32)；想改（new != 0）必须回 -EPERM（@see docs/abi/riscv64-syscalls.tsv）----
     u8 rl[16] = {};
     const i64 pl = usr::sys4(usr::Nr_prlimit64, 0, 7 /*NOFILE*/, 0, reinterpret_cast<u64>(rl));
     report("prlimit64(NOFILE) == 0", pl == 0, pl);
@@ -204,21 +204,21 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 pl2 = usr::sys4(usr::Nr_prlimit64, 0, 3, 1, 0);
     report("prlimit64(new != 0) == -EPERM", pl2 == -1, pl2);
 
-    /* ---- ⑧ Deny 表 → -EPERM（不是 ENOSYS） ---- */
+    // ---- ⑧ Deny 表：范围外的编号必须回 -EPERM（而不是 -ENOSYS）—— 三态要分得开 ----
     const i64 su = usr::sys1(usr::Nr_setuid, 0);
     report("setuid(0) == -EPERM", su == -1, su);
     const i64 um = usr::sys1(usr::Nr_umask, 0o022);
     report("umask(022) == -EPERM", um == -1, um);
 
-    /* ---- ⑨ 未知编号 → -ENOSYS（这条**必须**保持，libc 的降级路径依赖它） ---- */
+    // ---- ⑨ 未知编号必须回 -ENOSYS：这条必须保持，libc 的降级路径依赖它 ----
     const i64 eno = usr::sys0(9999);
     report("未知编号 == -ENOSYS", eno == -38, eno);
 
-    /* ---- ⑩ 文件：open/fstat/lseek/fcntl/readv ---- */
+    // ---- ⑩ 文件面：open/fstat/lseek/fcntl/readv 一起验（大小、模式位、偏移三处都要对上）----
     const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                              reinterpret_cast<u64>("/hello.txt"), 0, 0);
     report("openat(/hello.txt) >= 3", fd >= 3, fd);
-
+// fstat 的两个字段按固定偏移读（st_size@48、st_mode@16）：偏移错了读到的就是相邻字段的字节。
     u8 st[128] = {};
     const i64 fs = usr::sys2(usr::Nr_fstat, static_cast<u64>(fd), reinterpret_cast<u64>(st));
     report("fstat == 0", fs == 0, fs);
@@ -235,7 +235,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 gf = usr::sys3(usr::Nr_fcntl, static_cast<u64>(fd), 1 /*F_GETFD*/, 0);
     report("fcntl(F_GETFD) == 0", gf == 0, gf);
 
-    /* readv：两个 iovec 从偏移 6 读到结尾 => "from the initramfs\n" 共 19 字节 */
+    // readv：两个 iovec 从偏移 6 读到底，合计 19 字节（"from the initramfs\n"）----
     char v1[7] = {};
     char v2[16] = {};
     Iovec iovs[2] = { { reinterpret_cast<u64>(v1), 6 }, { reinterpret_cast<u64>(v2), 16 } };
@@ -243,7 +243,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("readv 累计 19", rv == 19, rv);
     report("readv 第 1 段是 \"from t\"", v1[0] == 'f' && v1[1] == 'r' && v1[5] == 't', 0);
 
-    /* ---- ⑪ dup / dup3：**fd 1 成为真表项**（重定向的基础） ---- */
+    // ---- ⑪ dup / dup3：dup 必须给不同的 fd；dup3 接到 fd 1 之后，写 1 必须进管道 ----
     const i64 d1 = usr::sys1(usr::Nr_dup, static_cast<u64>(fd));
     report("dup >= 3", d1 >= 3, d1);
     report("dup 是**不同**的 fd", d1 != fd, d1);
@@ -252,26 +252,26 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 p2 = usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pfd), 0);
     report("pipe2 == 0", p2 == 0, p2);
     const i64 d3 = usr::sys3(usr::Nr_dup3, static_cast<u64>(pfd[1]), 1, 0);
-    /* 现在 fd 1 是管道的写端 ⇒ 写 1 必须**进管道**，而不是上控制台。 */
+    // fd 1 此时是管道的写端：写 1 必须进管道，而不是上控制台。
     const char msg[] = "redirected-to-pipe";
     const i64 w1 = (d3 == 1)
         ? usr::sys3(usr::Nr_write, 1, reinterpret_cast<u64>(msg), sizeof(msg) - 1) : -99;
     char rbuf[32] = {};
     const i64 rr = (d3 == 1)
         ? usr::sys3(usr::Nr_read, static_cast<u64>(pfd[0]), reinterpret_cast<u64>(rbuf), 31) : -99;
-    const i64 cl1 = usr::sys1(usr::Nr_close, 1);   // 关掉 fd1 ⇒ 回到控制台（判据也在这一条上）
+    const i64 cl1 = usr::sys1(usr::Nr_close, 1);   // 关掉 fd1 就回到控制台（判据也在这一条上）
     report("dup3(pipe_w, 1) == 1", d3 == 1, d3);
     report("close(1) == 0（0/1/2 也是合法 fd）", cl1 == 0, cl1);
     report("write(fd1) 走了管道", w1 == static_cast<i64>(sizeof(msg) - 1), w1);
     report("从管道读回同样字节数", rr == static_cast<i64>(sizeof(msg) - 1), rr);
     report("管道内容与写入一致", rbuf[0] == 'r' && rbuf[9] == 'd', 0);
 
-    /* ---- ★ t13/G2：fd 0/1/2 必须是**真表项**（shell 的 `2>&1` 就是 `dup3(1,2)`） ---- */
+    // ---- t13/G2：fd 0/1/2 必须是真表项（shell 的 `2>&1` 就是 dup3(1,2)；@see docs/v1/子代理-t13-修复说明.md）----
     const i64 w_bad = usr::sys3(usr::Nr_write, 1, reinterpret_cast<u64>(msg), 1);
     report("close(1) 之后 write(1) == -EBADF（没有串口回落）", w_bad == -9, w_bad);
     const i64 d21 = usr::sys3(usr::Nr_dup3, 2, 1, 0);        // 把标准输出接回控制台
     report("dup3(2,1) == 1（把标准输出接回控制台）", d21 == 1, d21);
-    const i64 d12 = usr::sys3(usr::Nr_dup3, 1, 2, 0);        // **就是 shell 的 `2>&1`**
+    const i64 d12 = usr::sys3(usr::Nr_dup3, 1, 2, 0);        // 就是 shell 的 `2>&1`
     report("dup3(1,2) == 2（shell 的 2>&1）", d12 == 2, d12);
     char zbuf[4] = {};
     const i64 r0 = usr::sys3(usr::Nr_read, 0, reinterpret_cast<u64>(zbuf), 4);
@@ -279,7 +279,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 gf1 = usr::sys3(usr::Nr_fcntl, 1, 1 /*F_GETFD*/, 0);
     report("fcntl(1, F_GETFD) == 0（fd 1 是真表项）", gf1 == 0, gf1);
 
-    /* writev：两段一起写回控制台（这里 fd1 已恢复成控制台） */
+    // writev：两段一起写回控制台（此处 fd 1 已经恢复成控制台）。
     char wv1[6] = { 'w', 'r', 'i', 't', 'e', 'v' };
     char wv2[8] = { '-', 't', 'w', 'o', '\n', 0, 0, 0 };
     Iovec wio[2] = { { reinterpret_cast<u64>(wv1), 6 }, { reinterpret_cast<u64>(wv2), 5 } };
@@ -293,7 +293,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("四个 fd 全部 close 成功", c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0,
            c1 + c2 + c3 + c4);
 
-    /* ---- ㉑ F3（t8）：`dup`/`dup3` 必须**共享文件偏移**（POSIX：共享打开文件描述） ---- */
+    // ---- ㉑ F3（t8）：dup/dup3 必须共享文件偏移（POSIX：共享同一个打开文件描述；@see docs/v1/子代理-t8-独立验证.md）----
     {
         const i64 f = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                 reinterpret_cast<u64>("/hello.txt"), 0, 0);
@@ -306,7 +306,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                                  reinterpret_cast<u64>(b), 1);        // 必须从偏移 3 读
         report("dup 共享文件偏移（第二个 fd 从偏移 3 读到 'l'）",
                r1 == 3 && d >= 3 && r2 == 1 && b[0] == 'l', r2);
-        /* lseek 也要共享：在 dup 出来的 fd 上 SEEK_END，原 fd 跟着变 */
+        // lseek 也要共享：在 dup 出来的 fd 上 SEEK_END，原 fd 的 SEEK_CUR 应当跟着变到 25。
         (void)usr::sys3(usr::Nr_lseek, static_cast<u64>(d), 0, 2);
         const i64 pos = usr::sys3(usr::Nr_lseek, static_cast<u64>(f), 0, 1);
         report("dup 共享偏移（一边 lseek(END)，另一边 SEEK_CUR 也到 25）", pos == 25, pos);
@@ -314,9 +314,9 @@ extern "C" void _start(long argc, char** argv) noexcept
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(d));
     }
 
-    /* ---- ㉒ F4（t8）：`wait4` 必须读 pid 与 options ---- */
+    // ---- ㉒ F4（t8）：wait4 必须真的用 pid 与 options（@see docs/v1/子代理-t8-独立验证.md）----
     {
-        /* WNOHANG 在没有僵尸时**不得阻塞**，回 0 */
+        // WNOHANG 在没有僵尸时不得阻塞：应当立刻回 0。
         const i64 k1 = usr::sys0(usr::Nr_clone);
         if (k1 == 0) { for (int i = 0; i < 40; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }
                        (void)usr::sys1(usr::Nr_exit, 0); for (;;) { } }
@@ -324,29 +324,29 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 w0 = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
                                  reinterpret_cast<u64>(&st), 1 /*WNOHANG*/, 0);
         report("wait4(存在的子进程, WNOHANG) 未阻塞且回 0", w0 == 0, w0);
-        /* ★ t11：`a2` 的其它位要能被**日志**看见（t8 的 F4 requiredFix 后半句） */
+        // t11 追加：a2 的其它位（WUNTRACED）也要能在内核日志里看见（@see docs/v1/子代理-t11-关闭确认.md）。
         u64 st2 = 0;
         const i64 w0b = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
                                   reinterpret_cast<u64>(&st2), 3 /*WNOHANG|WUNTRACED*/, 0);
         report("wait4(WNOHANG|WUNTRACED) 同样不阻塞（内核日志登记 options）", w0b == 0, w0b);
-        /* 不存在的 pid ⇒ -ECHILD（Linux 语义），而不是"随便收一个" */
+        // 不存在的 pid 必须回 -ECHILD（Linux 语义），而不是"随便收一个"。
         const i64 w1 = usr::sys4(usr::Nr_wait4, 9999, reinterpret_cast<u64>(&st), 1, 0);
         report("wait4(9999) == -ECHILD（按 pid 过滤）", w1 == -10, w1);
-        /* 指定 pid 的阻塞式收尸仍然可用 */
+        // 指定 pid 的阻塞式收尸仍然可用：同一段把两条路径都钉住。
         const i64 w2 = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
                                  reinterpret_cast<u64>(&st), 0, 0);
         report("wait4(成立的 pid) 收尸成功且状态为 0", w2 == k1 && ((st >> 8) & 0xFF) == 0, w2);
     }
 
-    /* ---- ㉓ F5（t8）：`openat` 必须读 flags ⇒ 写意图在只读 fs 上回 -EROFS ---- */
+    // ---- ㉓ F5（t8）：openat 必须读 flags（@see docs/v1/子代理-t8-独立验证.md）----
     {
         const i64 w1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 1 /*O_WRONLY*/, 0);
         report("openat(已存在文件, O_WRONLY) == -EROFS（不返回只读 fd）", w1 == -30, w1);
-        /* 契约变更（第二波）：文件系统不再只读，所以"O_CREAT 必须回 EROFS"这条断言
-         * 已经不成立 —— 它断的是"fs 只读"这个限制，而限制是被有意去掉的
-         * （理由与净效果参见 docs/v1/子代理-t16-实现说明.md 第 6 节）。
-         * 换成三条更强的：新建必须成功、内容写得进读得出、只读边界改由归档条目承担。 */
+        // 契约变更（第二波）：fs 不再只读，所以"O_CREAT 必须回 EROFS"这条断言已经不成立 ——
+// 它断的是"fs 只读"这个限制，而那个限制是被有意去掉的
+// （理由与净效果见 @see docs/v1/子代理-t16-实现说明.md 第 6 节）。
+// 换成三条更强的：新建必须成功、内容写得进读得出、只读边界改由归档条目承担。
         const i64 w2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/v14v-new"),
                                  0x40 | 0x200 | 1 /*O_CREAT|O_TRUNC|O_WRONLY*/, 0o644);
@@ -367,9 +367,9 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
         const i64 w4 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/bin/echo"), 1 /*O_WRONLY*/, 0);
-        /* 两道边界要分清：`/bin` 不在起点目录里，走到它只能拿到派生的目录能力，
-         * 那里面没有 `Write`，所以先撞权利（-EACCES）；只读存储那道边界由上面 w1
-         * 承担（`/hello.txt` 在起点目录里、持有 `Write`，于是撞的是 -EROFS）。 */
+        // 两道边界要分清：/bin 不在起点目录里，走到它只能拿到派生的目录能力，
+// 那里面没有 Write，所以先撞权利（-EACCES）；只读存储那道边界由上面 w1 承担
+// （/hello.txt 在起点目录里、持有 Write，于是撞的是 -EROFS）。
         report("子目录里的文件先撞权利（/bin/echo, O_WRONLY 回 -EACCES）", w4 == -13, w4);
         const i64 w5 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/bin/nf"), 0x40 | 1, 0o644);
@@ -379,19 +379,19 @@ extern "C" void _start(long argc, char** argv) noexcept
         report("openat(O_TRUNC) == -EROFS", w3 == -30, w3);
     }
 
-    /* ---- ㉔ F6（t8）：**范围外 applet 的退出码不能当判据** ---- */
+    // ---- ㉔ F6（t8）：范围外 applet 的退出码不能当判据（@see docs/v1/子代理-t10-修复说明.md §F6）----
     {
-        /* `rm -rf`（带 -f ⇒ 不走交互提示）会真的去调 unlinkat(35) ⇒ 必须失败 */
+        // rm -rf（带 -f，不走交互提示）会真的去调 unlinkat(35)，所以它必须失败（退出码非 0）。
         const i64 rf = run_busybox_applet("rm", "-rf", "/bin");
         report("busybox rm -rf /bin 非 0 退出（unlinkat 范围外 ⇒ 真失败）",
                rf != 0, rf);
-        /* 而"东西真的还在"才是**能抓到**的判据（退出码可能被 applet 自己的提示吃掉） */
+        // 而"东西真的还在"才是能抓到的判据（退出码可能被 applet 自己的提示吃掉）。
         const i64 still = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                     reinterpret_cast<u64>("/bin/echo"), 0, 0);
         report("rm -rf 之后 /bin/echo 仍然打得开（只读 fs 未被删）", still >= 3, still);
         if (still >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(still)); }
-        /* 反例留档：`rm -r`（无 -f）会先撞 faccessat(48)=ENOSYS，然后在交互提示上读到
-         * EOF（默认 "no"）⇒ **exit 0**。只看退出码的门禁会假通过 —— 这一行就是证据。 */
+        // 反例留档：rm -r（无 -f）会先撞 faccessat(48)=ENOSYS，然后在交互提示上读到
+// EOF（默认 "no"），于是 exit 0 —— 只看退出码的门禁会假通过，这一行就是证据。
         const i64 r = run_busybox_applet("rm", "-r", "/bin");
         es("b3: INFO busybox rm -r /bin（无 -f）的退出码 = ");
         en(r);
@@ -402,11 +402,11 @@ extern "C" void _start(long argc, char** argv) noexcept
         if (still2 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(still2)); }
     }
 
-    /* ---- ㉕ F8（t8）：`busybox sleep 1` 必须**真的睡**（墙钟判据） ----
-     *
-     * ⚠️ 判据要**减去一次 exec 的固有开销**：在 QEMU/TCG 上装载 1 MiB 的 busybox +
-     *    musl 起动本身就要若干秒墙上时间。只量"sleep 前后"会把 exec 的耗时算成"睡了"。
-     *    所以先量一次同构的 applet（`uname -m`，不睡），再量 `sleep 1`，比差值。 */
+    // ---- ㉕ F8（t8）：busybox sleep 1 必须真的睡（墙钟判据，@see docs/v1/子代理-t8-独立验证.md）----
+// 判据要减去一次 exec 的固有开销：在 QEMU/TCG 上装载 1 MiB 的 busybox + musl 起动本身
+// 就要若干秒墙上时间，所以只量"sleep 前后"会把 exec 的耗时也算成"睡过了"。
+// 做法：先量一次同构的 applet（uname -m，不睡）当基线，再量 sleep 1，比差值 ——
+// 差 >= 1 秒才算真的睡了（退出码那一半单独判，不看它也会漏掉"假成功"）。
     {
         u8 a0[16] = {};
         u8 a1[16] = {};
@@ -428,7 +428,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         report("busybox sleep 1 退出码为 0（实现后不再是假成功）", rc == 0, rc);
     }
 
-    /* ---- ⑫ exit_group：在**子进程**里走一次（单线程 ⇒ 与 exit 同义） ---- */
+    // ---- ⑫ exit_group：在子进程里走一次（单线程下与 exit 同义），退出码 42 要穿过 wait 收尸传回 ----
     const i64 kid = usr::sys0(usr::Nr_clone);
     if (kid == 0) {
         es("b3: child -> exit_group(42)\n");
@@ -440,7 +440,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&status), 0, 0);
     report("exit_group(42) 穿过 wait4", ((status >> 8) & 0xFF) == 42, static_cast<i64>((status >> 8) & 0xFF));
 
-    /* ---- ---- H1：F_DUPFD_CLOEXEC（busybox 的 shell 保存 fd 时用它）---- */
+    // ---- H1：F_DUPFD_CLOEXEC（busybox 的 shell 保存 fd 时用它）----
     {
         const i64 d1030 = usr::sys3(usr::Nr_fcntl, 1, 1030 /*F_DUPFD_CLOEXEC*/, 10);
         report("H1-fcntl F_DUPFD_CLOEXEC 返回 >=10 的 fd", d1030 >= 10, d1030);
@@ -449,14 +449,14 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 d0 = usr::sys3(usr::Nr_fcntl, 1, 0 /*F_DUPFD*/, 14);
         const i64 g0 = (d0 >= 3) ? usr::sys3(usr::Nr_fcntl, static_cast<u64>(d0), 1, 0) : -1;
         report("H1-F_DUPFD 的新 fd 不带 FD_CLOEXEC（对照）", g0 == 0, g0);
-        /* 未实现的命令必须回 EINVAL，并在日志里可见（内核会打一行 fcntl: …） */
+        // 未实现的 fcntl 命令必须回 -EINVAL，并在内核日志里留一行（fcntl: …）便于定位。
         const i64 bad = usr::sys3(usr::Nr_fcntl, 1, 0x7ff, 0);
         report("H1-未实现的 fcntl 命令回 EINVAL", bad == -22, bad);
         if (d1030 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(d1030)); }
         if (d0 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(d0)); }
     }
 
-    /* ---- ---- H1 的验收：嵌套 shell 的 `2>&1` 也要真的工作 ---- */
+    // ---- H1 的验收：嵌套 shell 的 `2>&1` 也要真的工作（外层 sh 把 fd 交给内层 sh）----
     {
         static char c1[512] = { ' ' };
         const u64 n1 = capture_sh("ls /nosuchfile 2>&1", c1, sizeof(c1));
@@ -464,9 +464,9 @@ extern "C" void _start(long argc, char** argv) noexcept
         static char c2[512] = { ' ' };
         const u64 n2 = capture_sh("busybox sh -c \"ls /nosuchfile 2>&1\"", c2, sizeof(c2));
         report("H1-嵌套 2>&1 送进管道", n2 >= 1, static_cast<i64>(n2));
-        /* 对照要用落点确定的写法：busybox 的 `ls` 出错信息会落进 stdout，
-         * 拿它当"没有 2>&1 就该为空"的对照是错的（上一轮复核就踩了这个）。
-         * `echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2 上，落点是确定的。 */
+        // 对照要用落点确定的写法：busybox 的 ls 出错信息会落进 stdout，
+// 拿它当"没有 2>&1 就该为空"的对照是错的（上一轮复核就踩了这个）。
+// `echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2 上，落点是确定的。
         static char c3[512] = { ' ' };
         const u64 n3 = capture_sh("busybox sh -c \"echo ERR 1>&2\"", c3, sizeof(c3));
         report("H1-嵌套对照（显式 stderr，无 2>&1）管道为空", n3 == 0, static_cast<i64>(n3));
@@ -478,8 +478,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         es("，嵌套对照 = "); en(static_cast<i64>(n3)); es("\n");
     }
 
-    /* ---- ㉖ ★ t13/G5：`FD_CLOEXEC` 必须在 `execve` 时兑现 ----
-     * 判据由**被 exec 出来的新映像**（`/bin/cloexec`）给出：它查 fd 9 必须已经没了。 */
+    // ---- ㉖ t13/G5：FD_CLOEXEC 必须在 execve 时兑现（@see docs/v1/子代理-t13-修复说明.md）----
+// 判据由被 exec 出来的新映像（/bin/cloexec）给出：它查 fd 9 必须已经没了。
     {
         const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 0, 0);
@@ -499,7 +499,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                d9 == 9 && ((st >> 8) & 0xFF) == 0, static_cast<i64>((st >> 8) & 0xFF));
         if (fd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); }
     }
-
+// 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— make test 的 grep 与退出码都会红。
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);
