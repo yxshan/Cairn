@@ -22,9 +22,9 @@ namespace kernel::cap {
 
 namespace {
 
-/* 唯一命名的所有者：内部链接 + constinit，只能经 boot_space() 取用。
- * 为什么要 constinit 而不是运行期初始化：引导期就会往这里铸造初始能力，
- * 任何「先构造再使用」的顺序假设都会在引导路径上出问题。 */
+//  唯一命名的所有者：内部链接 + constinit，只能经 boot_space() 取用。
+// 为什么要 constinit 而不是运行期初始化：引导期就会往这里铸造初始能力，
+// 任何「先构造再使用」的顺序假设都会在引导路径上出问题。
 constinit Space g_boot_space{};
 
 } // namespace
@@ -51,21 +51,21 @@ Slot Space::new_slot(Kind k, lib::u64 object, lib::u16 rights, lib::u8 generic) 
 
 lib::Optional<lib::Slot_id> Space::install(Slot s) noexcept { return install_from(s, lib::Slot_id{}); }
 
-/* 装填的实现在这里，派生也走它：空槽位扫描 + 代数沿用。
- * 之所以让派生复用同一条路径：派生与装填唯一的差别只是「记录来源」，
- * 分成两份实现迟早会让某一份漏掉代数沿用。 */
+//  装填的实现在这里，派生也走它：空槽位扫描 + 代数沿用。
+// 之所以让派生复用同一条路径：派生与装填唯一的差别只是「记录来源」，
+// 分成两份实现迟早会让某一份漏掉代数沿用。
 lib::Optional<lib::Slot_id> Space::install_from(Slot s, lib::Slot_id src) noexcept
 {
     // 从前往后找第一个空槽位：低编号留给引导期铸造的能力，fd 的编号也稳定。
     for (lib::usize i = 0; i < Slot_count; ++i) {
         if (slots_[i].live) { continue; }
 
-        /* 保留原来的代数：释放时它已递增，重用时必须沿用，
-         * 否则旧的 Slot_id 会重新变得有效（重放）。 */
+        //  保留原来的代数：释放时它已递增，重用时必须沿用，
+        // 否则旧的 Slot_id 会重新变得有效（重放）。
         const lib::u16 gen = slots_[i].gen;
 
-        /* 「是否有来源」必须同时看下标与代数：铸造时两者都是 0。
-         * 只看下标的话，编号为 0 的槽位会被误判成「无来源」。 */
+        //  「是否有来源」必须同时看下标与代数：铸造时两者都是 0。
+        // 只看下标的话，编号为 0 的槽位会被误判成「无来源」。
         const bool is_derived = (src.index != 0) || (src.gen != 0);
         slots_[i]        = s;
         slots_[i].gen    = gen;
@@ -86,9 +86,9 @@ void Space::clear() noexcept
     for (usize i = 0; i < Slot_count; ++i) { slots_[i] = Slot{}; }
 }
 
-/* 运行期可用性判定。之所以要在 usable 之外再开一个裸入口：
- * fd 是能力的视图，中间隔了一层间接，编译期的检查被擦掉了，
- * 那一层必须自己再做一次运行期检查，而它手里只有编号没有 Cap 对象。 */
+//  运行期可用性判定。之所以要在 usable 之外再开一个裸入口：
+// fd 是能力的视图，中间隔了一层间接，编译期的检查被擦掉了，
+// 那一层必须自己再做一次运行期检查，而它手里只有编号没有 Cap 对象。
 bool Space::usable_raw(lib::Slot_id id, Kind k, lib::u16 rights, lib::u8 generic) const noexcept
 {
     return usable(id, k, rights, generic);
@@ -105,8 +105,8 @@ lib::Optional<lib::Slot_id> Space::duplicate_slot(lib::Slot_id src) noexcept
     return install_from(s, src);
 }
 
-/* 按内容装填 —— 跨进程传递能力只能走这条路：
- * 槽位号只在自己进程的能力空间里有意义，所以消息里带的是内容，不是编号。 */
+//  按内容装填 —— 跨进程传递能力只能走这条路：
+// 槽位号只在自己进程的能力空间里有意义，所以消息里带的是内容，不是编号。
 lib::Optional<lib::Slot_id>
 Space::install_contents(Kind k, lib::u64 object, lib::u16 rights, lib::u8 generic) noexcept
 {
@@ -114,8 +114,8 @@ Space::install_contents(Kind k, lib::u64 object, lib::u16 rights, lib::u8 generi
     s.kind = k;
     s.object = object;
     s.rights = rights;
-    /* 先与通用层的全集求交再落盘：消息来自别的进程，它可能送一个越界的掩码过来，
-     * 直接照抄等于让对端决定我们这边的权利宽度。 */
+    //  先与通用层的全集求交再落盘：消息来自别的进程，它可能送一个越界的掩码过来，
+    // 直接照抄等于让对端决定我们这边的权利宽度。
     s.generic = static_cast<lib::u8>(generic & lib::GAll.mask);
     return install(s);
 }
@@ -156,8 +156,8 @@ bool Space::is_live(usize index) const noexcept
     return slots_[index].live;
 }
 
-/* 逐字写一个槽位：下标与代数都按参数来（只给继承用，它要的是一个镜像，
- * 而不是「新装一个能力」—— 所以这里不做代数递增，也不做空槽位搜索）。 */
+//  逐字写一个槽位：下标与代数都按参数来（只给继承用，它要的是一个镜像，
+// 而不是「新装一个能力」—— 所以这里不做代数递增，也不做空槽位搜索）。
 void Space::put_at(usize index, Slot s) noexcept
 {
     if (index >= Slot_count) { return; }
@@ -183,11 +183,11 @@ Space::Inherit_stat Space::inherit_into(Space& dst) const noexcept
         if (dst.slot_gen(i) != 0 && dst.is_live(i)) { ++st.blocked; continue; }
 
         Slot copy = s;
-        /* 只衰减不提升：掩码原样搬，且与通用层全集求交，
-         * 保证继承这条路径同样不可能把权利放宽。 */
+        //  只衰减不提升：掩码原样搬，且与通用层全集求交，
+        // 保证继承这条路径同样不可能把权利放宽。
         copy.generic = static_cast<lib::u8>(s.generic & lib::GAll.mask);
-        /* 代数是 Slot_id 的一半，必须连它一起搬：子进程的 fd 表里存的是父进程
-         * 的槽位号，代数不同就等于号作废（dup/dup3 一律 EMFILE）。 */
+        //  代数是 Slot_id 的一半，必须连它一起搬：子进程的 fd 表里存的是父进程
+        // 的槽位号，代数不同就等于号作废（dup/dup3 一律 EMFILE）。
         dst.put_at(i, copy);
         ++st.copied;
     }
@@ -203,8 +203,8 @@ bool Space::has_generic(lib::Slot_id id, lib::Generic g) const noexcept
     return lib::permits(lib::GenericSet{ s.generic }, g);
 }
 
-/* 移动语义：新槽位先装好，确认成功之后才作废源槽位 ——
- * 反过来写（先释放再装）会在表满时把能力弄丢。 */
+//  移动语义：新槽位先装好，确认成功之后才作废源槽位 ——
+// 反过来写（先释放再装）会在表满时把能力弄丢。
 lib::Optional<lib::Slot_id> Space::move_to_new(lib::Slot_id src) noexcept
 {
     if (src.index >= Slot_count) { return lib::Optional<lib::Slot_id>{}; }
@@ -231,8 +231,8 @@ bool Space::release(lib::Slot_id id) noexcept
     return true;
 }
 
-/* 两道闸门合起来才是「可用」：代数对（不是重放的编号）且授予覆盖（没有放大）。
- * 少任何一道，陈旧编号或越权请求就能穿过去。 */
+//  两道闸门合起来才是「可用」：代数对（不是重放的编号）且授予覆盖（没有放大）。
+// 少任何一道，陈旧编号或越权请求就能穿过去。
 bool Space::usable(lib::Slot_id id, Kind k, lib::u16 rights, lib::u8 generic) const noexcept
 {
     if (id.index >= Slot_count) { return false; }
@@ -240,8 +240,8 @@ bool Space::usable(lib::Slot_id id, Kind k, lib::u16 rights, lib::u8 generic) co
     return gen_matches(s, id.gen) && slot_grants(s, k, rights, generic);
 }
 
-/* 取对象标识。这里不做代数校验：调用方必须先用 usable 过一遍（见 resolve）。
- * 越界返回 0 —— 对象标识 0 由引导期保留，不会被当成合法对象。 */
+//  取对象标识。这里不做代数校验：调用方必须先用 usable 过一遍（见 resolve）。
+// 越界返回 0 —— 对象标识 0 由引导期保留，不会被当成合法对象。
 lib::u64 Space::object_of(lib::Slot_id id) const noexcept
 {
     return id.index < Slot_count ? slots_[id.index].object : 0;

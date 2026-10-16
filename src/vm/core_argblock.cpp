@@ -22,9 +22,9 @@ namespace {
 static_assert(sizeof(Auxv_pair) == 16, "auxv 的每一项是两个 u64");
 static_assert(Max_auxv >= 20, "表要装得下全部键 + AT_NULL");
 
-/* 表满就停：宁可少一项，也不越界写调用方的结构。
- * 表本身是调用方栈上的局部值，容量由 Max_auxv 定死，所以溢出是可控的退化
- * 而不是内存破坏（下面的 static_assert 保证正常路径永远到不了这一支）。 */
+//  表满就停：宁可少一项，也不越界写调用方的结构。
+// 表本身是调用方栈上的局部值，容量由 Max_auxv 定死，所以溢出是可控的退化
+// 而不是内存破坏（下面的 static_assert 保证正常路径永远到不了这一支）。
 void put(Auxv_table& t, lib::u64 key, lib::u64 val) noexcept
 {
     if (t.count < Max_auxv) {

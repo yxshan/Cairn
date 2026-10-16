@@ -56,9 +56,9 @@ public:
     /// @brief 与 `has_value` 同义，供 `if (r)` 使用（explicit，不会隐式转成整数）。
     [[nodiscard]] constexpr explicit operator bool() const noexcept { return ok_; }
 
-    /* 与 `std::expected` 一样，const 与非 const 两个版本都要有。
-     * （M0-7 实测撞到：只有 const 版时，`Result<Address_space,…>` 取不出可写的空间对象，
-     *   而 `vm::map` 的第一个参数正是 `Address_space&`。） */
+    //  与 `std::expected` 一样，const 与非 const 两个版本都要有。
+    // （M0-7 实测撞到：只有 const 版时，`Result<Address_space,…>` 取不出可写的空间对象，
+    // 而 `vm::map` 的第一个参数正是 `Address_space&`。）
     [[nodiscard]] constexpr const T& value() const noexcept { return value_; }
     [[nodiscard]] constexpr T&       value()       noexcept { return value_; }
     [[nodiscard]] constexpr const E& error() const noexcept { return error_; }
@@ -120,8 +120,8 @@ static_assert(!r_err().has_value());
 static_assert( r_err().error() == 42);
 static_assert( r_err().value_or(-1) == -1);
 
-/* 非 const 重载必须同时存在：只给 const 版的话，调用方拿不到可写的内部对象
- * （M0-7 的实测就撞在这一点上）。 */
+//  非 const 重载必须同时存在：只给 const 版的话，调用方拿不到可写的内部对象
+// （M0-7 的实测就撞在这一点上）。
 constexpr int mutable_access() noexcept
 {
     auto r = Result<int, int>{ 1 };

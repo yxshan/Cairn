@@ -43,8 +43,8 @@ namespace {
     return -1;
 }
 
-/* 跑 `busybox sh -c <script>`，把它的 stdout 与 stderr 一起收进 `buf`。
- * 返回字节数；`buf` 总是 NUL 结尾。 */
+//  跑 `busybox sh -c <script>`，把它的 stdout 与 stderr 一起收进 `buf`。
+// 返回字节数；`buf` 总是 NUL 结尾。
 [[nodiscard]] u64 capture_sh(const char* script, char* buf, u64 cap, i64* out_status) noexcept
 {
     u32 pfd[2] = { 0, 0 };
@@ -195,8 +195,8 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_script("t16: 写后立即读一致（同一脚本内 cat）",
                  "echo vis > /f6; busybox cat /f6", "vis\n", b8, sizeof(b8));
 
-    /* 失败路径不得改变状态（经真实 shell 触发）。
-     * 前端加了 `2>&1`，所以 shell 的报错也在捕获里，能直接看到 errno 文本。 */
+    //  失败路径不得改变状态（经真实 shell 触发）。
+    // 前端加了 `2>&1`，所以 shell 的报错也在捕获里，能直接看到 errno 文本。
     check_script("t16: 不可创建目录时 shell 报错（不留下文件）",
                  "echo x > /nosuchdir/f 2>&1", "sh: can't create /nosuchdir/f: nonexistent directory\n",
                  b9, sizeof(b9));
@@ -225,9 +225,9 @@ extern "C" void _start(long argc, char** argv) noexcept
                              reinterpret_cast<u64>("/hello.txt"), 0x200, 0);
     mark("t16: 归档文件截断意图也回 EROFS(-30)", et == -30, et);
 
-    /* ---- 权利层：判据是"没有权利时必须失败"，不是"有权利时成功" ----
-     * 打开 `/bin` 得到的是派生的目录能力，派生基线只给 `Lookup` 与 `Read`。
-     * 于是用这个 fd 去创建、去写既有文件都应当被拒，而只读打开仍然可以。 */
+    //  ---- 权利层：判据是"没有权利时必须失败"，不是"有权利时成功" ----
+    // 打开 `/bin` 得到的是派生的目录能力，派生基线只给 `Lookup` 与 `Read`。
+    // 于是用这个 fd 去创建、去写既有文件都应当被拒，而只读打开仍然可以。
     const i64 dfd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                               reinterpret_cast<u64>("/bin"), 0, 0);
     mark("t16: 打开 /bin 得到目录 fd", dfd >= 3, dfd);

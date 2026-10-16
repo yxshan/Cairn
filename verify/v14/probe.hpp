@@ -99,8 +99,8 @@ inline i64 run_exec(const char* path, char* const* argv) noexcept
 {
     const i64 kid = usr::sys0(usr::Nr_clone);
     if (kid < 0) {
-        /*  槽位泄漏（`tcb.cpp:21-23` + `sched.hpp` 的 Max_entities）会让 clone
-         *   在某一次之后开始失败；必须显式报出来，否则会被误读成"applet 失败了"。 */
+        //   槽位泄漏（`tcb.cpp:21-23` + `sched.hpp` 的 Max_entities）会让 clone
+        // 在某一次之后开始失败；必须显式报出来，否则会被误读成"applet 失败了"。
         es("V14V FAIL clone 失败（执行体槽位耗尽？）= ");
         en(kid);
         es("\n");

@@ -33,10 +33,10 @@ public:
     /// @brief 与 has_value 同义，供 `if (o)` 这种写法使用（explicit，不会隐式转成整数）。
     [[nodiscard]] constexpr explicit operator bool() const noexcept { return has_; }
 
-    /* const 与非 const 两个版本都要有，与 `Result` 一样：缺了可写版本，调用方就拿不到
-     * 能改的内部对象。
-     * （M0-13 实测撞到：只有 const 版时，`Optional<Snapshot>::value().as` 取不出可改的空间，
-     *   而 `free_user_pages` 要的就是 `Address_space&`。） */
+    //  const 与非 const 两个版本都要有，与 `Result` 一样：缺了可写版本，调用方就拿不到
+    // 能改的内部对象。
+    // （M0-13 实测撞到：只有 const 版时，`Optional<Snapshot>::value().as` 取不出可改的空间，
+    // 而 `free_user_pages` 要的就是 `Address_space&`。）
     [[nodiscard]] constexpr const T& value() const noexcept { return value_; }
     [[nodiscard]] constexpr T&       value()       noexcept { return value_; }
     /// @brief 有值则返回它，否则返回 `fallback`。
@@ -62,8 +62,8 @@ private:
 
 /* ---- 纯粹性证明（参见 F2）---- */
 
-/* 下面这些 constexpr 探针把"有值 / 无值 / 变换 / 可写引用"四条语义钉在编译期：
- * 编译不过就等于语义被改坏，不需要运行期测试。 */
+//  下面这些 constexpr 探针把"有值 / 无值 / 变换 / 可写引用"四条语义钉在编译期：
+// 编译不过就等于语义被改坏，不需要运行期测试。
 constexpr Optional<int> somes() noexcept { return Optional<int>{ 5 }; }
 constexpr Optional<int> nones() noexcept { return Optional<int>{}; }
 

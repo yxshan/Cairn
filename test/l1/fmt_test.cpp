@@ -62,8 +62,8 @@ void check_i64(kernel::lib::i64 v, const char* want) noexcept
 /* 边界：截断必须被报告，且不越界写（用哨兵字节验） */
 void check_truncation() noexcept
 {
-    /* 先用哨兵填满，再只给 3 字节的可用区：转换写完之后第 4、5 字节仍是哨兵，
-     * 才说明它没有越过给定的长度。 */
+    //  先用哨兵填满，再只给 3 字节的可用区：转换写完之后第 4、5 字节仍是哨兵，
+    // 才说明它没有越过给定的长度。
     char buf[8];
     std::memset(buf, '#', sizeof(buf));
     const auto r = kernel::lib::to_dec(kernel::lib::Span<char>{ buf, 3 }, 123456);

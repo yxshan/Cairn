@@ -20,9 +20,9 @@ namespace kernel::dev {
 
 namespace {
 
-/* 规范对三段区域的对齐要求 + 不得重叠。在编译期钉死。
- * 之所以连「装得进一个帧」也要查：这三个区域共用同一块 DMA 帧，
- * 越界的那一段会踩到别的设备的描述符，症状是随机的 I/O 错乱。 */
+//  规范对三段区域的对齐要求 + 不得重叠。在编译期钉死。
+// 之所以连「装得进一个帧」也要查：这三个区域共用同一块 DMA 帧，
+// 越界的那一段会踩到别的设备的描述符，症状是随机的 I/O 错乱。
 constexpr bool layout_ok() noexcept
 {
     // 顺序不能换：先查各自的对齐，再查两两不重叠。
@@ -40,8 +40,8 @@ constexpr bool layout_ok() noexcept
 
 } // namespace
 
-/* 编译期证明：布局常量与编码的真值表。
- * 这些断言在宿主编译器上求值，因此布局一旦被改错，编译就通不过。 */
+//  编译期证明：布局常量与编码的真值表。
+// 这些断言在宿主编译器上求值，因此布局一旦被改错，编译就通不过。
 
 static_assert(layout_ok(), "virtqueue 三段区域的布局不满足规范");
 static_assert(Desc_off == 0);
@@ -49,8 +49,8 @@ static_assert(Avail_off == 128, "8 个描述符 × 16 字节 = 128");
 static_assert(Used_off == 150, "avail 段 128+4+16+2 = 150");
 static_assert(Used_off_aligned == 152, "used 必须 4 字节对齐 ⇒ 150 → 152");
 
-/* avail ring 的下标环绕：第 Vq_size 个又回到第 0 个。
- * 环绕是协议要求的（设备只按 u16 计数），不是实现偷懒。 */
+//  avail ring 的下标环绕：第 Vq_size 个又回到第 0 个。
+// 环绕是协议要求的（设备只按 u16 计数），不是实现偷懒。
 static_assert(avail_ring_off(0) == Avail_off + 4);
 static_assert(avail_ring_off(Vq_size) == avail_ring_off(0));
 static_assert(avail_ring_off(1) == Avail_off + 6);
@@ -60,8 +60,8 @@ static_assert(used_ring_off(0) == Used_off_aligned + 4);
 static_assert(used_ring_off(1) == Used_off_aligned + 12);
 static_assert(used_ring_off(Vq_size) == used_ring_off(0));
 
-/* 请求编码：写是 OUT、读是 IN。弄反了会把磁盘内容抹掉，
- * 所以这一条不是「顺手断言一下」，而是防止读写方向互换的那道闸门。 */
+//  请求编码：写是 OUT、读是 IN。弄反了会把磁盘内容抹掉，
+// 所以这一条不是「顺手断言一下」，而是防止读写方向互换的那道闸门。
 static_assert(make_req(true,  0).type == Blk_out);
 static_assert(make_req(false, 0).type == Blk_in);
 static_assert(make_req(true, 7).sector == 7);

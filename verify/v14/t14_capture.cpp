@@ -30,8 +30,8 @@ struct Capture {
     char text[64] = {};
 };
 
-/* dup_fd2=true：探针自己把管道接到 fd 2；direct_ls=true：直接 exec /bin/ls（不经 sh）；
- * poll_before_wait=true：在等待子进程之前先 yield+read 若干轮（用于变体 5）。 */
+//  dup_fd2=true：探针自己把管道接到 fd 2；direct_ls=true：直接 exec /bin/ls（不经 sh）；
+// poll_before_wait=true：在等待子进程之前先 yield+read 若干轮（用于变体 5）。
 [[nodiscard]] Capture run(bool direct_ls, bool dup_fd2, bool poll_before_wait,
                           const char* script) noexcept
 {

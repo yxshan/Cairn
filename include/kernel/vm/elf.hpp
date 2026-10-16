@@ -96,10 +96,10 @@ struct Loaded {
     lib::u64 entry = 0;       // F14
     lib::u64 end   = 0;       // 装载后的最高地址（向上取整到页；供 `brk` 起点参考）
 
-    /* `auxv` 需要的三项（libc 起动读它；glibc 静态必需 `AT_PHDR`；参见 P0-2）。
-     * `phdr` 是用户地址空间里程序头表的 VA：
-     * 取首个 `PT_LOAD` 的 `vaddr - offset`（即映像的装入基址）再加 `e_phoff`。
-     * 实测本仓库那份 busybox：基址 `0x1'0000`、`e_phoff = 64`，于是 `AT_PHDR = 0x1'0040`。 */
+    //  `auxv` 需要的三项（libc 起动读它；glibc 静态必需 `AT_PHDR`；参见 P0-2）。
+    // `phdr` 是用户地址空间里程序头表的 VA：
+    // 取首个 `PT_LOAD` 的 `vaddr - offset`（即映像的装入基址）再加 `e_phoff`。
+    // 实测本仓库那份 busybox：基址 `0x1'0000`、`e_phoff = 64`，于是 `AT_PHDR = 0x1'0040`。
     lib::u64 phdr  = 0;       // F14
     lib::u64 phnum = 0;       // F14
     lib::u64 phent = 0;       // F14（`e_phentsize`）

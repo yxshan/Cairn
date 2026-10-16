@@ -24,8 +24,8 @@
 
 namespace {
 // 为什么是 `1.0/3.0*3.0 - 1.0`：三步都得在 FP 寄存器里真算，结果又恰好是 0；若被常量折叠就没有 FP 指令了。
-/* 让编译器真的生成 FP 算术：`volatile` 阻止常量折叠。
- * （@see docs/v1/子代理-t1-审计.md §2.2 实测：clang 在 `-march=rv64gc -mabi=lp64 -O2` 下照样发 fadd.d/fmul.d。） */
+//  让编译器真的生成 FP 算术：`volatile` 阻止常量折叠。
+// （@see docs/v1/子代理-t1-审计.md §2.2 实测：clang 在 `-march=rv64gc -mabi=lp64 -O2` 下照样发 fadd.d/fmul.d。）
 [[nodiscard]] double fp_math() noexcept
 {
     volatile double a = 1.0 / 3.0;

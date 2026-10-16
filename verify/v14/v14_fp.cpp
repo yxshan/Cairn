@@ -49,12 +49,12 @@ extern "C" u64 __attribute__((noinline)) v14v_div(u64 x, u64 y) noexcept
 inline constexpr u64 One = 0x3FF0'0000'0000'0000ull;
 inline constexpr u64 Three = 0x4008'0000'0000'0000ull;
 inline constexpr u64 Five = 0x4014'0000'0000'0000ull;
-/* 1.0/3.0：RNE 与 RDN 相同（因为最近的那个 double 本来就在 1/3 之下）——
- *   所以它只能证明"fdiv 真的在硬件上跑"，不能判别 frm。 */
+//  1.0/3.0：RNE 与 RDN 相同（因为最近的那个 double 本来就在 1/3 之下）——
+// 所以它只能证明"fdiv 真的在硬件上跑"，不能判别 frm。
 inline constexpr u64 Bits_1_over_3 = 0x3FD5'5555'5555'5555ull;
-/*  1.0/5.0：RNE 与 RDN 不同 则 才能判别"动态舍入模式是否真的生效"。
- *   两个值由主机上的 Python 用 `fractions.Fraction` 精确算出：
- *     RNE(1/5) = 0x3FC999999999999A   RDN(1/5) = 0x3FC9999999999999  */
+//   1.0/5.0：RNE 与 RDN 不同 则 才能判别"动态舍入模式是否真的生效"。
+// 两个值由主机上的 Python 用 `fractions.Fraction` 精确算出：
+// RNE(1/5) = 0x3FC999999999999A   RDN(1/5) = 0x3FC9999999999999
 inline constexpr u64 Bits_1_over_5_rne = 0x3FC9'9999'9999'999Aull;
 inline constexpr u64 Bits_1_over_5_rdn = 0x3FC9'9999'9999'9999ull;
 

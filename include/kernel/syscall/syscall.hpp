@@ -51,10 +51,10 @@ inline constexpr lib::u64 Nr_brk    = 214;   // __NR_brk
 inline constexpr lib::u64 Nr_munmap = 215;   // __NR_munmap
 inline constexpr lib::u64 Nr_mmap   = 222;   // __NR_mmap
 
-/* ---- 由真实 busybox 的 ENOSYS 报告驱动补上的那一批（参见 V14 与 B3-1）----
- * 依据是实测：`busybox sh -c 'echo …'` 在本内核上跑起来后，日志逐个报出
- * `ENOSYS nr=96 / 174 / 176 / 144 / 146 / 172 / 173 / 160 / 17 / 94`
- * —— 本清单就是那个报告的直接产物（不是预先猜的），见交付说明 §4。 */
+//  ---- 由真实 busybox 的 ENOSYS 报告驱动补上的那一批（参见 V14 与 B3-1）----
+// 依据是实测：`busybox sh -c 'echo …'` 在本内核上跑起来后，日志逐个报出
+// `ENOSYS nr=96 / 174 / 176 / 144 / 146 / 172 / 173 / 160 / 17 / 94`
+// —— 本清单就是那个报告的直接产物（不是预先猜的），见交付说明 §4。
 inline constexpr lib::u64 Nr_getcwd        = 17;   // __NR_getcwd
 inline constexpr lib::u64 Nr_dup           = 23;   // __NR_dup
 inline constexpr lib::u64 Nr_dup3          = 24;   // __NR_dup3
@@ -76,9 +76,9 @@ inline constexpr lib::u64 Nr_getppid       = 173;  // __NR_getppid
 inline constexpr lib::u64 Nr_utimensat     = 88;   // __NR_utimensat
 inline constexpr lib::u64 Nr_prlimit64     = 261;  // __NR_prlimit64
 
-/* ---- 本轮 第三波：可写目录面 + 页权限 + 线程信号 ----
- * 依据同上一批：`user/busybox` 的静态画像（这六项都有 `li a7,N; ecall` 位点）
- * 加上"让 busybox 自己报缺什么"。 */
+//  ---- 本轮 第三波：可写目录面 + 页权限 + 线程信号 ----
+// 依据同上一批：`user/busybox` 的静态画像（这六项都有 `li a7,N; ecall` 位点）
+// 加上"让 busybox 自己报缺什么"。
 inline constexpr lib::u64 Nr_mkdirat      = 34;    // __NR_mkdirat
 inline constexpr lib::u64 Nr_unlinkat     = 35;    // __NR_unlinkat
 inline constexpr lib::u64 Nr_chdir        = 49;    // __NR_chdir
@@ -125,8 +125,8 @@ void user_entry_fn() noexcept;
  */
 void switch_to_process(tcb::Id next) noexcept;
 
-/* `exit` 的记录：返回码是判据 —— 用户程序失败时会带非零码退出。
- * 判定"已经退出过"与取返回码是两个入口：只看其一都不足以判断成败。 */
+//  `exit` 的记录：返回码是判据 —— 用户程序失败时会带非零码退出。
+// 判定"已经退出过"与取返回码是两个入口：只看其一都不足以判断成败。
 /// @brief 是否已经发生过一次 `exit`（验收用）。
 [[nodiscard]] bool     exit_happened() noexcept;
 /// @brief 最近一次 `exit` 的返回码。

@@ -54,8 +54,8 @@ extern "C" void _start(long argc, char** argv) noexcept
     const i64 tc = run_busybox("touch", "/v14v-touch", 0, 0);
     mark("busybox touch 失败（P0-4 未做：openat 不实现 O_CREAT）", tc != 0, tc);
 
-    /* 重定向（当时尚未实现）挪到探针 D —— 实测它会让内核 panic，
-     * 放在这里会把上面 7 条已经拿到的判据一起带走。 */
+    //  重定向（当时尚未实现）挪到探针 D —— 实测它会让内核 panic，
+    // 放在这里会把上面 7 条已经拿到的判据一起带走。
 
     /* 作业控制：非交互 sh 里 fg/bg/jobs 应当失败或不可用（原始输出见日志） */
     const i64 j = run_sh("jobs 2>&1; echo v14v-C-jobs-rc=$?; "

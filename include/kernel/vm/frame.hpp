@@ -50,8 +50,8 @@ struct Frame {
         return (s.mask & static_cast<lib::u16>(r)) != 0;
     }
 
-    /* 引导默认值：`{Read, Map}` 而非 `full()`，即最小授权（参见 ADR-0016 §1.2）。
-     * 需要写帧的位置（填页表、DMA 目标）须显式衰减出 `Write`。 */
+    //  引导默认值：`{Read, Map}` 而非 `full()`，即最小授权（参见 ADR-0016 §1.2）。
+    // 需要写帧的位置（填页表、DMA 目标）须显式衰减出 `Write`。
     static constexpr Spec boot_default() noexcept
     {
         return intersect(full(), Spec{ static_cast<lib::u16>(static_cast<lib::u16>(R::Read) |
@@ -61,9 +61,9 @@ struct Frame {
     /* 对象类型标识（9 个类型之一，参见 ADR-0006）。 */
     static constexpr kernel::cap::Kind kind = kernel::cap::Kind::Frame;
 
-    /* `lib::Cap<Frame, G, S>` 的唯一构造入口。
-     * 需要一个 `Mint_token` —— 而它只有 `cap::Space` 造得出，
-     * 所以 `cap` 之外没有任何代码能凭空得到一个 `Cap`（编译器强制那一半见 C4，参见之）。 */
+    //  `lib::Cap<Frame, G, S>` 的唯一构造入口。
+    // 需要一个 `Mint_token` —— 而它只有 `cap::Space` 造得出，
+    // 所以 `cap` 之外没有任何代码能凭空得到一个 `Cap`（编译器强制那一半见 C4，参见之）。
     struct CapFactory {
         template <lib::GenericSet G, auto S>
         [[nodiscard]] static constexpr lib::Cap<Frame, G, S>

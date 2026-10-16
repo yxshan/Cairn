@@ -46,8 +46,8 @@ void check(bool cond, const char* what) noexcept
     }
 }
 
-/* 穷举 8 位掩码的全部 (held, requested) 组合，验证衰减的核心不变式。
- * 这就是「衰减断言」该有的强度：不是举例，是全称。 */
+//  穷举 8 位掩码的全部 (held, requested) 组合，验证衰减的核心不变式。
+// 这就是「衰减断言」该有的强度：不是举例，是全称。
 bool exhaustive_attenuation() noexcept
 {
     for (unsigned held = 0; held <= 0xFF; ++held) {
@@ -76,8 +76,8 @@ bool exhaustive_attenuation() noexcept
     return true;
 }
 
-/* 通用权利层（两个位）也穷举：位少不等于可以抽查，
- * 因为这里要证明的是「派生不放大」这条结论在通用层同样成立。 */
+//  通用权利层（两个位）也穷举：位少不等于可以抽查，
+// 因为这里要证明的是「派生不放大」这条结论在通用层同样成立。
 bool exhaustive_generic() noexcept
 {
     for (unsigned held = 0; held <= 3; ++held) {
@@ -107,8 +107,8 @@ int main()
     check(!Frame::permits(Frame::only(Frame::R::Read), Frame::R::Write),
           "only(Read) 不含 Write");
 
-    /* 引导默认值：{Read, Map}，不含 Write（定义见 ADR-0016 §1.2，参见之）。
-     * 这一条是「最小授权」的落地检查 —— 默认值一旦含 Write，所有进程开局就能写帧。 */
+    //  引导默认值：{Read, Map}，不含 Write（定义见 ADR-0016 §1.2，参见之）。
+    // 这一条是「最小授权」的落地检查 —— 默认值一旦含 Write，所有进程开局就能写帧。
     check(Frame::boot_default().mask == 9, "Frame 引导默认值 = {Read, Map} = 0x9");
     check(!Frame::permits(Frame::boot_default(), Frame::R::Write),
           "引导默认值不含 Write（最小授权：要写帧须显式衰减出 Write）");
@@ -122,9 +122,9 @@ int main()
     check(!rights_covered(Frame::boot_default().mask, narrowed.mask),
           "反过来不成立 —— 放大是不可能的");
 
-    /* 通用层：Duplicate 与 Transfer 是独立的两个位。
-     * 这两个位必须分开，否则继承与跨主体传递就用同一个开关，
-     * 而它们的授权要求本来就不同。 */
+    //  通用层：Duplicate 与 Transfer 是独立的两个位。
+    // 这两个位必须分开，否则继承与跨主体传递就用同一个开关，
+    // 而它们的授权要求本来就不同。
     check(kernel::lib::permits(kernel::lib::only(Generic::Duplicate), Generic::Duplicate),
           "Duplicate 位独立");
     check(!kernel::lib::permits(kernel::lib::only(Generic::Duplicate), Generic::Transfer),

@@ -19,16 +19,16 @@ namespace kernel::cap {
 
 namespace {
 
-/* 为什么写成位运算而不是逐位循环：这是内层闸门，每次取用能力都要过一遍。
- * 位运算无分支、无副作用，因而既能被 constexpr 求值，也能在中断上下文里安全调用。 */
+//  为什么写成位运算而不是逐位循环：这是内层闸门，每次取用能力都要过一遍。
+// 位运算无分支、无副作用，因而既能被 constexpr 求值，也能在中断上下文里安全调用。
 constexpr bool rights_covered_impl(u16 requested, u16 held) noexcept
 {
     // 先取「请求位里没被持有位覆盖的那些」，再看这个差集是否为空。
     return (requested & static_cast<u16>(~held)) == 0;
 }
 
-/* 衰减即取交集：结果只会比 held 小，绝不可能新增一位 ——
- * 这正是「派生只能收窄」这条安全结论的代数形式。 */
+//  衰减即取交集：结果只会比 held 小，绝不可能新增一位 ——
+// 这正是「派生只能收窄」这条安全结论的代数形式。
 constexpr u16 attenuate_impl(u16 held, u16 requested) noexcept
 {
     return static_cast<u16>(held & requested);
@@ -78,8 +78,8 @@ u16 attenuate(u16 held, u16 requested) noexcept { return attenuate_impl(held, re
  */
 u16 intersect(u16 a, u16 b) noexcept { return intersect_impl(a, b); }
 
-/* 编译期证明：衰减永不放大权利的闸门。
- * 这些断言在宿主编译器上求值，因此「派生不能放大」不是靠纪律维持，而是编译不过。 */
+//  编译期证明：衰减永不放大权利的闸门。
+// 这些断言在宿主编译器上求值，因此「派生不能放大」不是靠纪律维持，而是编译不过。
 
 /* 核心不变式：衰减的结果永远被源覆盖 —— 这就是「派生不能放大」。 */
 constexpr bool attenuate_never_exceeds_source(u16 held, u16 requested) noexcept

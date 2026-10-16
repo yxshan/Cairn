@@ -42,8 +42,8 @@ enum class Blk_err : lib::u8 {
 
 inline constexpr lib::u64 Vq_size = 8;          // 队列深度（v1 取小值，够同步请求用）
 
-/* 三段区域的字节偏移（相对整块 DMA 内存的起点）。
- * desc 16 字节对齐、avail 2、used 4 —— 这是 virtio 规范的要求。 */
+//  三段区域的字节偏移（相对整块 DMA 内存的起点）。
+// desc 16 字节对齐、avail 2、used 4 —— 这是 virtio 规范的要求。
 inline constexpr lib::u64 Desc_off  = 0;
 inline constexpr lib::u64 Avail_off = Desc_off + Vq_size * 16;              // 128
 inline constexpr lib::u64 Used_off  = Avail_off + 4 + Vq_size * 2 + 2;      // 150（用到末尾）

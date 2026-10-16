@@ -35,8 +35,8 @@ namespace {
                      reinterpret_cast<u64>("/hello.txt"), 0, 0);
 }
 
-/* 返回：true = 两个 fd 共享偏移（POSIX）；false = 各走各的私有偏移（降级）。
- * 附带把观测到的第二个字节打印出来当原始证据。 */
+//  返回：true = 两个 fd 共享偏移（POSIX）；false = 各走各的私有偏移（降级）。
+// 附带把观测到的第二个字节打印出来当原始证据。
 [[nodiscard]] bool shared_offset(const char* why, i64* out_fd_a, i64* out_fd_b) noexcept
 {
     const i64 a = open_hello();

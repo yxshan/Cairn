@@ -36,25 +36,25 @@ constinit lib::u64 g_timer_irqs    = 0;
 constinit lib::u64 g_exceptions    = 0;
 constinit lib::u64 g_ecalls       = 0;
 
-/* 诊断：把 scause=2（非法指令）的 stval 解码 —— t1 审计的 (e) 档（参见 docs/v1/子代理-t1-审计.md）。
- *
- * 为什么需要：MEDELEG 不含 bit 2，非法指令不委派到 S 模式；但 OpenSBI v1.7
- * 会把它重定向回发起特权级（sbi_illegal_insn.c 的 sbi_trap_redirect：
- * 写 scause/sepc/stval，mepc = stvec，MPP = S）。于是这条异常会出现在
- * 我们自己的日志里，而 stval 就是故障指令的 32 位编码（QEMU 实测）。
- *
- * 而"用户态执行 FP 指令 + sstatus.FS == Off"恰好是这条路径最常见的来源
- * （busybox 是硬浮点二进制）。所以这里不打印一个光秃秃的十六进制数，而是直接说
- * "这是哪一类 FP 指令" —— 让日志自己回答"是不是 FP 没开"。
- *
- * 只解码"从没把 FS 打开"这一类故障（fld/fsd/fadd.d…），因此是纯诊断：
- * 不认识的一律回"非 FP"，不会把别的故障误报成 FP。 */
+//  诊断：把 scause=2（非法指令）的 stval 解码 —— t1 审计的 (e) 档（参见 docs/v1/子代理-t1-审计.md）。
+//
+// 为什么需要：MEDELEG 不含 bit 2，非法指令不委派到 S 模式；但 OpenSBI v1.7
+// 会把它重定向回发起特权级（sbi_illegal_insn.c 的 sbi_trap_redirect：
+// 写 scause/sepc/stval，mepc = stvec，MPP = S）。于是这条异常会出现在
+// 我们自己的日志里，而 stval 就是故障指令的 32 位编码（QEMU 实测）。
+//
+// 而"用户态执行 FP 指令 + sstatus.FS == Off"恰好是这条路径最常见的来源
+// （busybox 是硬浮点二进制）。所以这里不打印一个光秃秃的十六进制数，而是直接说
+// "这是哪一类 FP 指令" —— 让日志自己回答"是不是 FP 没开"。
+//
+// 只解码"从没把 FS 打开"这一类故障（fld/fsd/fadd.d…），因此是纯诊断：
+// 不认识的一律回"非 FP"，不会把别的故障误报成 FP。
 [[nodiscard]] const char* decode_illegal(const lib::u64 stval) noexcept
 {
-    /* 指令是 32 位的；但 stval 偶尔带上 0xFFFFFFFF 前缀（未对齐读）。
-     * 必须先看 2 位的 quadrant：RVC 的压缩 FP 指令（c.fld/c.fsd/c.fldsp/
-     * c.fsdsp）只有 16 位，按 32 位分解会得到 0x3782 & 0x7F = 2 这类无意义的
-     * "major opcode"（P1 实测就是这条：stval=0x3782 其实是 c.fld fa5,32(sp)）。 */
+    //  指令是 32 位的；但 stval 偶尔带上 0xFFFFFFFF 前缀（未对齐读）。
+    // 必须先看 2 位的 quadrant：RVC 的压缩 FP 指令（c.fld/c.fsd/c.fldsp/
+    // c.fsdsp）只有 16 位，按 32 位分解会得到 0x3782 & 0x7F = 2 这类无意义的
+    // "major opcode"（P1 实测就是这条：stval=0x3782 其实是 c.fld fa5,32(sp)）。
     const auto insn = static_cast<lib::u32>(stval & 0xFFFF'FFFFull);
     const lib::u32 quad = insn & 0x3u;
     if (quad != 0x3u) {                                  // 压缩指令（RVC）
@@ -92,8 +92,8 @@ void handle_interrupt(lib::u64 code) noexcept
     switch (code) {
     case 5:                                        // S 态定时器
         ++g_timer_irqs;
-        /* 先推后比较点、再干活：钩子里的工作可能耗时，若先干活再推，
-         * 比较点早就过期，返回时会立刻再陷入一次（中断风暴）。 */
+        //  先推后比较点、再干活：钩子里的工作可能耗时，若先干活再推，
+        // 比较点早就过期，返回时会立刻再陷入一次（中断风暴）。
         rearm_timer();                             // 先推后比较点，再干活
         if (g_timer_hook != nullptr) { g_timer_hook(); }
         break;
@@ -118,8 +118,8 @@ void handle_interrupt(lib::u64 code) noexcept
  */
 void install_trap_vector() noexcept
 {
-    /* 函数地址转整数：这是 arch，ADR-0015 §1.5 的豁免点，参见
-     * docs/adr/0015-模块表与门禁的补全.md。 */
+    //  函数地址转整数：这是 arch，ADR-0015 §1.5 的豁免点，参见
+    // docs/adr/0015-模块表与门禁的补全.md。
     asm volatile("csrw stvec, %0" ::"r"(reinterpret_cast<lib::u64>(&::arch_trap_entry)) : "memory");
 }
 
@@ -155,18 +155,18 @@ bool register_fault_hook(Fault_hook fn) noexcept
     return true;
 }
 
-/* 哪些 U 态异常应当"杀掉这个进程"而不是打死内核（F1，参见 tools/gates.py）。
- *
- * 为什么把 2（非法指令）/0（取指未对齐）/3（断点）也算进来：
- *   2 = 用户执行了非法指令（FP 未开、或真的非法），对应 SIGILL，Linux 也是杀进程；
- *   3 = 用户执行 ebreak（RISC-V 的调试陷阱），对应 SIGTRAP；
- *   0 = 取指未对齐，对应 SIGBUS。
- * 12/13/15 = 取指/载入/存储页错误，对应 SIGSEGV（F1 的原始场景，参见 tools/gates.py）。
- * 1/5/7 = 取指/载入/存储访问故障（权限位不允许）。MEDELEG 没有委派它们
- *   （t1 审计 §1.2 复核过，参见 docs/v1/子代理-t1-审计.md），所以今天在 S 模式里
- *   看不到；但如果哪天委派了、或者 OpenSBI 像 scause=2 那样把它重定向回来，
- *   走的是同一条"杀进程"路径。
- * 4/6 = 未对齐的载入/存储，同理。 */
+//  哪些 U 态异常应当"杀掉这个进程"而不是打死内核（F1，参见 tools/gates.py）。
+//
+// 为什么把 2（非法指令）/0（取指未对齐）/3（断点）也算进来：
+// 2 = 用户执行了非法指令（FP 未开、或真的非法），对应 SIGILL，Linux 也是杀进程；
+// 3 = 用户执行 ebreak（RISC-V 的调试陷阱），对应 SIGTRAP；
+// 0 = 取指未对齐，对应 SIGBUS。
+// 12/13/15 = 取指/载入/存储页错误，对应 SIGSEGV（F1 的原始场景，参见 tools/gates.py）。
+// 1/5/7 = 取指/载入/存储访问故障（权限位不允许）。MEDELEG 没有委派它们
+// （t1 审计 §1.2 复核过，参见 docs/v1/子代理-t1-审计.md），所以今天在 S 模式里
+// 看不到；但如果哪天委派了、或者 OpenSBI 像 scause=2 那样把它重定向回来，
+// 走的是同一条"杀进程"路径。
+// 4/6 = 未对齐的载入/存储，同理。
 [[nodiscard]] constexpr bool user_fault_kills_process(lib::u64 scause) noexcept
 {
     switch (scause) {
@@ -221,8 +221,8 @@ extern "C" void arch_dispatch_trap(Trap_frame* frame) noexcept
         /* U 态 ecall = 系统调用 */
         ++g_ecalls;
         if (g_ecall_hook != nullptr) { g_ecall_hook(*frame); }
-        /* 没有处理者的 ecall 是配置错误（装配时忘了注册），
-         * 继续返回会让用户态在"什么都没发生"的状态下往下跑。 */
+        //  没有处理者的 ecall 是配置错误（装配时忘了注册），
+        // 继续返回会让用户态在"什么都没发生"的状态下往下跑。
         else { lib::panic("ecall from U-mode but no handler registered"); }
     } else {
         ++g_exceptions;
@@ -231,21 +231,21 @@ extern "C" void arch_dispatch_trap(Trap_frame* frame) noexcept
         lib::kprintf("EXCEPTION scause=0x%x stval=0x%x sepc=0x%x spp=%u\n", scause, stval,
                      frame->sepc, static_cast<unsigned long>((frame->sstatus >> 8) & 1));
 
-        /* 来自 U 模式的故障不能 panic 内核（F1，t8 的 blocker；参见 docs/v1/子代理-t8-独立验证.md）。
-         *   旧实现在这里无条件 panic，于是用户态一条 sb zero,0(zero)（musl 的
-         *   a_crash()）就能停掉整个系统（那一轮 100% 复现）。正常语义是"杀掉这个进程"
-         *   （SIGSEGV/SIGILL…），内核继续服务其他进程。内核自己的故障（SPP==1）
-         *   仍然 panic —— 那才是真 bug。 */
+        //  来自 U 模式的故障不能 panic 内核（F1，t8 的 blocker；参见 docs/v1/子代理-t8-独立验证.md）。
+        // 旧实现在这里无条件 panic，于是用户态一条 sb zero,0(zero)（musl 的
+        // a_crash()）就能停掉整个系统（那一轮 100% 复现）。正常语义是"杀掉这个进程"
+        // （SIGSEGV/SIGILL…），内核继续服务其他进程。内核自己的故障（SPP==1）
+        // 仍然 panic —— 那才是真 bug。
         if (from_u && user_fault_kills_process(scause) && g_fault_hook != nullptr) {
             lib::kprintf("  ↑ 来自 U 模式的故障 ⇒ 交给组合根**杀掉该进程**（不 panic 内核）\n");
             g_fault_hook(*frame, scause, stval);
             /* 钩子不返回（sched::exit_current 不返回）。走到了说明钩子违约了。 */
             lib::panic("fault hook returned (它必须杀掉进程并不返回)");
         }
-        /* 诊断档（t1 审计的 (e) 档，参见 docs/v1/子代理-t1-审计.md）：
-         *   scause=2 是经 OpenSBI 重定向回来的非法指令，这里说清它是什么。
-         *   stval 是故障指令的编码，用 riscv64-elf-objdump -d 在该 sepc 附近
-         *   可以直接对上那一条指令。 */
+        //  诊断档（t1 审计的 (e) 档，参见 docs/v1/子代理-t1-审计.md）：
+        // scause=2 是经 OpenSBI 重定向回来的非法指令，这里说清它是什么。
+        // stval 是故障指令的编码，用 riscv64-elf-objdump -d 在该 sepc 附近
+        // 可以直接对上那一条指令。
         if (scause == static_cast<u64>(Trap_cause::Illegal_instruction)) {
             lib::kprintf("  ↑ scause=2 = 非法指令（经 OpenSBI 重定向回 S 模式）。"
                          "stval=0x%x 是**故障指令编码**，属于 %s。\n",
@@ -257,9 +257,9 @@ extern "C" void arch_dispatch_trap(Trap_frame* frame) noexcept
         lib::panic("unhandled exception in S-mode");
     }
 
-    /* 走到这里的只有两类：MEDELEG 委派过来的异常（页错误等），以及注册过的
-     * ecall 钩子返回。OpenSBI 重定向回来的非法指令（scause=2）见 trap.hpp 的
-     * Trap_cause（访问故障 1,5,7 与未对齐 4,6 仍不委派，S 模式看不见）。 */
+    //  走到这里的只有两类：MEDELEG 委派过来的异常（页错误等），以及注册过的
+    // ecall 钩子返回。OpenSBI 重定向回来的非法指令（scause=2）见 trap.hpp 的
+    // Trap_cause（访问故障 1,5,7 与未对齐 4,6 仍不委派，S 模式看不见）。
 }
 
 } // namespace kernel::arch

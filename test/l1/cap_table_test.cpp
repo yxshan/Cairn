@@ -79,8 +79,8 @@ int main()
     check(slot.has_value() && slot.value().src_index == c.value().id().index,
           "槽位记录了来源索引");
 
-    /* ---- 运行期的收窄闸门 ----
-     * 源槽位的授予只有 {Read}（把 full 衰减成 Read 后再派生）： */
+    //  ---- 运行期的收窄闸门 ----
+    // 源槽位的授予只有 {Read}（把 full 衰减成 Read 后再派生）：
     const auto narrow_src = sp.create<Frame, GAll, Frame::only(Frame::R::Read)>(k_pa);
     check(narrow_src.has_value(), "再铸一个只有 Read 的能力");
     /* 用一个类型上合法的能力去请求 Read：可用 */
@@ -88,10 +88,10 @@ int main()
                               Frame::only(Frame::R::Read)>(narrow_src.value());
     check(ok.has_value(), "派生：请求的权利确实被覆盖 → 成立");
 
-    /* 伪造场景故意不写在这里：要调 `Frame::CapFactory::make` 就得有铸造令牌，
-     * 而它在能力模块之外不可构造（见文件顶部的 static_assert）——所以「伪造」这段代码
-     * 根本编译不过。一个必须靠「编译失败」来验证的性质，只能这样断言，
-     * 不能写成运行期分支（写出来编译器就报错，正如本测试的第一版）。 */
+    //  伪造场景故意不写在这里：要调 `Frame::CapFactory::make` 就得有铸造令牌，
+    // 而它在能力模块之外不可构造（见文件顶部的 static_assert）——所以「伪造」这段代码
+    // 根本编译不过。一个必须靠「编译失败」来验证的性质，只能这样断言，
+    // 不能写成运行期分支（写出来编译器就报错，正如本测试的第一版）。
     (void)narrow_src;
 
     /* ---- 释放 ---- */

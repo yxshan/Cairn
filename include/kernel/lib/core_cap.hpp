@@ -78,9 +78,9 @@ inline constexpr GenericSet GAll{ 3 };    // 两项都有
     return (a.mask & static_cast<u8>(~b.mask)) == 0;
 }
 
-/* ---- 掩码层的通用判据 ----
- * `cap` 与各对象类型的代数共用的两条。放在 `lib` 是因为它们不含对象语义，
- * 只做位运算（允许 `lib` 拥有类型与代数，参见 S3.1）。 */
+//  ---- 掩码层的通用判据 ----
+// `cap` 与各对象类型的代数共用的两条。放在 `lib` 是因为它们不含对象语义，
+// 只做位运算（允许 `lib` 拥有类型与代数，参见 S3.1）。
 /// @brief 掩码版子集判据（`a` 的每一位都在 `b` 里）。
 [[nodiscard]] constexpr bool mask_subset_of(u16 a, u16 b) noexcept
 {
@@ -93,9 +93,9 @@ inline constexpr GenericSet GAll{ 3 };    // 两项都有
     return static_cast<u16>(a & b);
 }
 
-/* ---- 槽位引用 ----
- * 是值，不是指针（参见 F4 与 F10）。v1 只有一个能力空间，故不带空间 id；
- * 多空间时这里要加 `space`，且查表必须核对它（已知局限参见 V3 的记录）。*/
+//  ---- 槽位引用 ----
+// 是值，不是指针（参见 F4 与 F10）。v1 只有一个能力空间，故不带空间 id；
+// 多空间时这里要加 `space`，且查表必须核对它（已知局限参见 V3 的记录）。
 struct Slot_id {
     u32 index = 0;      // F14
     u16 gen   = 0;      // F14（代数：防重放已释放的槽位）
@@ -111,8 +111,8 @@ struct Slot_id {
     return a.index == b.index && a.gen == b.gen;
 }
 
-/* ---- 能力本体 ----
- * 权利在类型里（编译期，参见 C4 与 S5.1）；槽位里另有一份运行期授予（见 `cap`）。 */
+//  ---- 能力本体 ----
+// 权利在类型里（编译期，参见 C4 与 S5.1）；槽位里另有一份运行期授予（见 `cap`）。
 template <class T, GenericSet G = GAll, auto S = T::full()>
 class Cap {
 public:
@@ -153,10 +153,10 @@ private:
     Slot_id id_{};                        // F14
 };
 
-/* ============ 单调衰减的编译期证明（参见 F2 与 C3）============
- *
- * 用一个本地演示类型 —— 它只需要 `R` / `Spec` / `full` / `only` / `intersect` /
- * `permits`，不需要 `Kind`（`Cap` 不引用对象类型的分类）。*/
+//  ============ 单调衰减的编译期证明（参见 F2 与 C3）============
+//
+// 用一个本地演示类型 —— 它只需要 `R` / `Spec` / `full` / `only` / `intersect` /
+// `permits`，不需要 `Kind`（`Cap` 不引用对象类型的分类）。
 
 /**
  * @brief 用于编译期证明的本地演示类型（不是真实的对象类型）。

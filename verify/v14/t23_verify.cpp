@@ -135,8 +135,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 self = usr::sys0(usr::Nr_getpid);
         g_fired = 0;
         const i64 tk = usr::sys2(usr::Nr_tkill, static_cast<u64>(self), usr::SIGUSR1);
-        /* 处理器在返回用户态之前执行，所以 tkill 返回时 g_fired 必须是 1；
-         * 而"能执行到这一行"本身就证明了蹦床把 rt_sigreturn 送了出去。 */
+        //  处理器在返回用户态之前执行，所以 tkill 返回时 g_fired 必须是 1；
+        // 而"能执行到这一行"本身就证明了蹦床把 rt_sigreturn 送了出去。
         mark("t23: tkill(self, USR1) 回 0（不再是 -EPERM）", tk == 0, tk);
         mark("t23: 处理器真的执行了（g_fired==1）", g_fired == 1, static_cast<i64>(g_fired));
 
@@ -145,8 +145,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         mark("t23: tkill(不存在的 pid) == -ESRCH(-3)", e1 == -3, e1);
         mark("t23: tkill(self, 0) == -EINVAL(-22)", e2 == -22, e2);
 
-        /* 处理器跑完必须回到被打断处：上面几条 mark 全部打印出来就是证据，
-         * 再加一条显式的"回到主流程"标记。 */
+        //  处理器跑完必须回到被打断处：上面几条 mark 全部打印出来就是证据，
+        // 再加一条显式的"回到主流程"标记。
         mark("t23: 处理器返回后主流程继续（蹦床 rt_sigreturn 生效）", g_fired == 1, 1);
     }
 
@@ -182,8 +182,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         mark("t23: 连开 18 条管道再关掉全部成功（槽位回收了）", ok == 18, static_cast<i64>(ok));
         mark("t23: 第 19 条也成功（上一轮若泄漏就会在这里失败）", last == 0, last);
 
-        /* 两个上限要分清楚：fd 表先满回 -EMFILE(-24)，通道表先满回 -ENFILE(-23)。
-         * 每开一条管道就关掉读端，于是每个管道只占 1 个 fd，通道表会先满。 */
+        //  两个上限要分清楚：fd 表先满回 -EMFILE(-24)，通道表先满回 -ENFILE(-23)。
+        // 每开一条管道就关掉读端，于是每个管道只占 1 个 fd，通道表会先满。
         u32 held[64] = { 0 };
         unsigned n = 0;
         i64 chan_err = 0;
@@ -297,8 +297,8 @@ extern "C" void _start(long argc, char** argv) noexcept
                                  reinterpret_cast<u64>("/bin/echo"), 0);
         const i64 u4 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/d23"), 0);
-        /* `AT_REMOVEDIR` 在本内核是已登记的偏离：回 -EINVAL，不删目录。
-         * 依据是任务单 §4 那一行（“flags=0；AT_REMOVEDIR(0x200) 则 -EINVAL 并记偏离”）。 */
+        //  `AT_REMOVEDIR` 在本内核是已登记的偏离：回 -EINVAL，不删目录。
+        // 依据是任务单 §4 那一行（“flags=0；AT_REMOVEDIR(0x200) 则 -EINVAL 并记偏离”）。
         const i64 u5 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/d23"), 0x200 /*AT_REMOVEDIR*/);
         mark("t23: unlinkat 删普通文件回 0", u1 == 0, u1);

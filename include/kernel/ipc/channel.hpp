@@ -54,9 +54,9 @@ enum class Err : lib::u8 {
 struct Message {
     lib::u64     w0      = 0;      // F14
     lib::u64     w1      = 0;
-    /* 入参：要附带的能力（发送方空间里的源槽位）。`send_at` 会消耗它。
-     * 出参/入队内容：下面四个字段。带内容而不是槽位号，是因为
-     * 槽位号只在发送方的能力空间里有意义 —— 跨进程传递必须带内容。 */
+    //  入参：要附带的能力（发送方空间里的源槽位）。`send_at` 会消耗它。
+    // 出参/入队内容：下面四个字段。带内容而不是槽位号，是因为
+    // 槽位号只在发送方的能力空间里有意义 —— 跨进程传递必须带内容。
     bool         has_cap = false;
     lib::Slot_id cap{};                                    // 入参：源槽位
     kernel::cap::Kind cap_kind = kernel::cap::Kind::None;   // 出参：内容
@@ -108,12 +108,12 @@ inline constexpr lib::GenericSet Channel_generic{
 using Send_cap = lib::Cap<Channel, Channel_generic, Channel::only(Channel::R::Send)>;
 using Recv_cap = lib::Cap<Channel, Channel_generic, Channel::only(Channel::R::Recv)>;
 
-/* ---- 字节管道（参见 V13）----
- *
- * `create` 造出来的是消息通道（`Message` 队列）；
- * `create_pipe` 造出来的是字节流（一个环形缓冲）。
- * 两者共用 `Channel` 这个能力种类 —— 管道就是一个单向通道。
- * 区别记在通道自己的 `mode` 里。 */
+//  ---- 字节管道（参见 V13）----
+//
+// `create` 造出来的是消息通道（`Message` 队列）；
+// `create_pipe` 造出来的是字节流（一个环形缓冲）。
+// 两者共用 `Channel` 这个能力种类 —— 管道就是一个单向通道。
+// 区别记在通道自己的 `mode` 里。
 
 /**
  * @brief 往管道里写字节。

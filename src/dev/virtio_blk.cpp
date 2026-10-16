@@ -73,8 +73,8 @@ constexpr u64 Slot_pa0    = 0x1000'1000ull;   // DT 实测的第一个 virtio-mm
 constexpr u64 Slot_count  = 8;
 constexpr u64 Slot_stride = 0x1000;
 
-/* 单一命名的所有者：驱动状态只能经本文件的接口改动，便于检索「谁在碰设备」。
- * 全部 constinit，因此不存在「构造顺序」这个失败模式。 */
+//  单一命名的所有者：驱动状态只能经本文件的接口改动，便于检索「谁在碰设备」。
+// 全部 constinit，因此不存在「构造顺序」这个失败模式。
 constinit u64  g_base  = 0;         // MMIO 基址（内核 VA）
 constinit u64  g_cap   = 0;         // 容量（512 字节扇区）
 constinit u64  g_dma_pa= 0;
@@ -84,8 +84,8 @@ constinit u32  g_seen  = 0;         // 已观察到的 used 下标
 constinit u64  g_probes= 0;
 constinit bool g_ready = false;
 
-/* 小端的逐字节读写。之所以不 cast 结构体指针再整块搬：那样会踩对齐假设，
- * 而且 dev 目录里本来就不允许 reinterpret_cast（可移植性也更好）。 */
+//  小端的逐字节读写。之所以不 cast 结构体指针再整块搬：那样会踩对齐假设，
+// 而且 dev 目录里本来就不允许 reinterpret_cast（可移植性也更好）。
 inline u32 rd_le32(const lib::u8* p) noexcept
 {
     return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) |
@@ -115,8 +115,8 @@ inline void st32(u64 o, u32 v) noexcept { arch::store_u32(g_dma_va + o, v); }
 inline void st64(u64 o, u64 v) noexcept { arch::store_u64(g_dma_va + o, v); }
 inline u16  ld16(u64 o) noexcept { return arch::load_u16(g_dma_va + o); }
 
-/* 一次同步的读或写（轮询完成）。调用方在返回前拿不到数据之外的东西，
- * 因此这里不做异步状态机：v1 的并发只来自「一次一个请求」这条不变式。 */
+//  一次同步的读或写（轮询完成）。调用方在返回前拿不到数据之外的东西，
+// 因此这里不做异步状态机：v1 的并发只来自「一次一个请求」这条不变式。
 [[nodiscard]] lib::Result<lib::Unit, Blk_err>
 do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
 {
@@ -131,8 +131,8 @@ do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
     st32(Req_hdr_off + 0, req.type);
     st32(Req_hdr_off + 4, req.reserved);
     st64(Req_hdr_off + 8, req.sector);
-    /* 先把状态字节写成非 0 的哨兵值：设备成功时会写 0 覆盖它。
-     * 于是「设备根本没写状态」和「设备报了错」都会被当成错误 —— 不会假成功。 */
+    //  先把状态字节写成非 0 的哨兵值：设备成功时会写 0 覆盖它。
+    // 于是「设备根本没写状态」和「设备报了错」都会被当成错误 —— 不会假成功。
     st8(Status_off, 0xFF);
 
     /* ② 数据（写方向才需要拷进去） */
@@ -140,8 +140,8 @@ do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
         for (usize i = 0; i < Sector_size; ++i) { st8(Data_off + i, wsrc[i]); }
     }
 
-    /* ③ 三个描述符：请求头 到 数据 到 状态，用 NEXT 串成一条链。
-     * 顺序与链头固定为 0 号描述符，三者缺一不可（设备按链走）。 */
+    //  ③ 三个描述符：请求头 到 数据 到 状态，用 NEXT 串成一条链。
+    // 顺序与链头固定为 0 号描述符，三者缺一不可（设备按链走）。
     st64(Desc_off + 0 * 16 + 0, g_dma_pa + Req_hdr_off);
     st32(Desc_off + 0 * 16 + 8, 16);
     st16(Desc_off + 0 * 16 + 12, F_next);
@@ -149,8 +149,8 @@ do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
 
     st64(Desc_off + 1 * 16 + 0, g_dma_pa + Data_off);
     st32(Desc_off + 1 * 16 + 8, static_cast<u32>(Sector_size));
-    /* 读方向：数据缓冲由设备写，所以要 WRITE 位；写方向的数据是设备读，不要。
-     * 这一位标反的后果与请求类型标反一样严重。 */
+    //  读方向：数据缓冲由设备写，所以要 WRITE 位；写方向的数据是设备读，不要。
+    // 这一位标反的后果与请求类型标反一样严重。
     st16(Desc_off + 1 * 16 + 12, static_cast<u16>(is_write ? F_next : (F_next | F_write)));
     st16(Desc_off + 1 * 16 + 14, 2);
 
@@ -159,8 +159,8 @@ do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
     st16(Desc_off + 2 * 16 + 12, F_write);   // 状态字节也是设备写
     st16(Desc_off + 2 * 16 + 14, 0);         // 链尾：没有 NEXT
 
-    /* ④ avail ring：先写环项，屏障，再发布 idx。
-     * 顺序不能换 —— 先递增计数器，设备就可能读到还没写好的环项。 */
+    //  ④ avail ring：先写环项，屏障，再发布 idx。
+    // 顺序不能换 —— 先递增计数器，设备就可能读到还没写好的环项。
     st16(avail_ring_off(g_avail), 0);            // 链头 = 描述符 0
     arch::fence_rw();
     ++g_avail;
@@ -170,9 +170,9 @@ do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
     /* ⑤ 通知设备 */
     wr(R_queue_notify, 0);
 
-    /* ⑥ 有界轮询 used ring。上界是必须的：没有超时逻辑时，
-     * 一个不响应的设备会把内核永远挂在这里。每次读之前加屏障，
-     * 否则编译器可能把读提到循环之外，轮询就成了空转。 */
+    //  ⑥ 有界轮询 used ring。上界是必须的：没有超时逻辑时，
+    // 一个不响应的设备会把内核永远挂在这里。每次读之前加屏障，
+    // 否则编译器可能把读提到循环之外，轮询就成了空转。
     bool done = false;
     for (u64 spin = 0; spin < 50'000'000ull; ++spin) {
         arch::fence_rw();
@@ -204,22 +204,22 @@ bool init() noexcept
 
         if (arch::mmio_read32(base + R_magic) != Magic_value) { continue; }   // 不是 virtio-mmio
         ++g_probes;
-        /* 必须是 modern（version 2）：这里的寄存器偏移是 1.0 规范的。
-         * legacy（version 1）的布局完全不同，撞上它会静默读错寄存器。 */
+        //  必须是 modern（version 2）：这里的寄存器偏移是 1.0 规范的。
+        // legacy（version 1）的布局完全不同，撞上它会静默读错寄存器。
         if (arch::mmio_read32(base + R_version) != 2) { continue; }
         if (arch::mmio_read32(base + R_device_id) != Dev_id_block) { continue; }
 
         g_base = base;
 
-        /* ---- 状态序列（规范 3.1）：只能按 reset 到 ack 到 driver 的顺序推进，
-         * 跳步会被设备忽略，且之后所有寄存器访问都无定义。 ---- */
+        //  ---- 状态序列（规范 3.1）：只能按 reset 到 ack 到 driver 的顺序推进，
+        // 跳步会被设备忽略，且之后所有寄存器访问都无定义。 ----
         wr(R_status, 0);                                  // reset
         wr(R_status, St_ack);
         wr(R_status, St_ack | St_driver);
 
-        /* 特性协商：v1 一位都不接受（最保守）。
-         * 两个 sel 都读一遍是规范要求的顺序 —— 设备把特性分成高低两半，
-         * 漏读高 32 位就等于「没看全就宣布协商完了」。 */
+        //  特性协商：v1 一位都不接受（最保守）。
+        // 两个 sel 都读一遍是规范要求的顺序 —— 设备把特性分成高低两半，
+        // 漏读高 32 位就等于「没看全就宣布协商完了」。
         wr(R_dev_feat_sel, 0); (void)rd(R_dev_feat);
         wr(R_dev_feat_sel, 1); (void)rd(R_dev_feat);
         wr(R_drv_feat_sel, 0); wr(R_drv_feat, 0);
@@ -239,8 +239,8 @@ bool init() noexcept
         if (!frame.has_value()) { return false; }
         g_dma_pa = frame.value().raw;
         g_dma_va = vm::direct_kva(g_dma_pa);
-        /* 先清零再交给设备：环项与状态字节的初值必须是确定的 0，
-         * 否则「设备没动过这块内存」与「设备写过」无法区分。 */
+        //  先清零再交给设备：环项与状态字节的初值必须是确定的 0，
+        // 否则「设备没动过这块内存」与「设备写过」无法区分。
         arch::zero_page_pa(g_dma_pa);
 
         wr(R_queue_num, static_cast<u32>(Vq_size));
@@ -290,9 +290,9 @@ lib::Result<Superblock, Blk_err> load_super() noexcept
     const auto r = read_sector(Super_lba, buf);
     if (!r.has_value()) { return lib::Result<Superblock, Blk_err>{ lib::unexpected(r.error()) }; }
 
-    /* 逐字段按小端组装 —— 不 cast 结构体指针。
-     * 用 reinterpret_cast 搬结构体会踩对齐假设，而且 `src/dev/` 本来也不允许
-     * 那条转换（检查 C4 把它限死在 `src/arch/` 之内，参见之）。 */
+    //  逐字段按小端组装 —— 不 cast 结构体指针。
+    // 用 reinterpret_cast 搬结构体会踩对齐假设，而且 `src/dev/` 本来也不允许
+    // 那条转换（检查 C4 把它限死在 `src/arch/` 之内，参见之）。
     Superblock sb{};
     sb.magic      = rd_le32(buf + 0);
     sb.version    = rd_le32(buf + 4);

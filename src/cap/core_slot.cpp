@@ -18,9 +18,9 @@ namespace kernel::cap {
 
 namespace {
 
-/* 判定顺序是刻意的：先查「活着」，再查「类型」，最后查「授予」。
- * 已释放的槽位内容不可信（可能残留旧对象），所以必须最先排除，
- * 否则一个被释放又侥幸未被改写的槽位会通过后面的检查。 */
+//  判定顺序是刻意的：先查「活着」，再查「类型」，最后查「授予」。
+// 已释放的槽位内容不可信（可能残留旧对象），所以必须最先排除，
+// 否则一个被释放又侥幸未被改写的槽位会通过后面的检查。
 constexpr bool slot_grants_impl(Slot const& s, Kind k, u16 rights, u8 generic) noexcept
 {
     if (!s.live) { return false; }                              // 已释放
@@ -64,8 +64,8 @@ bool slot_grants(Slot const& s, Kind k, u16 rights, u8 generic) noexcept
  */
 bool gen_matches(Slot const& s, u16 gen) noexcept { return gen_matches_impl(s, gen); }
 
-/* 编译期证明：下面这些断言把「运行期闸门」的真值表固定下来。
- * 断言在宿主编译器上求值，因此闸门一旦被改坏，编译就通不过。 */
+//  编译期证明：下面这些断言把「运行期闸门」的真值表固定下来。
+// 断言在宿主编译器上求值，因此闸门一旦被改坏，编译就通不过。
 
 namespace {
 
@@ -87,8 +87,8 @@ static_assert( slot_grants_impl(make(Kind::Frame, 0x1, 0x3), Kind::Frame, 0x0, 0
 static_assert(!slot_grants_impl(make(Kind::File, 0xF, 0x3), Kind::Frame, 0x1, 0x1));   // 类型不符
 static_assert(!slot_grants_impl(make(Kind::Frame, 0xF, 0x3, false), Kind::Frame, 0x1, 0x1)); // 已释放
 
-/* 通用层同样受「派生不得放大」这条规则约束：
- * 只挡专属权利、放过通用层，等于给了一条绕过收窄的旁路。 */
+//  通用层同样受「派生不得放大」这条规则约束：
+// 只挡专属权利、放过通用层，等于给了一条绕过收窄的旁路。
 static_assert( slot_grants_impl(make(Kind::Frame, 0x1, 0x3), Kind::Frame, 0x1, 0x1));
 static_assert(!slot_grants_impl(make(Kind::Frame, 0x1, 0x1), Kind::Frame, 0x1, 0x2));  // 通用层越权
 

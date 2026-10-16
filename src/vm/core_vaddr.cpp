@@ -32,15 +32,15 @@ constexpr Vaddr decompose_impl(lib::u64 va) noexcept
     };
 }
 
-/* 低 39 位（bit 0..38）。注意是 39 不是 38：Sv39 的 VPN[2] 是 VA[38:30]，
- * 所以 bit 38 属于页号，而不是"符号位之外"的位。
- * 本行初稿写成 0x3F_FFFF_FFFF（只有 38 位），被下面那条"下半天顶点"的往返
- * 断言抓了出来 —— 这两个常量多一位或少一位都会让往返性质失效。 */
+//  低 39 位（bit 0..38）。注意是 39 不是 38：Sv39 的 VPN[2] 是 VA[38:30]，
+// 所以 bit 38 属于页号，而不是"符号位之外"的位。
+// 本行初稿写成 0x3F_FFFF_FFFF（只有 38 位），被下面那条"下半天顶点"的往返
+// 断言抓了出来 —— 这两个常量多一位或少一位都会让往返性质失效。
 constexpr lib::u64 k_low39_mask = 0x0000'007F'FFFF'FFFFull;
 constexpr lib::u64 k_upper_fill = 0xFFFF'FFC0'0000'0000ull;
 
-/* Sv39：bit 38 是符号位，bit 63:39 必须是它的符号扩展。
- * 把低 39 位还原成规范形 —— compose 与 canonicalize 共用这一条。 */
+//  Sv39：bit 38 是符号位，bit 63:39 必须是它的符号扩展。
+// 把低 39 位还原成规范形 —— compose 与 canonicalize 共用这一条。
 constexpr lib::u64 sign_extend_39(lib::u64 low39) noexcept
 {
     return ((low39 >> 38) & 1ull) != 0 ? (low39 | k_upper_fill) : (low39 & k_low39_mask);

@@ -61,8 +61,8 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
         if (s.type != Pt_load || s.memsz == 0) { continue; }   // PT_GNU_STACK 等一律忽略
         any_load = true;
 
-        /* 先查回绕（O4）：vaddr + memsz 一旦溢出，后面所有窗口检查都会被回绕后的
-         * 值骗过去。镜像虽然来自构建期 initramfs，但解析器不该依赖这一点。 */
+        //  先查回绕（O4）：vaddr + memsz 一旦溢出，后面所有窗口检查都会被回绕后的
+        // 值骗过去。镜像虽然来自构建期 initramfs，但解析器不该依赖这一点。
         if (s.memsz > (~lib::u64{ 0 }) - s.vaddr) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Out_of_window) };
         }
@@ -73,33 +73,33 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
         if (!in_user_window(s.vaddr) || !in_user_window(seg_end) || !in_user_window(seg_page_end - 1)) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Out_of_window) };
         }
-        /* 镜像尺寸上限与用户栈窗口是两条独立的边界（V14 的重排把它们拆开，参见
-         *    docs/v1/子代理-v14-B3-任务单.md）。
-         *    旧代码把两者混成一句：align_up_page(end) > USER_STACK_BASE —— 于是
-         *    "镜像能多大"被"栈从哪开始"绑死（当时是 128 KiB）。现在：
-         *      ① 尺寸：> USER_IMAGE_MAX（8 MiB），回 Image_too_large
-         *      ② 压栈：> USER_STACK_BASE，回 Image_overlaps_stack
-         *    两条都会让 execve 失败，所以必须能区分（否则日志里只有一个 err 数字）。 */
+        //  镜像尺寸上限与用户栈窗口是两条独立的边界（V14 的重排把它们拆开，参见
+        // docs/v1/子代理-v14-B3-任务单.md）。
+        // 旧代码把两者混成一句：align_up_page(end) > USER_STACK_BASE —— 于是
+        // "镜像能多大"被"栈从哪开始"绑死（当时是 128 KiB）。现在：
+        // ① 尺寸：> USER_IMAGE_MAX（8 MiB），回 Image_too_large
+        // ② 压栈：> USER_STACK_BASE，回 Image_overlaps_stack
+        // 两条都会让 execve 失败，所以必须能区分（否则日志里只有一个 err 数字）。
         if (seg_page_end > USER_IMAGE_MAX) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Image_too_large) };
         }
         if (seg_page_end > USER_STACK_BASE) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Image_overlaps_stack) };
         }
-        /* ELF 的页同余式：p_vaddr ≡ p_offset (mod PAGE_SIZE)。
-         *   不成立时按页装载会把段内容搬到错误的偏移上 —— 而不是报错，
-         *   于是症状是"程序里某些常量是垃圾"。这里明确回 Bad_align。
-         *   （实测本二进制：p_vaddr = 0x10'02e8、p_offset = 0xf'02e8，同余 0x2e8，
-         *     且它不是页对齐的 —— 这正是旧装法在 map 上撞 Misaligned 的原因。） */
+        //  ELF 的页同余式：p_vaddr ≡ p_offset (mod PAGE_SIZE)。
+        // 不成立时按页装载会把段内容搬到错误的偏移上 —— 而不是报错，
+        // 于是症状是"程序里某些常量是垃圾"。这里明确回 Bad_align。
+        // （实测本二进制：p_vaddr = 0x10'02e8、p_offset = 0xf'02e8，同余 0x2e8，
+        // 且它不是页对齐的 —— 这正是旧装法在 map 上撞 Misaligned 的原因。）
         if (((s.vaddr ^ s.offset) & (PAGE_SIZE - 1)) != 0) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Bad_align) };
         }
         if (s.filesz > s.memsz) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Truncated) };
         }
-        /* 段按页区间递增且不得重叠 —— 否则后一个会覆盖前一个的映射。
-         * 判据用取整后的页界：两个段真的共享一页时明确回 Overlap，
-         * 而不是让它落到 map 的 Already_mapped 上（那样日志里看不出原因）。 */
+        //  段按页区间递增且不得重叠 —— 否则后一个会覆盖前一个的映射。
+        // 判据用取整后的页界：两个段真的共享一页时明确回 Overlap，
+        // 而不是让它落到 map 的 Already_mapped 上（那样日志里看不出原因）。
         const lib::u64 seg_page_begin = align_down_page(s.vaddr);
         if (seg_page_begin < prev_end) {
             return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Overlap) };
@@ -108,15 +108,15 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
         if (out.end < prev_end) { out.end = prev_end; }
         if (!have_base) { image_base = s.vaddr - s.offset; have_base = true; }
 
-        /* W^X 不做强制（ADR-0006/01-vm 列为 v1 不做，参见 docs/adr/0006-最小可用能力集.md），
-         * 但权限照 ELF 的 p_flags 走。 */
+        //  W^X 不做强制（ADR-0006/01-vm 列为 v1 不做，参见 docs/adr/0006-最小可用能力集.md），
+        // 但权限照 ELF 的 p_flags 走。
         const Map_flags mf{ true, (s.flags & Pf_write) != 0, (s.flags & Pf_exec) != 0, true };
 
-        /* 按页装载，且以页对齐的 VA 调 map（参见 P0-1 的第二处必改点）。
-         *   旧循环以 s.vaddr + off 调 map，而 p_vaddr 不必页对齐（实测那份
-         *   busybox 的 RW 段就是 0x10'02e8），于是 map 回 Misaligned、装载失败。
-         *   新循环对每一页取"段与页的交集"，把那段字节拷进页内对应偏移，
-         *   页头/页尾落在段外的部分保持 0（ELF 语义就是如此）。 */
+        //  按页装载，且以页对齐的 VA 调 map（参见 P0-1 的第二处必改点）。
+        // 旧循环以 s.vaddr + off 调 map，而 p_vaddr 不必页对齐（实测那份
+        // busybox 的 RW 段就是 0x10'02e8），于是 map 回 Misaligned、装载失败。
+        // 新循环对每一页取"段与页的交集"，把那段字节拷进页内对应偏移，
+        // 页头/页尾落在段外的部分保持 0（ELF 语义就是如此）。
         for (lib::u64 page = seg_page_begin; page < seg_page_end; page += PAGE_SIZE) {
             const auto frame = alloc_frame();
             if (!frame.has_value()) {
@@ -126,9 +126,9 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
             /* 先整页清零 —— .bss 的尾巴（memsz > filesz 的那部分）就得靠这一步 */
             arch::zero_page_pa(frame.value().raw);
 
-            /* 每页只拷"这一页与段的交集"：段可能从页中间开始、也可能在页中间结束。
-             * want 是交集长度，in_file 是这段里真正来自文件的部分，
-             * 取两者的小者，就是为了让 memsz > filesz 的尾巴留在零上。 */
+            //  每页只拷"这一页与段的交集"：段可能从页中间开始、也可能在页中间结束。
+            // want 是交集长度，in_file 是这段里真正来自文件的部分，
+            // 取两者的小者，就是为了让 memsz > filesz 的尾巴留在零上。
             const lib::u64 lo = (page > s.vaddr) ? page : s.vaddr;
             const lib::u64 hi = (page + PAGE_SIZE < s.vaddr + s.memsz)
                                 ? (page + PAGE_SIZE) : (s.vaddr + s.memsz);
@@ -151,12 +151,12 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
         }
     }
 
-    /* 一个 PT_LOAD 都没走到的镜像（例如只有 PT_GNU_STACK）不能算装好了：
-     * 入口地址指向的代码根本不在空间里。 */
+    //  一个 PT_LOAD 都没走到的镜像（例如只有 PT_GNU_STACK）不能算装好了：
+    // 入口地址指向的代码根本不在空间里。
     if (!any_load) { return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::No_load) }; }
-    /* auxv 的 AT_PHDR/AT_PHNUM/AT_PHENT（glibc 静态起动必需，参见 P0-2）：
-     * phdr 是用户在空间里看到程序头表的地址 —— 映像基址加 e_phoff，
-     * 而映像基址取自首个 PT_LOAD 的 (vaddr - offset)（段在文件与内存里的基准差）。 */
+    //  auxv 的 AT_PHDR/AT_PHNUM/AT_PHENT（glibc 静态起动必需，参见 P0-2）：
+    // phdr 是用户在空间里看到程序头表的地址 —— 映像基址加 e_phoff，
+    // 而映像基址取自首个 PT_LOAD 的 (vaddr - offset)（段在文件与内存里的基准差）。
     out.phdr  = image_base + h.value().phoff;
     out.phnum = h.value().phnum;
     out.phent = h.value().phentsize;

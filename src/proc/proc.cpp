@@ -39,16 +39,16 @@ struct Proc {
     bool      used = false;
 };
 
-/* 单一命名的所有者：进程表只能经本文件的接口改动。
- * 这个数组很大（每个进程一张能力表加两张表），因此必须活在命名空间作用域，
- * 不能放在栈上。 */
+//  单一命名的所有者：进程表只能经本文件的接口改动。
+// 这个数组很大（每个进程一张能力表加两张表），因此必须活在命名空间作用域，
+// 不能放在栈上。
 constinit Proc g_procs[Max_procs]{};
 constinit Pid       g_next_pid = 1;
 constinit lib::usize g_last_inherit = 0;
 cap::Space::Inherit_stat g_last_inherit_stat{};   // 最近一次继承复制了多少槽位
 
-/* 由 pid 取记录。pid 从 1 开始编号（0 表示「没有」），所以下标是 pid - 1；
- * 除了范围还要查 used：未使用的槽位内容不可信。 */
+//  由 pid 取记录。pid 从 1 开始编号（0 表示「没有」），所以下标是 pid - 1；
+// 除了范围还要查 used：未使用的槽位内容不可信。
 [[nodiscard]] Proc* at(Pid pid) noexcept
 {
     if (pid == No_pid || pid > Max_procs) { return nullptr; }
@@ -105,13 +105,13 @@ Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u6
         g_next_pid = static_cast<Pid>(i + 2);
         const Pid me = g_procs[i].snap.pid;
 
-        /* 给自己铸造一份「对本进程的信号 / 等待」能力 ——
-         * 自送信号（raise）与将来 wait 自己的子进程都要用它（`Cap<Process, Signal|Wait>`）。
-         * 铸造即持有（本内核没有环境权限，能力只能被铸造出来）。
-         * 注意铸的是本进程自己的能力空间而不是传入的种子空间：
-         * caps 是上面从种子拷过来的，往种子里铸的话这份拷贝永远看不到它，
-         * self_signal_cap 就会给出一个在本进程空间里空着的槽位，
-         * 于是 tkill(self, sig) 与 raise() 一律回 -EPERM。 */
+        //  给自己铸造一份「对本进程的信号 / 等待」能力 ——
+        // 自送信号（raise）与将来 wait 自己的子进程都要用它（`Cap<Process, Signal|Wait>`）。
+        // 铸造即持有（本内核没有环境权限，能力只能被铸造出来）。
+        // 注意铸的是本进程自己的能力空间而不是传入的种子空间：
+        // caps 是上面从种子拷过来的，往种子里铸的话这份拷贝永远看不到它，
+        // self_signal_cap 就会给出一个在本进程空间里空着的槽位，
+        // 于是 tkill(self, sig) 与 raise() 一律回 -EPERM。
         if (seed != nullptr) {
             const auto self =
                 g_procs[i].caps.create<Process_obj, lib::GAll, Process_obj::full()>(me);
@@ -128,17 +128,17 @@ Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u6
 Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va,
                  u64 trap_stack_pa) noexcept
 {
-    /* 子进程的能力空间先空着（随后由 inherit_caps 填），所以这里传空指针。
-     * 先填再拷是刻意的顺序：继承要求两头都是干净的镜像。 */
+    //  子进程的能力空间先空着（随后由 inherit_caps 填），所以这里传空指针。
+    // 先填再拷是刻意的顺序：继承要求两头都是干净的镜像。
     const Pid child = create_common(parent, as, entry, stack_top, frame_va, trap_stack_pa, nullptr);
     if (child == No_pid) { return No_pid; }
 
     auto* chi = at(child);
 
-    /* 父进程对子进程的能力 —— 终止（`kill`）与等待（`wait4`）的授权依据
-     * （原文就是这条规则，参见 S5.3 第 647 行）。
-     * 铸进父进程的空间里，但把槽位号记在子进程的记录上：
-     * 于是「谁是父」这件事由子进程一侧也能看出来。 */
+    //  父进程对子进程的能力 —— 终止（`kill`）与等待（`wait4`）的授权依据
+    // （原文就是这条规则，参见 S5.3 第 647 行）。
+    // 铸进父进程的空间里，但把槽位号记在子进程的记录上：
+    // 于是「谁是父」这件事由子进程一侧也能看出来。
     auto* par = at(parent);
     if (par != nullptr && chi != nullptr) {
         const auto c = par->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
@@ -151,9 +151,9 @@ void mint_self_cap(Pid child) noexcept
 {
     auto* chi = at(child);
     if (chi == nullptr) { return; }
-    /* 必须在继承之后铸：子进程的能力空间是父进程的镜像（下标与代数逐字相同），
-     * 提前铸会占掉父进程也要用的下标，把继承挤掉一项 ——
-     * 症状是继承过去的 fd 少一个，而不是报错。 */
+    //  必须在继承之后铸：子进程的能力空间是父进程的镜像（下标与代数逐字相同），
+    // 提前铸会占掉父进程也要用的下标，把继承挤掉一项 ——
+    // 症状是继承过去的 fd 少一个，而不是报错。
     const auto self = chi->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
     if (self.has_value()) { chi->snap.self_cap = self.value().id(); }
 }
@@ -164,8 +164,8 @@ bool get_cwd(Pid pid, char* out, lib::usize cap) noexcept
 {
     if (out == nullptr || cap < 2) { return false; }
     const auto* p = at(pid);
-    /* 没设过就回根目录：新进程不在四个创建路径上逐个初始化，
-     * 逐个初始化是「少一处漏一处」的写法，所以这里给一个确定的默认值。 */
+    //  没设过就回根目录：新进程不在四个创建路径上逐个初始化，
+    // 逐个初始化是「少一处漏一处」的写法，所以这里给一个确定的默认值。
     if (p == nullptr || p->snap.cwd[0] != '/') { out[0] = '/'; out[1] = 0; return true; }
     lib::usize n = 0;
     // 留一格给结尾 NUL：n + 1 < cap 是这个意思。
@@ -215,11 +215,11 @@ void seed_stdio(Pid pid) noexcept
 {
     auto* p = at(pid);
     if (p == nullptr) { return; }
-    /* 0/1/2 是控制台。它没有能力对象（cap 留空）：控制台是内核自带的字符设备，
-     * 不是能力空间里的槽位。所以凡是「按 cap 操作」的路径（释放、派生、可用性判定，
-     * 即 `release` / `duplicate_slot` / `usable_raw`）都必须先问 fd 的种类是不是
-     * 控制台 —— 否则会拿那个空槽位号（`Slot_id{0,0}`）去动能力表的第 0 号槽位
-     * （那是一个真实存在的槽位，后果是把无关的能力改坏）。 */
+    //  0/1/2 是控制台。它没有能力对象（cap 留空）：控制台是内核自带的字符设备，
+    // 不是能力空间里的槽位。所以凡是「按 cap 操作」的路径（释放、派生、可用性判定，
+    // 即 `release` / `duplicate_slot` / `usable_raw`）都必须先问 fd 的种类是不是
+    // 控制台 —— 否则会拿那个空槽位号（`Slot_id{0,0}`）去动能力表的第 0 号槽位
+    // （那是一个真实存在的槽位，后果是把无关的能力改坏）。
     for (lib::u64 fd = 0; fd < 3; ++fd) {
         File_desc d{};
         d.used = true;
@@ -237,9 +237,9 @@ Pid create_root(vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va, u6
     return pid;
 }
 
-/* 继承在这里兑现：继承（跨主语途之一）不要求 Transfer 权利。
- * 若在这里要求 Transfer，子进程的能力空间会是空的 ——
- * 给 init 的槽位只有复制权利而没有传递权利，整条用户路径会断在「子进程什么都做不了」。 */
+//  继承在这里兑现：继承（跨主语途之一）不要求 Transfer 权利。
+// 若在这里要求 Transfer，子进程的能力空间会是空的 ——
+// 给 init 的槽位只有复制权利而没有传递权利，整条用户路径会断在「子进程什么都做不了」。
 void inherit_caps(Pid parent, Pid child) noexcept
 {
     auto* par = at(parent);
@@ -250,11 +250,11 @@ void inherit_caps(Pid parent, Pid child) noexcept
     g_last_inherit_stat = par->caps.inherit_into(chi->caps);
     g_last_inherit = chi->caps.live_count() - before;
 
-    /* 根目录能力是继承来的，不是每进程新铸的：继承把槽位下标与代数逐字镜像过去，
-     * 所以父进程那个 Slot_id 在子进程里同样有效，把这个编号抄给子进程即可。
-     * 漏了这一步的症状是「父进程能建文件、所有子进程一律 EACCES」——
-     * 而 shell 的重定向恰好全都发生在子进程里。
-     * 条件用 copied > 0：一个槽位都没搬过来时，抄这个编号只会指到空槽位。 */
+    //  根目录能力是继承来的，不是每进程新铸的：继承把槽位下标与代数逐字镜像过去，
+    // 所以父进程那个 Slot_id 在子进程里同样有效，把这个编号抄给子进程即可。
+    // 漏了这一步的症状是「父进程能建文件、所有子进程一律 EACCES」——
+    // 而 shell 的重定向恰好全都发生在子进程里。
+    // 条件用 copied > 0：一个槽位都没搬过来时，抄这个编号只会指到空槽位。
     if (g_last_inherit_stat.copied > 0) { chi->snap.root_dir_cap = par->snap.root_dir_cap; }
 }
 
@@ -275,9 +275,9 @@ void fd_set(Pid pid, lib::u64 fd, File_desc d) noexcept
     if (p != nullptr && fd < Max_fds) { p->fds[fd] = d; }
 }
 
-/* 打开文件描述的表操作。编号从 1 开始（0 表示「没有」），
- * 所以下标一律是编号减一。这张表是 fd 之间共享偏移的宿主：
- * 两个 fd 指向同一个打开文件描述时，它们的读写位置必须一起动。 */
+//  打开文件描述的表操作。编号从 1 开始（0 表示「没有」），
+// 所以下标一律是编号减一。这张表是 fd 之间共享偏移的宿主：
+// 两个 fd 指向同一个打开文件描述时，它们的读写位置必须一起动。
 lib::u64 ofd_alloc(Pid pid) noexcept
 {
     auto* p = at(pid);
@@ -305,9 +305,9 @@ void ofd_set(Pid pid, lib::u64 id, Ofd v) noexcept
 }
 
 
-/* 取下一个「已到达且未被阻塞」的信号。
- * 先按阻塞掩码筛一遍再挑最小号：挑号顺序必须确定，
- * 否则同一次投递在不同运行里可能先处理不同的信号。 */
+//  取下一个「已到达且未被阻塞」的信号。
+// 先按阻塞掩码筛一遍再挑最小号：挑号顺序必须确定，
+// 否则同一次投递在不同运行里可能先处理不同的信号。
 lib::u32 take_pending(Pid pid) noexcept
 {
     auto* p = at(pid);
@@ -324,8 +324,8 @@ lib::u32 take_pending(Pid pid) noexcept
     return 0;
 }
 
-/* 查出某个信号的处理器与标志。先给默认值再覆盖：
- * 参数非法或信号号越界时调用方拿到的是「默认动作」，而不是未初始化的输出。 */
+//  查出某个信号的处理器与标志。先给默认值再覆盖：
+// 参数非法或信号号越界时调用方拿到的是「默认动作」，而不是未初始化的输出。
 void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_flags) noexcept
 {
     out_handler = Sig_dfl;
@@ -339,8 +339,8 @@ void handler_of(Pid pid, lib::u32 sig, lib::u64& out_handler, lib::u64& out_flag
 void set_handler(Pid pid, lib::u32 sig, lib::u64 handler, lib::u64 flags) noexcept
 {
     auto* p = at(pid);
-    /* 不可捕获的信号（SIGKILL / SIGSTOP）必须挡在这里：
-     * 允许覆盖它们的处理器等于让用户态取消掉内核的强制手段。 */
+    //  不可捕获的信号（SIGKILL / SIGSTOP）必须挡在这里：
+    // 允许覆盖它们的处理器等于让用户态取消掉内核的强制手段。
     if (p == nullptr || sig == 0 || sig >= Nsig || sig_uncatchable(sig)) { return; }
     p->snap.sig.handler[sig] = handler;
     p->snap.sig.flags[sig]   = flags;
@@ -354,8 +354,8 @@ void set_blocked(Pid pid, lib::u32 set, lib::u32 how) noexcept
     else if (how == 1) { p->snap.sig.blocked &= ~set; }      // SIG_UNBLOCK
     else               { p->snap.sig.blocked = set; }        // SIG_SETMASK
 
-    /* SIGKILL 与 SIGSTOP 不可阻塞（Linux 语义）。
-     * 这一句必须放在三种模式之后：否则 SIG_SETMASK 一调用就能把它们挡住。 */
+    //  SIGKILL 与 SIGSTOP 不可阻塞（Linux 语义）。
+    // 这一句必须放在三种模式之后：否则 SIG_SETMASK 一调用就能把它们挡住。
     p->snap.sig.blocked &= ~((1u << 9) | (1u << 19));
 }
 
@@ -373,8 +373,8 @@ bool raise_signal(Pid pid, lib::u32 sig) noexcept
     return true;
 }
 
-/* 找父进程留在子进程记录上的那份「对子进程的信号权」。
- * 三重检查都必要：子进程存在、确实记的是这个父、槽位号落在能力表范围内。 */
+//  找父进程留在子进程记录上的那份「对子进程的信号权」。
+// 三重检查都必要：子进程存在、确实记的是这个父、槽位号落在能力表范围内。
 lib::Optional<lib::Slot_id> signal_cap_for_child(Pid parent, Pid child) noexcept
 {
     auto* chi = at(child);
@@ -384,8 +384,8 @@ lib::Optional<lib::Slot_id> signal_cap_for_child(Pid parent, Pid child) noexcept
     return lib::Optional<lib::Slot_id>{ chi->snap.parent_cap };
 }
 
-/* 找本进程「对自己」的信号权（raise 与 tkill(self) 走它）。
- * 槽位号越界就当作「没有」：那说明这个进程从没铸出过自权。 */
+//  找本进程「对自己」的信号权（raise 与 tkill(self) 走它）。
+// 槽位号越界就当作「没有」：那说明这个进程从没铸出过自权。
 lib::Optional<lib::Slot_id> self_signal_cap(Pid pid) noexcept
 {
     auto* p = at(pid);
@@ -409,8 +409,8 @@ void mark_signalled(Pid pid, lib::u32 sig) noexcept
 {
     auto* p = at(pid);
     if (p == nullptr) { return; }
-    /* 被信号打死也是「退出」：状态必须是僵尸，否则 wait 永远等不到它，
-     * 而退出码按约定记 0（真正的死因在 killed_by 里，见下面的状态组装）。 */
+    //  被信号打死也是「退出」：状态必须是僵尸，否则 wait 永远等不到它，
+    // 而退出码按约定记 0（真正的死因在 killed_by 里，见下面的状态组装）。
     p->snap.state = State::Zombie;
     p->snap.killed_by = sig;
     p->snap.exit_code = 0;
@@ -420,8 +420,8 @@ lib::u64 exit_status_of(Pid pid) noexcept
 {
     const auto* p = at(pid);
     if (p == nullptr) { return 0; }
-    /* 组装 POSIX 的 wait 状态字：被信号杀死则低 7 位是信号号；
-     * 正常退出则退出码在 8..15 位。两种形态互斥，靠 killed_by 是否为 0 区分。 */
+    //  组装 POSIX 的 wait 状态字：被信号杀死则低 7 位是信号号；
+    // 正常退出则退出码在 8..15 位。两种形态互斥，靠 killed_by 是否为 0 区分。
     return p->snap.killed_by != 0 ? static_cast<lib::u64>(p->snap.killed_by & 0x7F)
                                   : (p->snap.exit_code << 8);
 }
@@ -429,8 +429,8 @@ lib::u64 exit_status_of(Pid pid) noexcept
 cap::Space& space_of(Pid pid) noexcept
 {
     auto* p = at(pid);
-    /* 没有这个进程时返回一个空的空间（不是野引用）—— 调用方对它的可用性判定
-     * 一律为假，于是「权限不足」自然地成为结果，调用方不必先判进程是否存在。 */
+    //  没有这个进程时返回一个空的空间（不是野引用）—— 调用方对它的可用性判定
+    // 一律为假，于是「权限不足」自然地成为结果，调用方不必先判进程是否存在。
     static cap::Space g_empty{};
     return p != nullptr ? p->caps : g_empty;
 }
@@ -457,12 +457,12 @@ copy_user_pages(vm::Address_space const& src) noexcept
     }
     vm::Address_space out = fresh.value();
 
-    /* 遍历页表，不要遍历地址（与 free_user_pages 同一条纪律）。
-     *
-     * 旧实现按 4 KiB 步长走满用户地址上限（256 GiB），那是约 6700 万次 `pte_at` 查表，
-     * 而绝大多数地址根本没有映射。真实代价是根表的那 256 项加实际存在的中间表，
-     * 大约两千次。给 busybox sleep 1 做墙钟判据时量到了这个代价
-     * （一次 fork 要好几秒的墙上时间），于是按同一条纪律改掉。 */
+    //  遍历页表，不要遍历地址（与 free_user_pages 同一条纪律）。
+    //
+    // 旧实现按 4 KiB 步长走满用户地址上限（256 GiB），那是约 6700 万次 `pte_at` 查表，
+    // 而绝大多数地址根本没有映射。真实代价是根表的那 256 项加实际存在的中间表，
+    // 大约两千次。给 busybox sleep 1 做墙钟判据时量到了这个代价
+    // （一次 fork 要好几秒的墙上时间），于是按同一条纪律改掉。
     const u64 user_vpn2 = vm::USER_LIMIT >> 30;
     for (u64 vpn2 = 0; vpn2 < user_vpn2; ++vpn2) {
         const u64 l1 = arch::pte_load(src.root.raw, vpn2);
@@ -504,30 +504,30 @@ copy_user_pages(vm::Address_space const& src) noexcept
         }
     }
 
-    /* 分配状态也要跟着走（子进程的 brk 从父进程那里接着长）。
-     * 只拷页表不拷这两个游标，子进程一分配就会覆盖父进程已经用过的地址。 */
+    //  分配状态也要跟着走（子进程的 brk 从父进程那里接着长）。
+    // 只拷页表不拷这两个游标，子进程一分配就会覆盖父进程已经用过的地址。
     out.brk = src.brk;
     out.mmap_top = src.mmap_top;
     return lib::Result<vm::Address_space, vm::Map_err>{ out };
 }
 
-/* 回收整张用户地址空间：叶帧 + 页表帧 + 根表帧。
- *
- * 只回收叶是不够的：每次创建进程都会新建 1 张根表 + 1 个 L1 + 1 个 L0，
- * 漏掉它们就是每个进程永久泄漏 3 帧（帧池前沿被顶高，下一个进程的 trap 栈地址跟着漂）。
- * 调用约束见头文件：as 不能是当前 satp 指向的那一张。 */
+//  回收整张用户地址空间：叶帧 + 页表帧 + 根表帧。
+//
+// 只回收叶是不够的：每次创建进程都会新建 1 张根表 + 1 个 L1 + 1 个 L0，
+// 漏掉它们就是每个进程永久泄漏 3 帧（帧池前沿被顶高，下一个进程的 trap 栈地址跟着漂）。
+// 调用约束见头文件：as 不能是当前 satp 指向的那一张。
 void free_user_pages(vm::Address_space& as) noexcept
 {
     const u64 root = as.root.raw;
     if (root == 0) { return; }
 
-    /* 遍历页表，不要遍历地址（同一条纪律）。
-     * 原先按 4 KiB 步长走满用户地址上限，每次收尾要 6400 万次 `pte_at` 查表；
-     * 改成走表后只访问实际存在的中间表，
-     * 而且叶帧回收与中间表回收合成同一次遍历。
-     *
-     * 只走下半天（用户窗口）：上半天那几百项是从引导根表整段搬过来的
-     * 共享内核页表 —— 动它们等于把内核自己的映射还进帧池。 */
+    //  遍历页表，不要遍历地址（同一条纪律）。
+    // 原先按 4 KiB 步长走满用户地址上限，每次收尾要 6400 万次 `pte_at` 查表；
+    // 改成走表后只访问实际存在的中间表，
+    // 而且叶帧回收与中间表回收合成同一次遍历。
+    //
+    // 只走下半天（用户窗口）：上半天那几百项是从引导根表整段搬过来的
+    // 共享内核页表 —— 动它们等于把内核自己的映射还进帧池。
     const u64 user_vpn2 = vm::USER_LIMIT >> 30;
     for (u64 vpn2 = 0; vpn2 < user_vpn2; ++vpn2) {
         const u64 l1 = arch::pte_load(root, vpn2);
@@ -539,8 +539,8 @@ void free_user_pages(vm::Address_space& as) noexcept
             if (!arch::pte_is_valid(l0) || arch::pte_is_leaf(l0)) { continue; }
             const u64 l0_pa = arch::pte_pa(l0);
 
-            /* 先把这张 L0 里的叶帧还掉，再还表本身。
-             * 顺序不能反：表先还掉的话，那些叶帧的物理地址就再也找不回来了。 */
+            //  先把这张 L0 里的叶帧还掉，再还表本身。
+            // 顺序不能反：表先还掉的话，那些叶帧的物理地址就再也找不回来了。
             for (u64 vpn0 = 0; vpn0 < arch::Pte_per_table; ++vpn0) {
                 const u64 pte = arch::pte_load(l0_pa, vpn0);
                 if (!arch::pte_is_valid(pte) || !arch::pte_is_leaf(pte)) { continue; }
@@ -555,16 +555,16 @@ void free_user_pages(vm::Address_space& as) noexcept
     }
     vm::free_frame(vm::Phys_addr{ root });
 
-    /* 置 0 之后，任何对这个空间的误用都会走「没有根表」的错误路径，
-     * 而不是悄悄遍历已经归还的帧。 */
+    //  置 0 之后，任何对这个空间的误用都会走「没有根表」的错误路径，
+    // 而不是悄悄遍历已经归还的帧。
     as.root = vm::Phys_addr{ 0 };
 }
 
 namespace {
 
-/* 释放一个进程占用的全部资源并清掉它的记录（地址空间 + trap 栈 + 能力 + fd）。
- * reap（僵尸）与 abandon（未运行）共用同一条收尾路径 ——
- * 两处各写一遍必然有一处漏掉某类资源。 */
+//  释放一个进程占用的全部资源并清掉它的记录（地址空间 + trap 栈 + 能力 + fd）。
+// reap（僵尸）与 abandon（未运行）共用同一条收尾路径 ——
+// 两处各写一遍必然有一处漏掉某类资源。
 void release_process(Proc& p) noexcept
 {
     // 顺序：先还内存，再清表。反过来的话清完表就找不到那些帧了。
@@ -595,9 +595,9 @@ lib::Optional<Pid> find_zombie_child(Pid parent, Pid wanted) noexcept
     for (usize i = 0; i < Max_procs; ++i) {
         const auto& p = g_procs[i];
         if (!p.used || p.snap.parent != parent || p.snap.state != State::Zombie) { continue; }
-        /* 指定了 pid 就只认它（`wait4(9999)` 不该返回别的孩子，参见 F4）：
-         * 不带匹配（等任意孩子）时才回退到「第一个僵尸」。
-         * 不这么做的话，等一个特定 pid 会返回别的孩子，调用方拿到的状态就错了。 */
+        //  指定了 pid 就只认它（`wait4(9999)` 不该返回别的孩子，参见 F4）：
+        // 不带匹配（等任意孩子）时才回退到「第一个僵尸」。
+        // 不这么做的话，等一个特定 pid 会返回别的孩子，调用方拿到的状态就错了。
         if (wanted != No_pid && p.snap.pid != wanted) { continue; }
         return lib::Optional<Pid>{ p.snap.pid };
     }
@@ -615,19 +615,19 @@ void reap(Pid pid) noexcept
 void abandon(Pid pid) noexcept
 {
     auto* p = at(pid);
-    /* 只丢还没跑起来的那种（活着且从未与执行体绑定）。
-     * 已经跑过的进程走「标记僵尸再回收」，因为它的栈与地址空间可能还在被引用。 */
+    //  只丢还没跑起来的那种（活着且从未与执行体绑定）。
+    // 已经跑过的进程走「标记僵尸再回收」，因为它的栈与地址空间可能还在被引用。
     if (p == nullptr || p->snap.state != State::Live) { return; }
 
-    /* 先把这两项取出来再释放记录：释放会把快照清空，
-     * 那时就再也找不到父进程与那份能力的编号了。 */
+    //  先把这两项取出来再释放记录：释放会把快照清空，
+    // 那时就再也找不到父进程与那份能力的编号了。
     const Pid parent = p->snap.parent;
     const lib::Slot_id pc = p->snap.parent_cap;
     release_process(*p);
 
-    /* 父进程空间里那份「对子进程的权限」（`Cap<Process,…>`，用来终止与等待子进程的）
-     * 也要还 ——
-     * 不还的话每失败一次创建就吃掉父进程一个能力槽。 */
+    //  父进程空间里那份「对子进程的权限」（`Cap<Process,…>`，用来终止与等待子进程的）
+    // 也要还 ——
+    // 不还的话每失败一次创建就吃掉父进程一个能力槽。
     auto* par = at(parent);
     if (par != nullptr && pc.index < cap::Slot_count) { (void)par->caps.release(pc); }
 }

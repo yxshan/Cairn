@@ -154,8 +154,8 @@ lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, li
     if (n == 0 || n >= Cpio_max_name) {
         return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Name_too_long) };
     }
-    /* 已经存在就不算创建：调用方必须先判断，这里只做一次防御性复核，
-     * 因为重复创建会静默丢掉上一个文件的内容。 */
+    //  已经存在就不算创建：调用方必须先判断，这里只做一次防御性复核，
+    // 因为重复创建会静默丢掉上一个文件的内容。
     if (index_ok(find_index(path))) {
         return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::Is_dir) };
     }
@@ -170,8 +170,8 @@ lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, li
     for (lib::usize i = 0; i < n; ++i) { s.name[i] = path[i]; }
     s.name[n] = 0;
     s.size  = 0;
-    /* 权限位按固定的掩码削减（本内核没有用户可设的 `umask`），
-     * 类型位固定为普通文件。 */
+    //  权限位按固定的掩码削减（本内核没有用户可设的 `umask`），
+    // 类型位固定为普通文件。
     s.mode  = Overlay_file_mode | (mode & 0o777 & ~Fixed_umask);
     s.mtime = now;
 
@@ -212,8 +212,8 @@ lib::Result<lib::Unit, Fs_err> overlay_unlink(const char* path) noexcept
     if (!index_ok(idx)) {
         return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
     }
-    /* 目录还留着子项就不删：留着的话那些子项会变成"父目录不存在"的孤儿，
-     * 而 `is_dir` 是从名字导出的，它们会看起来仍然可打开。 */
+    //  目录还留着子项就不删：留着的话那些子项会变成"父目录不存在"的孤儿，
+    // 而 `is_dir` 是从名字导出的，它们会看起来仍然可打开。
     if (g_slots[idx].is_dir) {
         char child[Cpio_max_name]{};
         const lib::usize plen = norm_len(path);
@@ -299,8 +299,8 @@ overlay_write(lib::u64 entry, lib::u64 off, const void* src, lib::usize n) noexc
     }
 
     lib::u8* const base = data_of(idx);
-    /* 空洞填 0：`lseek` 之后写入、或者 `O_APPEND` 语义之外的非连续写，
-     * 读回来必须是 0 而不是上一次留下的残值。 */
+    //  空洞填 0：`lseek` 之后写入、或者 `O_APPEND` 语义之外的非连续写，
+    // 读回来必须是 0 而不是上一次留下的残值。
     for (lib::u64 k = s.size; k < off; ++k) { base[k] = 0; }
 
     const auto* const p = static_cast<const lib::u8*>(src);

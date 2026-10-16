@@ -46,9 +46,9 @@ int main()
 
     std::printf("L1 分配器测试（V2 的 L1 验证手段）\n");
 
-    /* 保留前 2 MiB（= 512 帧）——与引导时「内核映像之前的 OpenSBI 段」同形。
-     * 总帧数刻意不写死：它跟着构建期给定的 RAM_SIZE 走，
-     * 写死会让「改内存大小」变成「到处找常数」，实测踩过这个坑。 */
+    //  保留前 2 MiB（= 512 帧）——与引导时「内核映像之前的 OpenSBI 段」同形。
+    // 总帧数刻意不写死：它跟着构建期给定的 RAM_SIZE 走，
+    // 写死会让「改内存大小」变成「到处找常数」，实测踩过这个坑。
     constexpr auto k_reserved = static_cast<kernel::lib::usize>(512);
     constexpr auto k_total    = kernel::vm::Frame_count;
     const Phys_addr reserved_end{ RAM_BASE + 2u * 1024 * 1024 };
@@ -65,8 +65,8 @@ int main()
           "首次分配落在第 512 帧（0x8020_0000），保留区不可分配");
     check(frames_free() == k_total - k_reserved - 1, "分配后空闲数减一");
 
-    /* 连续分配：地址递增、互不相同、页对齐、都在 RAM 内。
-     * 四个性质分开记：合成一个 bool 的话失败时看不出是哪一个坏了。 */
+    //  连续分配：地址递增、互不相同、页对齐、都在 RAM 内。
+    // 四个性质分开记：合成一个 bool 的话失败时看不出是哪一个坏了。
     bool sequential = true;
     bool aligned = true;
     bool in_range = true;
@@ -96,12 +96,12 @@ int main()
     check(!alloc_frame().has_value(), "池空时返回空（不是越界、不是保留帧）");
     check(extra == k_total - k_reserved - 101, "取空的帧数 = 空闲总数，既不多也不少");
 
-    /* 全满时归还一帧即可再分配。
-     *
-     * 这条同时暴露了本层的已知局限：位图分不清「保留」与「已分配」，
-     * 所以归还一个从未分配过的帧（含保留区的帧）无法被识别出来。
-     * 归属判定在上层（`cap` 决定谁持有哪个帧），本层只判定位图；
-     * 完整的说明见 phys.hpp 的「已知局限」。 */
+    //  全满时归还一帧即可再分配。
+    //
+    // 这条同时暴露了本层的已知局限：位图分不清「保留」与「已分配」，
+    // 所以归还一个从未分配过的帧（含保留区的帧）无法被识别出来。
+    // 归属判定在上层（`cap` 决定谁持有哪个帧），本层只判定位图；
+    // 完整的说明见 phys.hpp 的「已知局限」。
     free_frame(Phys_addr{ RAM_BASE });
     check(frames_free() == 1, "归还保留区的帧也生效 —— 本层只判定位图，不判定归属（已知局限）");
     const auto again = alloc_frame();

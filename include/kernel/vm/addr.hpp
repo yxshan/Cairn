@@ -54,17 +54,17 @@ inline constexpr lib::u64 MEGA_SIZE  = 1ull << MEGA_SHIFT;
 inline constexpr lib::u64 GIGA_SHIFT = 30;
 inline constexpr lib::u64 GIGA_SIZE  = 1ull << GIGA_SHIFT;
 
-/* ---- 用户地址空间的布局（参见 V8；按真实 busybox 的尺寸重排见 V14 与 B6）----
- * 全部落在用户窗口 `[0, USER_LIMIT)` 内，且互不重叠 —— 这是 `map` 的
- * 正向区间检查（参见 ADR-0011 §1.2）之外的第二层保险。
- *
- * 为什么必须重排（这是实测而不是预留，参见 t2 与 t3）：静态 busybox 的镜像末端是
- *   `0x10'50f8`（1.020 MiB），而旧布局把「镜像上限」与「用户栈基址」混成了
- *   同一个数（`USER_STACK_BASE = 0x2'0000` = 128 KiB），于是 `load_elf` 直接回
- *   `Image_overlaps_stack`、`execve` 返回 `-ENOEXEC`。这跟缺哪个系统调用无关，
- *   是"连第一条指令都到不了"的前置。
- *   重排之后：镜像上限（`USER_IMAGE_MAX` = 8 MiB）与栈基址（16 MiB）解耦，
- *   栈从 16 KiB 涨到 256 KiB（busybox 的 `sh` + musl + 递归下降解析器要深栈）。 */
+//  ---- 用户地址空间的布局（参见 V8；按真实 busybox 的尺寸重排见 V14 与 B6）----
+// 全部落在用户窗口 `[0, USER_LIMIT)` 内，且互不重叠 —— 这是 `map` 的
+// 正向区间检查（参见 ADR-0011 §1.2）之外的第二层保险。
+//
+// 为什么必须重排（这是实测而不是预留，参见 t2 与 t3）：静态 busybox 的镜像末端是
+// `0x10'50f8`（1.020 MiB），而旧布局把「镜像上限」与「用户栈基址」混成了
+// 同一个数（`USER_STACK_BASE = 0x2'0000` = 128 KiB），于是 `load_elf` 直接回
+// `Image_overlaps_stack`、`execve` 返回 `-ENOEXEC`。这跟缺哪个系统调用无关，
+// 是"连第一条指令都到不了"的前置。
+// 重排之后：镜像上限（`USER_IMAGE_MAX` = 8 MiB）与栈基址（16 MiB）解耦，
+// 栈从 16 KiB 涨到 256 KiB（busybox 的 `sh` + musl + 递归下降解析器要深栈）。
 inline constexpr lib::u64 USER_CODE_BASE   = 0x0000'0000'0001'0000ull;   // 64 KiB（与 busybox 默认链接基址一致）
 inline constexpr lib::u64 USER_IMAGE_MAX   = 0x0000'0000'0080'0000ull;   // 8 MiB：单个映像的上限
 inline constexpr lib::u64 USER_STACK_BASE  = 0x0000'0000'0100'0000ull;   // 16 MiB（栈底）

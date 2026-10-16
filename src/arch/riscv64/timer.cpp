@@ -20,8 +20,8 @@ namespace kernel::arch {
 
 namespace {
 
-/* 当前周期（两次 tick 之间隔多少个 time 计数）。0 表示"还没启用定时器"，
- * rearm_timer 用它决定要不要推后比较点。 */
+//  当前周期（两次 tick 之间隔多少个 time 计数）。0 表示"还没启用定时器"，
+// rearm_timer 用它决定要不要推后比较点。
 constinit lib::u64 g_period = 0;
 
 constexpr lib::u64 Sie_stie     = 1ull << 5;    // S 态定时器中断使能
@@ -60,8 +60,8 @@ lib::u64 read_time() noexcept
 void enable_timer_interrupt(lib::u64 period_ticks) noexcept
 {
     g_period = period_ticks;
-    /* stimecmp 是绝对时间比较值，所以这里取"现在 + 一个周期"，
-     * 而不是写一个相对量。 */
+    //  stimecmp 是绝对时间比较值，所以这里取"现在 + 一个周期"，
+    // 而不是写一个相对量。
     write_stimecmp(read_time() + period_ticks);
     /* 两层使能都要开：sie.STIE 是"这一类中断"，sstatus.SIE 是全局总开关。 */
     asm volatile("csrs sie, %0" ::"r"(Sie_stie) : "memory");

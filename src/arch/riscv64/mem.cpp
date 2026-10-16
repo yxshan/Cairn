@@ -28,8 +28,8 @@ namespace {
     return reinterpret_cast<lib::u64*>(vm::direct_kva(table_pa));
 }
 
-/* 已经是内核虚拟地址，直接转指针。与 table_ptr 分开命名，是为了让"传进来的是 PA
- * 还是 VA"在这两个入口上就能看出来 —— 这两者混起来是静默的地址错。 */
+//  已经是内核虚拟地址，直接转指针。与 table_ptr 分开命名，是为了让"传进来的是 PA
+// 还是 VA"在这两个入口上就能看出来 —— 这两者混起来是静默的地址错。
 [[nodiscard]] inline lib::u64* word_ptr(lib::u64 va) noexcept
 {
     return reinterpret_cast<lib::u64*>(va);
@@ -91,8 +91,8 @@ void store_u64(lib::u64 va, lib::u64 value) noexcept { *word_ptr(va) = value; }
 /** @brief 从一个内核虚拟地址读 64 位（store_u64 的反向）。 */
 lib::u64 load_u64(lib::u64 va) noexcept { return *word_ptr(va); }
 
-/* 小宽度存取用 volatile：这些地址可能与设备共享（virtqueue 描述符就是一例），
- * 编译器不许把访问合并、省略或缓存在寄存器里。 */
+//  小宽度存取用 volatile：这些地址可能与设备共享（virtqueue 描述符就是一例），
+// 编译器不许把访问合并、省略或缓存在寄存器里。
 void store_u8(lib::u64 va, lib::u8 v) noexcept { *reinterpret_cast<volatile lib::u8*>(va) = v; }
 void store_u16(lib::u64 va, lib::u16 v) noexcept { *reinterpret_cast<volatile lib::u16*>(va) = v; }
 void store_u32(lib::u64 va, lib::u32 v) noexcept { *reinterpret_cast<volatile lib::u32*>(va) = v; }
@@ -178,8 +178,8 @@ void copy_from_user(void* dst_bytes, lib::u64 uva, lib::usize n) noexcept
     if (!was) { set_sum(true); }
     const auto* const src = reinterpret_cast<const lib::u8*>(uva);   // 豁免点
     for (lib::usize i = 0; i < n; ++i) { dst[i] = src[i]; }
-    /* 恢复现场，而不是无条件清：SUM 可能是调用方自己有意打开的
-     * （验收测试就靠它证明用户映射可读写），无条件清会把调用方的状态改掉。 */
+    //  恢复现场，而不是无条件清：SUM 可能是调用方自己有意打开的
+    // （验收测试就靠它证明用户映射可读写），无条件清会把调用方的状态改掉。
     if (!was) { set_sum(false); }                            // 恢复，不是无条件清
 }
 

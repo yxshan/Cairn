@@ -491,8 +491,8 @@ extern "C" void v14c_tests() noexcept
             (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
                             reinterpret_cast<u64>(&st), 0, 0);
         }
-        /* `cd` 会把 shell 自己的 cwd 改掉，但它跑在子进程里  不影响我们。
-         * 这里把本进程的 cwd 复位，免得后续（若有）判据踩到。 */
+        //  `cd` 会把 shell 自己的 cwd 改掉，但它跑在子进程里  不影响我们。
+        // 这里把本进程的 cwd 复位，免得后续（若有）判据踩到。
         (void)usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/"));
     }
 }

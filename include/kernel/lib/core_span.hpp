@@ -23,8 +23,8 @@ public:
     constexpr Span() noexcept = default;
     constexpr Span(T* data, usize size) noexcept : data_{ data }, size_{ size } {}
 
-    /* 从内建数组推导长度：调用点因此不必手写 sizeof(a)/sizeof(a[0])，
-     * 也就不会在数组退化成指针时静默算出错误长度。 */
+    //  从内建数组推导长度：调用点因此不必手写 sizeof(a)/sizeof(a[0])，
+    // 也就不会在数组退化成指针时静默算出错误长度。
     template <usize N>
     constexpr Span(T (&arr)[N]) noexcept : data_{ arr }, size_{ N } {}
 
@@ -40,8 +40,8 @@ public:
     [[nodiscard]] constexpr T* begin() const noexcept { return data_; }
     [[nodiscard]] constexpr T* end() const noexcept { return data_ + size_; }
 
-    /* 前 n 个元素。n 超过 size 时截到 size（不 panic：这是可预期失败，
-     * 且调用方拿到的仍是一个合法视图）。 */
+    //  前 n 个元素。n 超过 size 时截到 size（不 panic：这是可预期失败，
+    // 且调用方拿到的仍是一个合法视图）。
     [[nodiscard]] constexpr Span<T> first(usize n) const noexcept
     {
         return Span<T>{ data_, n < size_ ? n : size_ };

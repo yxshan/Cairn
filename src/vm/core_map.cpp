@@ -23,9 +23,9 @@ namespace {
 
 constexpr lib::Result<lib::u64, Map_err> pte_bits_impl(Map_flags f) noexcept
 {
-    /* 三种权限全无的页没有意义（也访问不了）：RISC-V 会把 V=1 且 R/W/X=0 的
-     * 叶当成"指向下一级页表的指针"，于是它根本不是叶 —— 与其让它在下游
-     * 变成一次莫名其妙的非叶遍历，不如在这里就判非法。 */
+    //  三种权限全无的页没有意义（也访问不了）：RISC-V 会把 V=1 且 R/W/X=0 的
+    // 叶当成"指向下一级页表的指针"，于是它根本不是叶 —— 与其让它在下游
+    // 变成一次莫名其妙的非叶遍历，不如在这里就判非法。
     if (!f.read && !f.write && !f.execute) {
         return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Bad_flags) };
     }
@@ -145,10 +145,10 @@ constexpr int legal_count() noexcept
     }
     return n;
 }
-/* 合法的 (read,write,execute) 三元组只有 5 个：
- *   R / X / RX / RW / RWX
- * （W 而无 R 非法；三者全无非法的空权限页；X 单独存在是合法的 —— RISC-V 允许只执行页。）
- * 每个三元组可带/不带 user，所以是 10 种。 */
+//  合法的 (read,write,execute) 三元组只有 5 个：
+// R / X / RX / RW / RWX
+// （W 而无 R 非法；三者全无非法的空权限页；X 单独存在是合法的 —— RISC-V 允许只执行页。）
+// 每个三元组可带/不带 user，所以是 10 种。
 static_assert(legal_count() == 10);
 
 } // namespace kernel::vm

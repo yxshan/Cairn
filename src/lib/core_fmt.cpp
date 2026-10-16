@@ -29,9 +29,9 @@ constexpr void reverse(Span<char> out, usize n) noexcept
     }
 }
 
-/* 把「自然逆序」写下的数字位串排好。
- * 位串是低位在前生成的，所以长度判断必须在翻转之前做：
- * 翻转之后 keep 与 ndigits 的关系就看不出来了。 */
+//  把「自然逆序」写下的数字位串排好。
+// 位串是低位在前生成的，所以长度判断必须在翻转之前做：
+// 翻转之后 keep 与 ndigits 的关系就看不出来了。
 constexpr Fmt_result finish(Span<char> out, usize ndigits, usize cap) noexcept
 {
     const bool truncated = ndigits > cap;
@@ -40,8 +40,8 @@ constexpr Fmt_result finish(Span<char> out, usize ndigits, usize cap) noexcept
     return Fmt_result{ keep, truncated };
 }
 
-/* 循环写成 do-while 且位数上界写死 32：v = 0 也必须输出一个 '0'，
- * 而上界保证即使缓冲区极大也不会多写（u64 十进制的上界是 20 位）。 */
+//  循环写成 do-while 且位数上界写死 32：v = 0 也必须输出一个 '0'，
+// 而上界保证即使缓冲区极大也不会多写（u64 十进制的上界是 20 位）。
 constexpr Fmt_result to_dec_impl(Span<char> out, u64 v) noexcept
 {
     const usize cap = out.size();
@@ -72,8 +72,8 @@ constexpr Fmt_result to_hex_impl(Span<char> out, u64 v) noexcept
     return finish(out, n, cap);
 }
 
-/* 带符号十进制：符号位先占一格，余下的交给无符号版本，
- * 因此这里必须自己把 written 加上那一格（否则调用方会少看到一个字符）。 */
+//  带符号十进制：符号位先占一格，余下的交给无符号版本，
+// 因此这里必须自己把 written 加上那一格（否则调用方会少看到一个字符）。
 constexpr Fmt_result to_i64_dec_impl(Span<char> out, i64 v) noexcept
 {
     if (v >= 0) { return to_dec_impl(out, static_cast<u64>(v)); }
@@ -88,15 +88,15 @@ constexpr Fmt_result to_i64_dec_impl(Span<char> out, i64 v) noexcept
 
 } // namespace
 
-/* 公开 API：薄转发。转发本身无副作用，纯粹性由下面那些断言证明。
- * 之所以让公开函数与实现同名不同体：实现要能被断言直接调用（constexpr），
- * 而公开层要能被宿主编译器单独编译成对象文件。 */
+//  公开 API：薄转发。转发本身无副作用，纯粹性由下面那些断言证明。
+// 之所以让公开函数与实现同名不同体：实现要能被断言直接调用（constexpr），
+// 而公开层要能被宿主编译器单独编译成对象文件。
 Fmt_result to_dec(Span<char> out, u64 v) noexcept { return to_dec_impl(out, v); }
 Fmt_result to_hex(Span<char> out, u64 v) noexcept { return to_hex_impl(out, v); }
 Fmt_result to_i64_dec(Span<char> out, i64 v) noexcept { return to_i64_dec_impl(out, v); }
 
-/* 编译期证明：转换的正确性与边界。
- * 这些断言在宿主编译器上求值，因此转换一旦被改坏，编译就通不过。 */
+//  编译期证明：转换的正确性与边界。
+// 这些断言在宿主编译器上求值，因此转换一旦被改坏，编译就通不过。
 
 namespace {
 

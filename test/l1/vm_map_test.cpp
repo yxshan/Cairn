@@ -54,8 +54,8 @@ int main()
                 for (unsigned u = 0; u < 2; ++u) {
                     const auto res = pte_bits_for(f(r != 0, w != 0, x != 0, u != 0));
                     if (!res.has_value()) {
-                        /* 非法只允许两种成因：三种权限全无，或者「写而无读」。
-                         * 其它任何组合被判非法都是实现错了。 */
+                        //  非法只允许两种成因：三种权限全无，或者「写而无读」。
+                        // 其它任何组合被判非法都是实现错了。
                         const bool none = (r == 0 && w == 0 && x == 0);
                         const bool wonly = (w != 0 && r == 0);
                         if (!none && !wonly) { all_ok = false; }

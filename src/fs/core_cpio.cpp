@@ -31,8 +31,8 @@ namespace {
     return 0xFFFF;                       // 非法字符
 }
 
-/* 读一个 8 位十六进制字段。非法字符返回 0xFFFF 哨兵，由调用方判 ——
- * 之所以不让这个函数直接返回错误码：它还要能被 >15 的判定复用。 */
+//  读一个 8 位十六进制字段。非法字符返回 0xFFFF 哨兵，由调用方判 ——
+// 之所以不让这个函数直接返回错误码：它还要能被 >15 的判定复用。
 [[nodiscard]] constexpr bool read_hex8(lib::Span<const lib::u8> img, lib::u64 off,
                                        lib::u64& out) noexcept
 {
@@ -46,8 +46,8 @@ namespace {
     return true;
 }
 
-/* 三个条件缺一不可：off 自身不越界、n 不越界、off+n 不溢出（加法可能回绕）。
- * 只查最后一个是不够的 —— 回绕之后它反而会「成立」。 */
+//  三个条件缺一不可：off 自身不越界、n 不越界、off+n 不溢出（加法可能回绕）。
+// 只查最后一个是不够的 —— 回绕之后它反而会「成立」。
 [[nodiscard]] constexpr bool fits(lib::Span<const lib::u8> s, lib::u64 off, lib::u64 n) noexcept
 {
     return off <= s.size() && n <= s.size() && (off + n) <= s.size();
@@ -67,9 +67,9 @@ parse_impl(lib::Span<const lib::u8> img, lib::u64 off) noexcept
 
     Cpio_entry e{};
     lib::u64 mode = 0, filesize = 0, namesize = 0;
-    /* 字段偏移：magic 6 字节，之后 13 个 8 位十六进制字段。
-     *   ino=6  mode=14  …  filesize=54  …  namesize=94  check=102
-     * （初版把 namesize 写成 14 + 11*8 = 102 —— 那是 check，差一个字段。） */
+    //  字段偏移：magic 6 字节，之后 13 个 8 位十六进制字段。
+    // ino=6  mode=14  …  filesize=54  …  namesize=94  check=102
+    // （初版把 namesize 写成 14 + 11*8 = 102 —— 那是 check，差一个字段。）
     if (!read_hex8(img, off + 14, mode) ||
         !read_hex8(img, off + 14 + 5 * 8, filesize) ||
         !read_hex8(img, off + 14 + 10 * 8, namesize)) {
@@ -100,8 +100,8 @@ parse_impl(lib::Span<const lib::u8> img, lib::u64 off) noexcept
 
     /* 下一条目：数据之后补齐到 4 字节 */
     const lib::u64 next = (e.data_offset + filesize + 3) & ~3ull;
-    /* 名字是 "TRAILER!!!" 则结束（next_offset 记 0）。
-     * 用 0 而不是 next 当结束标记：调用方只需判 0，不必认识这个魔名。 */
+    //  名字是 "TRAILER!!!" 则结束（next_offset 记 0）。
+    // 用 0 而不是 next 当结束标记：调用方只需判 0，不必认识这个魔名。
     const bool trailer = (namesize == 11 && img[e.name_offset] == 'T' &&
                           img[e.name_offset + 1] == 'R' && img[e.name_offset + 2] == 'A' &&
                           img[e.name_offset + 3] == 'I' && img[e.name_offset + 4] == 'L' &&
@@ -136,13 +136,13 @@ bool cpio_name_eq(lib::Span<const lib::u8> img, Cpio_entry const& e, const char*
     return name_eq_impl(img, e, path);
 }
 
-/* 编译期证明：解析器在最小归档与边界输入上的行为。
- * 这些断言在宿主编译器上求值，因此解析一旦被改坏，编译就通不过。 */
+//  编译期证明：解析器在最小归档与边界输入上的行为。
+// 这些断言在宿主编译器上求值，因此解析一旦被改坏，编译就通不过。
 
 namespace {
 
-/* 一个编译期的最小归档：/a.txt（内容 "abcd"）+ TRAILER。
- * 用构造器而不是手写 248 个字符 —— 手写的第一版把字段长度数错了。 */
+//  一个编译期的最小归档：/a.txt（内容 "abcd"）+ TRAILER。
+// 用构造器而不是手写 248 个字符 —— 手写的第一版把字段长度数错了。
 struct Arc {
     lib::u8  b[256]{};   // 248 字节的归档 + 余量
     lib::u64 n = 0;
@@ -227,8 +227,8 @@ static_assert(!name_eq_impl(arc(), parse_impl(arc(), 0).value(), "/b.txt"));
 static_assert(parse_impl(arc(), 124).has_value());
 static_assert(parse_impl(arc(), 124).value().next_offset == 0, "TRAILER 表示结束");
 
-/* 边界：坏 magic 与截断一律被拒 —— 两者必须区分开，
- * 否则「归档损坏」与「读到半条记录」在上层无法分辨。 */
+//  边界：坏 magic 与截断一律被拒 —— 两者必须区分开，
+// 否则「归档损坏」与「读到半条记录」在上层无法分辨。
 constexpr lib::u8 k_bad[110] = { 'X','7','0','7','0','1' };
 static_assert(is_err(parse_impl({ k_bad, sizeof(k_bad) }, 0), Fs_err::Bad_magic));
 constexpr lib::u8 k_short[8] = { '0','7','0','7','0','1','0','0' };

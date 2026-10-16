@@ -221,14 +221,14 @@ read_at(lib::u64 entry, lib::u64 off, void* dst, lib::usize n) noexcept;
 /** @brief 诊断：把第 `i` 个条目的名字写进 `out`（最多 `cap` 字节，总是 NUL 结尾）。 */
 [[nodiscard]] bool name_at(lib::usize i, char* out, lib::usize cap) noexcept;
 
-/* ---- B2：目录视图 ----
- *
- * v1 的归档是扁平的：`/bin/echo` 只是一个"名字里带斜杠"的条目，
- * 归档里没有 `/bin` 这一条。所以目录由名字导出 ——
- * 不建索引、不分配内存，每次枚举线性扫描（v1 只有几个条目）。
- *
- * 这是 initramfs 的常规做法（真内核在这里建 dcache）；v1 直接扫。
- * 覆盖层里的条目也参与目录视图，于是运行时新建的文件能被 `ls` 看到。 */
+//  ---- B2：目录视图 ----
+//
+// v1 的归档是扁平的：`/bin/echo` 只是一个"名字里带斜杠"的条目，
+// 归档里没有 `/bin` 这一条。所以目录由名字导出 ——
+// 不建索引、不分配内存，每次枚举线性扫描（v1 只有几个条目）。
+//
+// 这是 initramfs 的常规做法（真内核在这里建 dcache）；v1 直接扫。
+// 覆盖层里的条目也参与目录视图，于是运行时新建的文件能被 `ls` 看到。
 
 /** @brief `open` 的返回值：这是一个目录，归档里没有对应条目。 */
 inline constexpr lib::u64 Dir_marker = 0xFFFF'FFFF'FFFF'FFFFull;
@@ -252,18 +252,18 @@ struct Dir_item {
 [[nodiscard]] bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept;
 [[nodiscard]] lib::u64 dir_total() noexcept;
 
-/* ---- 可写覆盖层（RAM overlay）----
- *
- * 32 个条目，每个最多 4 页（16 KiB）数据，数据取自 fs 自己的静态池
- * （不从页分配器取：这样"写失败"永远只可能是容量或权利原因，不会中途
- * 因为缺帧而留下半个文件）。
- *
- * 已知限制：覆盖层是内存态，同一次启动内可见，重启即消失；它只服务
- * "在根目录（或某个已有目录）里新写一个普通文件"这一种形状，
- * 不做子目录、不做符号链接、不做元数据（属主、时间戳）的持久化。
- *
- * 条目编号用 `Overlay_tag` 标出，与归档偏移区分开 —— 归档偏移是小的
- * 递增值，最高位永远为 0。 */
+//  ---- 可写覆盖层（RAM overlay）----
+//
+// 32 个条目，每个最多 4 页（16 KiB）数据，数据取自 fs 自己的静态池
+// （不从页分配器取：这样"写失败"永远只可能是容量或权利原因，不会中途
+// 因为缺帧而留下半个文件）。
+//
+// 已知限制：覆盖层是内存态，同一次启动内可见，重启即消失；它只服务
+// "在根目录（或某个已有目录）里新写一个普通文件"这一种形状，
+// 不做子目录、不做符号链接、不做元数据（属主、时间戳）的持久化。
+//
+// 条目编号用 `Overlay_tag` 标出，与归档偏移区分开 —— 归档偏移是小的
+// 递增值，最高位永远为 0。
 
 inline constexpr lib::u64 Overlay_tag   = 1ull << 63;
 inline constexpr lib::u64 Max_overlay   = 32;
@@ -339,11 +339,11 @@ overlay_write(lib::u64 entry, lib::u64 off, const void* src, lib::usize n) noexc
 /** @brief 把大小改成 `size`：变大时新区域填 0，变小时丢弃尾部字节。 */
 [[nodiscard]] lib::Result<lib::Unit, Fs_err> overlay_set_size(lib::u64 entry, lib::u64 size) noexcept;
 
-/* ---- 覆盖层里的目录（`mkdirat` 的落点）----
- *
- * 归档的目录是由名字导出的（没有 `/bin` 这一条）。覆盖层需要一个显式的
- * 目录条目，否则 `mkdirat` 造出来的名字只是个零长度文件，"是目录吗"这个问题
- * 就答不对，`chdir` 与 `unlinkat` 的失败路径也就没东西可判。 */
+//  ---- 覆盖层里的目录（`mkdirat` 的落点）----
+//
+// 归档的目录是由名字导出的（没有 `/bin` 这一条）。覆盖层需要一个显式的
+// 目录条目，否则 `mkdirat` 造出来的名字只是个零长度文件，"是目录吗"这个问题
+// 就答不对，`chdir` 与 `unlinkat` 的失败路径也就没东西可判。
 [[nodiscard]] bool overlay_is_dir(const char* path) noexcept;
 
 /** @brief 建一个目录条目（`is_dir = true`，没有内容）。已存在同名条目返回 `Exists`。

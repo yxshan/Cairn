@@ -62,8 +62,8 @@ void console_write_hex(unsigned long v) noexcept
     char buf[20]{};
     const auto r = lib::to_hex(lib::Span<char>{ buf, sizeof(buf) }, v);
     console_write("0x");
-    /* 只输出真正写进 buf 的那几个字节（r.written），不扫到 NUL ——
-     * 这样即使 to_hex 的缓冲区语义将来变了，输出长度也由它自己报出来。 */
+    //  只输出真正写进 buf 的那几个字节（r.written），不扫到 NUL ——
+    // 这样即使 to_hex 的缓冲区语义将来变了，输出长度也由它自己报出来。
     for (lib::usize i = 0; i < r.written; ++i) { console_putc(buf[i]); }
 }
 
@@ -78,10 +78,10 @@ void console_write_hex(unsigned long v) noexcept
     for (;;) { asm volatile("wfi"); }
 }
 
-/* boot.S 的无栈 trap 向量用这两个入口。
- * 直接走 SBI、不经过 lib 的 sink —— 因为它们可能在任何初始化之前被调用：
- * sink 由组合根安装，安装之前 lib 的输出是静默丢弃的，而引导期的 panic
- * 信息必须真的打出来。 */
+//  boot.S 的无栈 trap 向量用这两个入口。
+// 直接走 SBI、不经过 lib 的 sink —— 因为它们可能在任何初始化之前被调用：
+// sink 由组合根安装，安装之前 lib 的输出是静默丢弃的，而引导期的 panic
+// 信息必须真的打出来。
 
 /** @brief 早期字符串输出（引导期无栈 trap 向量专用；不依赖 lib 的 sink）。 */
 extern "C" void arch_early_putstr(const char* s) noexcept { console_write(s); }

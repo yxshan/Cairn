@@ -37,9 +37,9 @@ struct Queue {
     u8      count = 0;
     bool    live  = false;
 
-    /* ---- 字节管道模式 ----
-     * 与消息队列共用同一个 Channel 能力种类 —— 管道就是一个单向通道，
-     * 区别只在 mode。共用结构的好处是能力层的代码不必认识两种对象。 */
+    //  ---- 字节管道模式 ----
+    // 与消息队列共用同一个 Channel 能力种类 —— 管道就是一个单向通道，
+    // 区别只在 mode。共用结构的好处是能力层的代码不必认识两种对象。
     u8      mode  = 0;      // 0 = 消息，1 = 字节
     u16     rpos  = 0;
     u16     wpos  = 0;
@@ -47,15 +47,15 @@ struct Queue {
     u8      bytes[Pipe_bytes]{};
 };
 
-/* 单一命名的所有者：通道槽位表与分配提示位只能经本文件的接口改动。
- * g_hint 存在的意义是让分配从上次成功的位置继续，避免每次都从 0 扫。 */
+//  单一命名的所有者：通道槽位表与分配提示位只能经本文件的接口改动。
+// g_hint 存在的意义是让分配从上次成功的位置继续，避免每次都从 0 扫。
 constinit Queue  g_queues[Max_channels]{};
 constinit usize  g_hint = 0;
 
-/* 把一个 Slot_id 校验成「活着的通道槽位」，并取出通道下标。
- * 五道检查都必要：槽位存在、活着、代数匹配、类型是通道、
- * 以及槽位里记的对象编号确实指向一个活着的队列 —— 少了最后一条，
- * 一个已被回收的队列会被残留的旧能力重新用起来。 */
+//  把一个 Slot_id 校验成「活着的通道槽位」，并取出通道下标。
+// 五道检查都必要：槽位存在、活着、代数匹配、类型是通道、
+// 以及槽位里记的对象编号确实指向一个活着的队列 —— 少了最后一条，
+// 一个已被回收的队列会被残留的旧能力重新用起来。
 [[nodiscard]] lib::Optional<usize> channel_of(kernel::cap::Space& sp, lib::Slot_id id) noexcept
 {
     // peek 只做边界检查，不做存活与代数校验，所以下面必须自己来。
@@ -87,9 +87,9 @@ lib::Optional<Endpoints> create(kernel::cap::Space& sp) noexcept
     g_queues[idx].count = 0;
     g_hint = (idx + 1) % Max_channels;
 
-    /* 两个端点各铸一个单向能力：发送端只有 Send，接收端只有 Recv。
-     * 这样「谁在写、谁在读」由能力本身表达，不靠调用方自觉。
-     * 任何一步失败都必须把队列位释放掉，否则会漏一个永远活着却无人持有的通道。 */
+    //  两个端点各铸一个单向能力：发送端只有 Send，接收端只有 Recv。
+    // 这样「谁在写、谁在读」由能力本身表达，不靠调用方自觉。
+    // 任何一步失败都必须把队列位释放掉，否则会漏一个永远活着却无人持有的通道。
     const auto send_cap = sp.create<Channel, Channel_generic, Channel::only(Channel::R::Send)>(idx);
     if (!send_cap.has_value()) {
         g_queues[idx].live = false;
@@ -121,10 +121,10 @@ lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Mes
 
     Message out = msg;
     if (msg.has_cap) {
-        /* 跨主体传递的闸门：把能力交给其他主体需要 Transfer 权利
-         * （原文在 S5.3，参见之：「`Transfer`：交给其他主体（对应 `SCM_RIGHTS`）」）。
-         * 这与「从父进程继承」是两条路，继承不要求 Transfer ——
-         * 若把两者混为一谈，子进程的能力空间会是空的。 */
+        //  跨主体传递的闸门：把能力交给其他主体需要 Transfer 权利
+        // （原文在 S5.3，参见之：「`Transfer`：交给其他主体（对应 `SCM_RIGHTS`）」）。
+        // 这与「从父进程继承」是两条路，继承不要求 Transfer ——
+        // 若把两者混为一谈，子进程的能力空间会是空的。
         const auto s = sp.slot_contents(msg.cap);
         if (!s.has_value()) {
             return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::No_such_cap) };
@@ -138,9 +138,9 @@ lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Mes
             return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::No_transfer) };
         }
 
-        /* 把内容带上，并在发送方这边消耗掉源槽位（与 seL4 一致的移动语义）。
-         * 消耗是必须的：否则同一个能力会被两个主体同时持有，
-         * 源槽位那边的代数也就失去意义。 */
+        //  把内容带上，并在发送方这边消耗掉源槽位（与 seL4 一致的移动语义）。
+        // 消耗是必须的：否则同一个能力会被两个主体同时持有，
+        // 源槽位那边的代数也就失去意义。
         out.cap_kind    = s.value().kind;
         out.cap_object  = s.value().object;
         out.cap_rights  = s.value().rights;
@@ -148,8 +148,8 @@ lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Mes
         (void)sp.release(msg.cap);
     }
 
-    /* 管道通道不接受消息：两种模式共用结构，但语义不能混 ——
-     * 往管道里塞一条消息会让字节流的顺序失去意义。 */
+    //  管道通道不接受消息：两种模式共用结构，但语义不能混 ——
+    // 往管道里塞一条消息会让字节流的顺序失去意义。
     if (q.mode == 1) { return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::Bad_handle) }; }
     q.slot[q.tail] = out;
     q.tail = static_cast<u8>((q.tail + 1) % Queue_len);
@@ -173,10 +173,10 @@ lib::Result<Message, Err> recv_at(kernel::cap::Space& sp, lib::Slot_id ch) noexc
     q.head = static_cast<u8>((q.head + 1) % Queue_len);
     --q.count;
 
-    /* 接收方这边按内容铸造一个新槽位 —— 这样跨进程传递才成立
-     * （发送方的槽位号在接收方的空间里没有意义）。
-     * 接收方槽位表满时只能报 Would_block（v1 没有「稍后重试」的机制），
-     * 此时消息已经出队，是已知的取舍。 */
+    //  接收方这边按内容铸造一个新槽位 —— 这样跨进程传递才成立
+    // （发送方的槽位号在接收方的空间里没有意义）。
+    // 接收方槽位表满时只能报 Would_block（v1 没有「稍后重试」的机制），
+    // 此时消息已经出队，是已知的取舍。
     if (m.has_cap) {
         const auto fresh = sp.install_contents(m.cap_kind, m.cap_object, m.cap_rights,
                                                m.cap_generic);
@@ -219,10 +219,10 @@ lib::Optional<Duplex> create_socketpair(kernel::cap::Space& sp) noexcept
 void release(usize channel) noexcept
 {
     if (channel >= Max_channels) { return; }
-    /* 原地复位，不要 g_queues[channel] = Queue{} ——
-     * Queue 里有 4 KiB 的字节环，赋值会在栈上造一个同样大的临时对象，
-     * 触发 `-Wframe-larger-than=4096`（M0-13 的 `cap::Space{}` 是同一类问题）。
-     * 逐字段清零既避免了临时对象，也保证不会漏掉某个下标。 */
+    //  原地复位，不要 g_queues[channel] = Queue{} ——
+    // Queue 里有 4 KiB 的字节环，赋值会在栈上造一个同样大的临时对象，
+    // 触发 `-Wframe-larger-than=4096`（M0-13 的 `cap::Space{}` 是同一类问题）。
+    // 逐字段清零既避免了临时对象，也保证不会漏掉某个下标。
     auto& q = g_queues[channel];
     q.live = false;
     q.head = 0;  q.tail = 0;  q.count = 0;
@@ -235,17 +235,17 @@ void release_all() noexcept
     g_hint = 0;
 }
 
-/* 诊断用：通道编号对外用 0xFFFF_FFFF 表示「不是通道」，
- * 与合法的下标空间分开，调用方不必再用一个 bool 表达同一件事。 */
+//  诊断用：通道编号对外用 0xFFFF_FFFF 表示「不是通道」，
+// 与合法的下标空间分开，调用方不必再用一个 bool 表达同一件事。
 lib::u64 channel_of_slot(kernel::cap::Space& sp, lib::Slot_id id) noexcept
 {
     const auto idx = channel_of(sp, id);
     return idx.has_value() ? static_cast<lib::u64>(idx.value()) : 0xFFFF'FFFFull;
 }
 
-/* 管道 = 在普通通道上打开字节模式。
- * 之所以不另造一种对象：能力层与 fd 层都不必认识两种通道，
- * 而管道的单向下行语义已经由 create 铸出的两个单向能力表达。 */
+//  管道 = 在普通通道上打开字节模式。
+// 之所以不另造一种对象：能力层与 fd 层都不必认识两种通道，
+// 而管道的单向下行语义已经由 create 铸出的两个单向能力表达。
 lib::Optional<Endpoints> create_pipe(kernel::cap::Space& sp) noexcept
 {
     const auto ends = create(sp);
@@ -305,8 +305,8 @@ lib::usize pipe_pending(lib::usize channel) noexcept
     return channel < Max_channels ? static_cast<lib::usize>(g_queues[channel].used) : 0;
 }
 
-/* 还有多少通道槽位可用。上层据此区分「共享槽位耗尽」与「每进程资源耗尽」，
- * 两者必须回不同的错误码，否则调用方无法判断该释放哪一种资源。 */
+//  还有多少通道槽位可用。上层据此区分「共享槽位耗尽」与「每进程资源耗尽」，
+// 两者必须回不同的错误码，否则调用方无法判断该释放哪一种资源。
 lib::usize channels_free() noexcept
 {
     lib::usize n = 0;

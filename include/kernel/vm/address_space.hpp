@@ -169,18 +169,18 @@ void uninstall_user_space() noexcept;
 /// @brief 该 va 是否有叶映射（不区分 U 位，所以不能用来校验用户指针）。
 [[nodiscard]] bool is_mapped(Address_space const& as, lib::u64 va) noexcept;
 
-/* ---- 用户指针校验（参见 P0-6）----
- *
- * 为什么必须有它：`arch::copy_from_user` / `copy_to_user` 只切 `sstatus.SUM`，
- * 不做任何地址校验 —— 而 `SUM` 管的是"U=1 的页能否被 S 模式访问"，
- * U=0 的内核页本来就允许 S 模式访问。于是"用户给的地址"直接落到内核内存上，
- * 一条系统调用就能读写内核（旧实现里 `read` 完全没校验过 `a1`）。
- *
- * 判据（逐条都要满足，任一不满足返回 false，调用点因此回 `-EFAULT`）：
- *   · `[uva, uva+len)` 不跨出用户窗口，且不与 `uva` 回绕；
- *   · 覆盖到的每一页都有叶 PTE，且该叶是 U=1（`is_mapped` 只说明"有叶"，
- *     U=0 的内核映射也会让它返回真 —— 那正是这个洞的上一版）；
- *   · `write == true` 时该叶必须可写。 */
+//  ---- 用户指针校验（参见 P0-6）----
+//
+// 为什么必须有它：`arch::copy_from_user` / `copy_to_user` 只切 `sstatus.SUM`，
+// 不做任何地址校验 —— 而 `SUM` 管的是"U=1 的页能否被 S 模式访问"，
+// U=0 的内核页本来就允许 S 模式访问。于是"用户给的地址"直接落到内核内存上，
+// 一条系统调用就能读写内核（旧实现里 `read` 完全没校验过 `a1`）。
+//
+// 判据（逐条都要满足，任一不满足返回 false，调用点因此回 `-EFAULT`）：
+// · `[uva, uva+len)` 不跨出用户窗口，且不与 `uva` 回绕；
+// · 覆盖到的每一页都有叶 PTE，且该叶是 U=1（`is_mapped` 只说明"有叶"，
+// U=0 的内核映射也会让它返回真 —— 那正是这个洞的上一版）；
+// · `write == true` 时该叶必须可写。
 [[nodiscard]] bool user_ok(lib::u64 uva, lib::u64 len, bool write) noexcept;
 
 } // namespace kernel::vm

@@ -22,13 +22,13 @@ namespace kernel::lib {
 
 namespace {
 
-/* 单一命名的所有者：内部链接 + constinit，只能经本文件的 set_* 接口写入。
- * 这样 lib 不需要认识 arch 的串口驱动，依赖方向只保持「syscall 到 lib」与「arch 到 lib」。 */
+//  单一命名的所有者：内部链接 + constinit，只能经本文件的 set_* 接口写入。
+// 这样 lib 不需要认识 arch 的串口驱动，依赖方向只保持「syscall 到 lib」与「arch 到 lib」。
 constinit void (*g_console_sink)(char) = nullptr;
 constinit void (*g_halt_sink)() = nullptr;
 
-/* 24 字节缓冲够放 u64 的十进制（最长 20 位）加符号，且刻意留了余量：
- * 缓冲一旦偏小，下面的循环只写 r.written 个字节，截断由 core_fmt 报告。 */
+//  24 字节缓冲够放 u64 的十进制（最长 20 位）加符号，且刻意留了余量：
+// 缓冲一旦偏小，下面的循环只写 r.written 个字节，截断由 core_fmt 报告。
 void write_u64(u64 v, bool hex) noexcept
 {
     char buf[24]{};
@@ -46,13 +46,13 @@ void write_i64(i64 v) noexcept
 
 } // namespace
 
-/* 安装副作用。由组合根在引导最早期调用，只调用一次；
- * 之所以用函数而不是让调用方直接写全局：写入点只有这一处可检索。 */
+//  安装副作用。由组合根在引导最早期调用，只调用一次；
+// 之所以用函数而不是让调用方直接写全局：写入点只有这一处可检索。
 void set_console_sink(void (*sink)(char)) noexcept { g_console_sink = sink; }
 void set_halt_sink(void (*sink)()) noexcept { g_halt_sink = sink; }
 
-/* sink 未安装时静默丢弃，而不是 panic：panic 自己也要用 putc 输出，
- * 在这里 panic 会递归。 */
+//  sink 未安装时静默丢弃，而不是 panic：panic 自己也要用 putc 输出，
+// 在这里 panic 会递归。
 void putc(char c) noexcept
 {
     if (g_console_sink != nullptr) { g_console_sink(c); }
@@ -82,11 +82,11 @@ void kprintf(const char* fmt, ...) noexcept
         case 'd': write_i64(__builtin_va_arg(ap, i64)); break;
         case 'u': write_u64(__builtin_va_arg(ap, u64), false); break;
         case 'x': write_u64(__builtin_va_arg(ap, u64), true); break;
-        /* 没有 'p'：见本文件头与 console.hpp 的说明
-         * （把指针转成整数要 reinterpret_cast，而它被限制在 arch 目录内）。 */
+        //  没有 'p'：见本文件头与 console.hpp 的说明
+        // （把指针转成整数要 reinterpret_cast，而它被限制在 arch 目录内）。
         case '%': putc('%'); break;
-        /* 格式串以 '%' 结尾：必须先结束可变参数遍历再返回，
-         * 否则 va_end 被跳过，后续在同一条栈上的格式化输出会读到错位的参数。 */
+        //  格式串以 '%' 结尾：必须先结束可变参数遍历再返回，
+        // 否则 va_end 被跳过，后续在同一条栈上的格式化输出会读到错位的参数。
         case '\0': __builtin_va_end(ap); return;
         default:  putc('%'); putc(*p); break;      // 未知转换：字面输出，不 panic
         }
@@ -95,9 +95,9 @@ void kprintf(const char* fmt, ...) noexcept
     __builtin_va_end(ap);
 }
 
-/* 内部不变式被破坏时的终止路径，不返回。
- * 先输出再停机：顺序不能反，否则日志里看不到原因。
- * 最后的 trap 是兜底 —— sink 未安装时也不能「返回」到一个已经不变量尽失的内核。 */
+//  内部不变式被破坏时的终止路径，不返回。
+// 先输出再停机：顺序不能反，否则日志里看不到原因。
+// 最后的 trap 是兜底 —— sink 未安装时也不能「返回」到一个已经不变量尽失的内核。
 void panic(const char* msg) noexcept
 {
     puts("PANIC: ");

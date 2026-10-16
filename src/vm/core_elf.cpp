@@ -17,10 +17,10 @@ namespace kernel::vm {
 
 namespace {
 
-/* 逐字节拼出整数，而不是把字节流 cast 成结构体：
- *   · 镜像在内存里可以是任意对齐的，结构体 cast 会引入未对齐访问；
- *   · cast 这条路只允许出现在 arch（参见 ADR-0015 §1.5）；
- *   · 显式移位把"小端"这件事写在脸上，读者不必去查主机字节序。 */
+//  逐字节拼出整数，而不是把字节流 cast 成结构体：
+// · 镜像在内存里可以是任意对齐的，结构体 cast 会引入未对齐访问；
+// · cast 这条路只允许出现在 arch（参见 ADR-0015 §1.5）；
+// · 显式移位把"小端"这件事写在脸上，读者不必去查主机字节序。
 [[nodiscard]] constexpr lib::u16 rd_u16(lib::Span<const lib::u8> s, lib::u64 off) noexcept
 {
     return static_cast<lib::u16>(static_cast<lib::u16>(s[off]) |
@@ -39,9 +39,9 @@ namespace {
            (static_cast<lib::u64>(rd_u32(s, off + 4)) << 32);
 }
 
-/* [off, off+n) 是否整段落在镜像内。
- * 三条判据的顺序有讲究：先各判 off 与 n 本身，最后才判 off + n ——
- * 这样即使 off + n 回绕（恶意头可以让它绕回来），前两条也已经先把它挡住。 */
+//  [off, off+n) 是否整段落在镜像内。
+// 三条判据的顺序有讲究：先各判 off 与 n 本身，最后才判 off + n ——
+// 这样即使 off + n 回绕（恶意头可以让它绕回来），前两条也已经先把它挡住。
 [[nodiscard]] constexpr bool fits(lib::Span<const lib::u8> s, lib::u64 off, lib::u64 n) noexcept
 {
     return off <= s.size() && n <= s.size() && (off + n) <= s.size();
@@ -71,29 +71,29 @@ constexpr lib::Result<Elf_header, Elf_err> parse_elf_header_impl(lib::Span<const
     h.phentsize = rd_u16(img, 0x36);
     h.phnum     = rd_u16(img, 0x38);
 
-    /* 一个程序头都没有，则没有可装载的段，装载器无事可做（明确回 No_load，
-     * 而不是让它落到后面"循环了 0 次"的路径上）。 */
+    //  一个程序头都没有，则没有可装载的段，装载器无事可做（明确回 No_load，
+    // 而不是让它落到后面"循环了 0 次"的路径上）。
     if (h.phnum == 0) { return lib::Result<Elf_header, Elf_err>{ lib::unexpected(Elf_err::No_load) }; }
     /* 布局写死 56 字节；别的尺寸读出来的字段位置就是错的，只能拒。 */
     if (h.phentsize != Elf_phdr_size) {
         return lib::Result<Elf_header, Elf_err>{ lib::unexpected(Elf_err::Bad_phdr) };
     }
-    /* 整张程序头表都必须在镜像内。phnum 是 16 位，乘 56 不会溢出。
-     * 这里一次性判掉，后面 parse_elf_phdr 就能只依赖"index < phnum"这一条。 */
+    //  整张程序头表都必须在镜像内。phnum 是 16 位，乘 56 不会溢出。
+    // 这里一次性判掉，后面 parse_elf_phdr 就能只依赖"index < phnum"这一条。
     if (!fits(img, h.phoff, static_cast<lib::u64>(h.phnum) * Elf_phdr_size)) {
         return lib::Result<Elf_header, Elf_err>{ lib::unexpected(Elf_err::Bad_phdr) };
     }
     return lib::Result<Elf_header, Elf_err>{ h };
 }
 
-/* memsz < filesz 只对 PT_LOAD 是错误。
- *   实测踩到（t6 那一轮，那份 busybox；参见 docs/v1/子代理-v14-实现说明.md 的 §8①）：
- *   它的 PT_RISCV_ATTRIBUTES（type 0x70000003）是 filesz = 0x57 / memsz = 0 ——
- *   非装载段的 p_memsz 不参与语义（Linux 只看 PT_LOAD/PT_TLS 的它），
- *   对着它做一致性检查会让整个映像回 Truncated，而日志里只有一句
- *   "ELF 装载失败 err=0"，完全看不出是这个原因。
- *   （主机侧复现脚本：用本仓的 core_cpio.cpp + core_elf.cpp 直接解析
- *     build/initramfs.cpio 里 /bin/busybox 的那一段 —— phdr[0] 就是它。） */
+//  memsz < filesz 只对 PT_LOAD 是错误。
+// 实测踩到（t6 那一轮，那份 busybox；参见 docs/v1/子代理-v14-实现说明.md 的 §8①）：
+// 它的 PT_RISCV_ATTRIBUTES（type 0x70000003）是 filesz = 0x57 / memsz = 0 ——
+// 非装载段的 p_memsz 不参与语义（Linux 只看 PT_LOAD/PT_TLS 的它），
+// 对着它做一致性检查会让整个映像回 Truncated，而日志里只有一句
+// "ELF 装载失败 err=0"，完全看不出是这个原因。
+// （主机侧复现脚本：用本仓的 core_cpio.cpp + core_elf.cpp 直接解析
+// build/initramfs.cpio 里 /bin/busybox 的那一段 —— phdr[0] 就是它。）
 [[nodiscard]] constexpr bool memsz_filesz_ok(Elf_segment const& s) noexcept
 {
     return !(s.type == Pt_load && s.memsz < s.filesz);
@@ -105,8 +105,8 @@ static_assert(!memsz_filesz_ok(Elf_segment{ .type = Pt_load, .filesz = 0x30, .me
 constexpr lib::Result<Elf_segment, Elf_err>
 parse_elf_phdr_impl(lib::Span<const lib::u8> img, Elf_header const& h, lib::usize index) noexcept
 {
-    /* index 越界会让下面的 at 落到程序头表之外：先判它，后面的读才安全
-     * （表本身已在 parse_elf_header 里证明整段在镜像内）。 */
+    //  index 越界会让下面的 at 落到程序头表之外：先判它，后面的读才安全
+    // （表本身已在 parse_elf_header 里证明整段在镜像内）。
     if (index >= h.phnum) {
         return lib::Result<Elf_segment, Elf_err>{ lib::unexpected(Elf_err::Bad_phdr) };
     }
@@ -123,8 +123,8 @@ parse_elf_phdr_impl(lib::Span<const lib::u8> img, Elf_header const& h, lib::usiz
     if (!memsz_filesz_ok(s)) {
         return lib::Result<Elf_segment, Elf_err>{ lib::unexpected(Elf_err::Truncated) };
     }
-    /* 段内容必须整段在镜像里：s.offset 与 s.filesz 都是头里的数，
-     * 不判的话加载期会拿越界的源指针去 copy。 */
+    //  段内容必须整段在镜像里：s.offset 与 s.filesz 都是头里的数，
+    // 不判的话加载期会拿越界的源指针去 copy。
     if (!fits(img, s.offset, s.filesz)) {
         return lib::Result<Elf_segment, Elf_err>{ lib::unexpected(Elf_err::Truncated) };
     }

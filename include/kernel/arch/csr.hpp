@@ -111,8 +111,8 @@ inline void sfence_vma_addr(lib::u64 va) noexcept
     asm volatile("sfence.vma %0, x0" ::"r"(va) : "memory");
 }
 
-/* `stimecmp`（Sstc 扩展的定时器比较寄存器）。
- * 用数值而不是助记符 —— 本机 GNU as 未必认得 `stimecmp` 这个名字。 */
+//  `stimecmp`（Sstc 扩展的定时器比较寄存器）。
+// 用数值而不是助记符 —— 本机 GNU as 未必认得 `stimecmp` 这个名字。
 inline constexpr lib::u64 Csr_stimecmp = 0x14D;
 
 /**

@@ -42,8 +42,8 @@ inline constexpr lib::u64 PteKernelRwx =
 inline constexpr lib::u64 PteKernelRw =
     PteValid | PteRead | PteWrite | PteGlobal | PteAccessed | PteDirty;                // 0xE7
 
-/* 非叶 PTE：只有 Valid。R/W/X 必须全为 0，否则硬件会把它当叶。
- * （M0-3 之前的一次实测就栽在这条上：非叶 PTE 带了权限位。） */
+//  非叶 PTE：只有 Valid。R/W/X 必须全为 0，否则硬件会把它当叶。
+// （M0-3 之前的一次实测就栽在这条上：非叶 PTE 带了权限位。）
 inline constexpr lib::u64 PteTable = PteValid;
 
 /**
@@ -93,8 +93,8 @@ inline constexpr lib::u64 PteTable = PteValid;
     return (pte & (PteRead | PteWrite | PteExecute)) != 0;
 }
 
-/* 用户可访问（U=1）。判据见 ADR-0011 §1.3（参见之）：用户映射必须 U=1，
- * 且只准在用户窗口内。 */
+//  用户可访问（U=1）。判据见 ADR-0011 §1.3（参见之）：用户映射必须 U=1，
+// 且只准在用户窗口内。
 [[nodiscard]] constexpr bool pte_is_user(lib::u64 pte) noexcept { return (pte & PteUser) != 0; }
 [[nodiscard]] constexpr bool pte_is_writable(lib::u64 pte) noexcept
 {

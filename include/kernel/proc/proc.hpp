@@ -72,8 +72,8 @@ inline constexpr lib::u64 Max_fds = 32;
  * 不能引 —— `proc` 不依赖 `fs`）。 */
 inline constexpr lib::usize Max_cwd = 256;
 
-/* 一个打开的文件（v1 只读）。存归档条目偏移而不是裸指针 ——
- * `Snapshot` 会按值跨模块传出，裸指针会违反 F10（参见之）。 */
+//  一个打开的文件（v1 只读）。存归档条目偏移而不是裸指针 ——
+// `Snapshot` 会按值跨模块传出，裸指针会违反 F10（参见之）。
 /** @brief 打开文件描述：Linux `struct file` 的 v1 替身（参见 F3；阻塞点来自 t8）。
  *
  * POSIX 的 `dup`/`dup3`/`F_DUPFD` 共享的是打开文件描述（因此偏移也是共享的），
@@ -154,8 +154,8 @@ struct Snapshot {
     lib::Slot_id self_cap{};           // 自己那份 `Cap<Process,…>`（在自己空间里）
     lib::Slot_id root_dir_cap{};       // 自己空间里那份 `Cap<Dir>`（`/`，7 个权利全给）
     lib::Slot_id parent_cap{};         // **父进程**空间里指向本进程的那份
-    /* 当前工作目录（`chdir` 落地）。空串按 `/` 读：新进程没有显式设过，
-     * 而把它初始化写在四个创建路径上（root/child/clone/exec）迟早漏一个。 */
+    //  当前工作目录（`chdir` 落地）。空串按 `/` 读：新进程没有显式设过，
+    // 而把它初始化写在四个创建路径上（root/child/clone/exec）迟早漏一个。
     char       cwd[Max_cwd]{};         // F14
     lib::u64 entry     = 0;
     lib::u64 stack_top = 0;
@@ -245,11 +245,11 @@ cap::Space::Inherit_stat last_inherit_stat() noexcept;
  * （参见 t8 的实测）。 */
 [[nodiscard]] lib::Optional<Pid> find_zombie_child(Pid parent, Pid wanted = No_pid) noexcept;
 
-/* ---- 当前工作目录（`chdir`）----
- *
- * 走专用入口而不是"取一份 `Snapshot` 再看 `cwd`"：`Snapshot` 现在有近 1 KiB
- * （信号表 520 + 路径 256 + 地址空间 + 若干 id），按值取一份会直接顶到
- * `-Wframe-larger-than=4096`，而调用点还常常要存两份（返回值 + 局部量）。 */
+//  ---- 当前工作目录（`chdir`）----
+//
+// 走专用入口而不是"取一份 `Snapshot` 再看 `cwd`"：`Snapshot` 现在有近 1 KiB
+// （信号表 520 + 路径 256 + 地址空间 + 若干 id），按值取一份会直接顶到
+// `-Wframe-larger-than=4096`，而调用点还常常要存两份（返回值 + 局部量）。
 /**
  * @brief 取当前工作目录（写入缓冲区，总是 NUL 结尾）。
  * @param[in]  pid 进程号。

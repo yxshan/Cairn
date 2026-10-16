@@ -20,8 +20,8 @@
 
 namespace kernel::arch {
 
-/* 本模块用到的三个 SBI 扩展 ID。后两个直接写成 4 字节 ASCII
- * —— 固件把 "DBCN"/"SRST" 这两个词本身当作扩展名，写成数值就一眼能对上。 */
+//  本模块用到的三个 SBI 扩展 ID。后两个直接写成 4 字节 ASCII
+// —— 固件把 "DBCN"/"SRST" 这两个词本身当作扩展名，写成数值就一眼能对上。
 inline constexpr lib::u64 Sbi_eid_console_putchar = 0x01;          // legacy
 inline constexpr lib::u64 Sbi_eid_debug_console   = 0x4442'434E;   // "DBCN"
 inline constexpr lib::u64 Sbi_eid_srst            = 0x5352'5354;   // "SRST"

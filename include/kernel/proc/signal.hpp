@@ -43,10 +43,10 @@ enum class Sig : lib::u8 {
 inline constexpr lib::u64 Sig_dfl = 0;
 inline constexpr lib::u64 Sig_ign = 1;
 
-/* ---- `Process` 能力对象类型（`cap::Kind::Process`）----
- *
- * `Signal` 与 `Wait` 是两种不同的权力 —— 这正是能力模型与"枚举 pid 就能操作"
- * 的差别（同一条理由见 S3.7.3 末尾的注释，参见之）。*/
+//  ---- `Process` 能力对象类型（`cap::Kind::Process`）----
+//
+// `Signal` 与 `Wait` 是两种不同的权力 —— 这正是能力模型与"枚举 pid 就能操作"
+// 的差别（同一条理由见 S3.7.3 末尾的注释，参见之）。
 
 struct Process_obj {
     enum class R : lib::u16 { Signal = 1, Wait = 2 };

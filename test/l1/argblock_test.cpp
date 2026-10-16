@@ -52,10 +52,10 @@ void expect(bool cond, const char* what) noexcept
 
 void test_real_busybox_numbers() noexcept
 {
-    /* 这些数字不是随便取的：它们来自那份静态 busybox 的实测 ELF 头
-     * （程序头偏移 64、基址 0x1'0000，于是 AT_PHDR=0x1'0040、
-     *   程序头条数 6、每项 56 字节、入口 0x1'01d4）。
-     * 用真实值而不是构造值，才能证明「原样带上」这条判据不是自证。 */
+    //  这些数字不是随便取的：它们来自那份静态 busybox 的实测 ELF 头
+    // （程序头偏移 64、基址 0x1'0000，于是 AT_PHDR=0x1'0040、
+    // 程序头条数 6、每项 56 字节、入口 0x1'01d4）。
+    // 用真实值而不是构造值，才能证明「原样带上」这条判据不是自证。
     Auxv_inputs in{};
     in.phdr = 0x1'0040;
     in.phent = 56;
@@ -94,8 +94,8 @@ void test_real_busybox_numbers() noexcept
 
 void test_stability() noexcept
 {
-    /* 同一输入两次调用必须完全一致：一旦结果依赖隐藏状态，
-     * 同一份镜像在不同时刻起动的程序会拿到不同的辅助向量。 */
+    //  同一输入两次调用必须完全一致：一旦结果依赖隐藏状态，
+    // 同一份镜像在不同时刻起动的程序会拿到不同的辅助向量。
     Auxv_inputs in{};
     in.phdr = 0x10040; in.phent = 56; in.phnum = 6; in.entry = 0x101d4;
     const Auxv_table a = kernel::vm::build_auxv(in);

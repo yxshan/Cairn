@@ -60,8 +60,8 @@ inline constexpr usize Frame_count = RAM_SIZE / PAGE_SIZE;   // 由 RAM_SIZE 推
     return (pa.raw & (PAGE_SIZE - 1)) == 0;
 }
 
-/* 帧号与物理地址互转。`pa_to_frame` 的前置条件是 `in_ram(pa)`：
- * 越界输入不会报错，只会算出一个池子之外的帧号。 */
+//  帧号与物理地址互转。`pa_to_frame` 的前置条件是 `in_ram(pa)`：
+// 越界输入不会报错，只会算出一个池子之外的帧号。
 [[nodiscard]] Phys_addr frame_to_pa(usize frame) noexcept;
 [[nodiscard]] usize pa_to_frame(Phys_addr pa) noexcept;
 
@@ -82,9 +82,9 @@ constexpr void reserve_range(lib::Bitmap<N>& pool, Phys_addr begin, Phys_addr en
 
 /* ============ 纯粹性证明（参见 F2）============ */
 
-/* 帧数跟着 RAM_SIZE 走，不是写死的常数 —— 内存大小由构建系统给
- * （128 MiB 得到 32768 帧，512 MiB 得到 131072 帧）。写死会让改内存大小变成一个
- * 必须到处找常数的活。 */
+//  帧数跟着 RAM_SIZE 走，不是写死的常数 —— 内存大小由构建系统给
+// （128 MiB 得到 32768 帧，512 MiB 得到 131072 帧）。写死会让改内存大小变成一个
+// 必须到处找常数的活。
 static_assert(Frame_count == RAM_SIZE / PAGE_SIZE);
 static_assert(align_up_page(0) == 0);
 static_assert(align_up_page(1) == PAGE_SIZE);
@@ -125,8 +125,8 @@ static_assert(reserve_clamps_to_pool());
 
 /* ---- 副作用外壳（`phys.cpp`）---- */
 
-/* 初始化：保留 [RAM_BASE, reserved_end)，其余帧空闲。
- * 只调用一次 —— 第二次调用会把已经分配出去的帧重新标成空闲。 */
+//  初始化：保留 [RAM_BASE, reserved_end)，其余帧空闲。
+// 只调用一次 —— 第二次调用会把已经分配出去的帧重新标成空闲。
 void init(Phys_addr reserved_end) noexcept;
 
 /** @brief 取一个空闲帧；池空时返回空 Optional。 */

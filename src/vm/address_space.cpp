@@ -24,23 +24,23 @@ namespace kernel::vm {
 
 namespace {
 
-/* 向下走一级：返回下一级页表的物理地址；该级不存在则新建一个。
- * （v1 不创建也不接受大页 —— 撞上大页时报 Huge_page 而不是悄悄覆盖。） */
+//  向下走一级：返回下一级页表的物理地址；该级不存在则新建一个。
+// （v1 不创建也不接受大页 —— 撞上大页时报 Huge_page 而不是悄悄覆盖。）
 lib::Result<lib::u64, Map_err> descend(lib::u64 table_pa, lib::usize idx) noexcept
 {
     const lib::u64 entry = arch::pte_load(table_pa, idx);
 
     if (arch::pte_is_valid(entry)) {
-        /* 有效且是叶：这一级本该是中间表，说明 va 落在大页覆盖的区间里。
-         * 覆盖它等于悄悄吃掉一整片映射，所以宁可不支持。 */
+        //  有效且是叶：这一级本该是中间表，说明 va 落在大页覆盖的区间里。
+        // 覆盖它等于悄悄吃掉一整片映射，所以宁可不支持。
         if (arch::pte_is_leaf(entry)) {
             return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Huge_page) };
         }
         return lib::Result<lib::u64, Map_err>{ arch::pte_pa(entry) };
     }
 
-    /* 空的表项：新建一张表再挂上去。先清零是硬要求 —— 页表帧是复用来的，
-     * 不清零就等于把上一个使用者的随机位当成合法的 PTE 用。 */
+    //  空的表项：新建一张表再挂上去。先清零是硬要求 —— 页表帧是复用来的，
+    // 不清零就等于把上一个使用者的随机位当成合法的 PTE 用。
     const auto frame = alloc_frame();
     if (!frame.has_value()) {
         return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
@@ -79,8 +79,8 @@ void unmap_and_free(Address_space& as, lib::u64 va) noexcept
     if (!pte.has_value()) { return; }
     const lib::u64 pa = arch::pte_pa(pte.value());
     (void)unmap(as, va);
-    /* pa == 0 说明这一项是"有效但没有物理页"的条目（v1 不产生它，但解析要稳），
-     * 那种情况下没有帧可以归还。 */
+    //  pa == 0 说明这一项是"有效但没有物理页"的条目（v1 不产生它，但解析要稳），
+    // 那种情况下没有帧可以归还。
     if (pa != 0) { free_frame(Phys_addr{ pa }); }
 }
 
@@ -127,14 +127,14 @@ lib::Result<lib::u64, Map_err> brk_set(Address_space& as, lib::u64 new_brk) noex
                 rollback(as, cur, va);                    // 耗尽就回到原值
                 return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
             }
-            /* 新页必须清零（F2 的根因，t10，参见 tools/gates.py 与本文的分区文档）。
-             *   Linux 的 brk 与 mmap(MAP_ANON) 保证返回零页，而 musl 的 mallocng
-             *   依赖这一点：它 mmap 出一组新页后直接把这些字节当 struct meta 读
-             *   （avail_mask/位域/next）。帧池里的帧是复用的 —— 不清零就会读到
-             *   上一个使用者（另一个进程的堆/页表/栈）的残值，mallocng 的不变式
-             *   被破坏，它自己的 a_crash() 就来了（实测 PC 0xac1d8，正好落在 mmap
-             *   新组的那个函数里）。顺带堵住一条跨进程信息泄漏：不清零的栈/堆会把
-             *   别人的数据交给新进程。 */
+            //  新页必须清零（F2 的根因，t10，参见 tools/gates.py 与本文的分区文档）。
+            // Linux 的 brk 与 mmap(MAP_ANON) 保证返回零页，而 musl 的 mallocng
+            // 依赖这一点：它 mmap 出一组新页后直接把这些字节当 struct meta 读
+            // （avail_mask/位域/next）。帧池里的帧是复用的 —— 不清零就会读到
+            // 上一个使用者（另一个进程的堆/页表/栈）的残值，mallocng 的不变式
+            // 被破坏，它自己的 a_crash() 就来了（实测 PC 0xac1d8，正好落在 mmap
+            // 新组的那个函数里）。顺带堵住一条跨进程信息泄漏：不清零的栈/堆会把
+            // 别人的数据交给新进程。
             arch::zero_page_pa(f.value().raw);
             const auto m = map(as, va, f.value(), Map_flags{ true, true, false, true });
             if (!m.has_value()) {
@@ -144,8 +144,8 @@ lib::Result<lib::u64, Map_err> brk_set(Address_space& as, lib::u64 new_brk) noex
             }
         }
     } else {
-        /* 收缩：逐页解除并回收帧。回收是必须的，否则进程反复 malloc/free 会把
-         * 帧池耗干 —— 而 v1 没有 swap，池干就是系统干。 */
+        //  收缩：逐页解除并回收帧。回收是必须的，否则进程反复 malloc/free 会把
+        // 帧池耗干 —— 而 v1 没有 swap，池干就是系统干。
         for (lib::u64 va = align_up_page(new_brk); va < align_up_page(cur); va += PAGE_SIZE) {
             unmap_and_free(as, va);
         }
@@ -174,8 +174,8 @@ lib::Result<lib::u64, Map_err> mmap_anon(Address_space& as, lib::u64 len) noexce
     }
     const lib::u64 base = align_up_page(as.mmap_top == 0 ? USER_MMAP_BASE : as.mmap_top);
     const lib::u64 end  = base + align_up_page(len);
-    /* end < base 是回绕：base 已经接近 u64 上界时 base + len 会绕回来，
-     * 只判 end > USER_LIMIT 会被绕过的值骗过去。 */
+    //  end < base 是回绕：base 已经接近 u64 上界时 base + len 会绕回来，
+    // 只判 end > USER_LIMIT 会被绕过的值骗过去。
     if (end > USER_LIMIT || end < base) {                 // 越界或回绕
         return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Out_of_window) };
     }
@@ -242,8 +242,8 @@ lib::Result<lib::u64, Map_err> map_user_stack(Address_space& as) noexcept
         if (!f.has_value()) {
             return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::No_frame) };
         }
-        /* 同一条纪律：新栈页清零（否则新进程能读到上一个进程的栈残值，
-         * 而且 musl 起动时对栈尾的若干假设会踩到非零垃圾）。 */
+        //  同一条纪律：新栈页清零（否则新进程能读到上一个进程的栈残值，
+        // 而且 musl 起动时对栈尾的若干假设会踩到非零垃圾）。
         arch::zero_page_pa(f.value().raw);
         const auto m = map(as, USER_STACK_BASE + i * PAGE_SIZE, f.value(),
                            Map_flags{ true, true, false, true });
@@ -272,14 +272,14 @@ lib::Result<lib::Unit, Map_err> map_signal_trampoline(Address_space& as) noexcep
         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::No_frame) };
     }
     arch::zero_page_pa(f.value().raw);
-    /* 两条指令写进帧的头部。写物理帧走直映射 ——
-     * 只能经 arch 的 store 接口（cast 禁令：本文件不得有 reinterpret_cast）。 */
+    //  两条指令写进帧的头部。写物理帧走直映射 ——
+    // 只能经 arch 的 store 接口（cast 禁令：本文件不得有 reinterpret_cast）。
     arch::store_u32(direct_kva(f.value().raw), Trampoline_insn0);
     arch::store_u32(direct_kva(f.value().raw) + 4, Trampoline_insn1);
     /* 取指前必须让 I-cache 看到刚写的字节（帧是复用来的，可能刚被别人取指过）。 */
     arch::fence_i();
-    /* 只读可执行：蹦床不需要可写，写成"只 X"也不行（取指前要能读页表项）——
-     * R+X 是 Linux vDSO 页的同一组位。 */
+    //  只读可执行：蹦床不需要可写，写成"只 X"也不行（取指前要能读页表项）——
+    // R+X 是 Linux vDSO 页的同一组位。
     const auto m = map(as, USER_TRAMPOLINE, f.value(), Map_flags{ true, false, true, true });
     if (!m.has_value()) {
         free_frame(f.value());
@@ -309,8 +309,8 @@ protect(Address_space& as, lib::u64 va, lib::u64 len, Map_flags f) noexcept
     if (va % PAGE_SIZE != 0 || len == 0 || len % PAGE_SIZE != 0) {
         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Misaligned) };
     }
-    /* Bad_flags 的判定与 map 共用一份（pte_bits_for）——
-     * "W 而无 R" 这种非法组合只在一处判，不会漂移。 */
+    //  Bad_flags 的判定与 map 共用一份（pte_bits_for）——
+    // "W 而无 R" 这种非法组合只在一处判，不会漂移。
     const auto bits = pte_bits_for(Map_flags{ f.read, f.write, f.execute, true });
     if (!bits.has_value()) {
         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(bits.error()) };
@@ -329,8 +329,8 @@ protect(Address_space& as, lib::u64 va, lib::u64 len, Map_flags f) noexcept
         const lib::u64 pa = arch::pte_pa(cur.value());
         lib::u64 table = 0;
         lib::usize idx = 0;
-        /* 第二趟会重新走一遍表；这里返回失败是不可能的（第一趟刚查过），
-         * 但保留分支以防将来两趟之间出现别的调用者改表。 */
+        //  第二趟会重新走一遍表；这里返回失败是不可能的（第一趟刚查过），
+        // 但保留分支以防将来两趟之间出现别的调用者改表。
         if (!walk_to_leaf_table(as, p, table, idx)) {
             return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Not_mapped) };
         }
@@ -345,9 +345,9 @@ protect(Address_space& as, lib::u64 va, lib::u64 len, Map_flags f) noexcept
 /* ---- 当前用户地址空间 ---- */
 
 namespace {
-/* 当前用户地址空间这个可变状态的唯一所有者（F4，参见 tools/gates.py）。
- * 放在模块内部而不是导出指针：调用方拿不到裸指针，只能经下面的接口操作，
- * 于是"谁改了它"永远只有一个答案。 */
+//  当前用户地址空间这个可变状态的唯一所有者（F4，参见 tools/gates.py）。
+// 放在模块内部而不是导出指针：调用方拿不到裸指针，只能经下面的接口操作，
+// 于是"谁改了它"永远只有一个答案。
 constinit Address_space g_user{};
 constinit bool          g_user_installed = false;
 } // namespace
@@ -475,10 +475,10 @@ lib::Result<Address_space, Map_err> create_user_address_space() noexcept
         return lib::Result<Address_space, Map_err>{ lib::unexpected(as.error()) };
     }
 
-    /* 上半天的根表项整段搬过来。下标从哪里开始是算出来的，不是记下来的：
-     * USER_LIMIT >> 30 正好是第一个属于上半天（内核）的 VPN2。
-     * 不逐项判断"这个内核项有没有用"：那是要靠人记住常量的活，
-     * 整段复制是结构性的，不会因为加了新窗口而漏掉。 */
+    //  上半天的根表项整段搬过来。下标从哪里开始是算出来的，不是记下来的：
+    // USER_LIMIT >> 30 正好是第一个属于上半天（内核）的 VPN2。
+    // 不逐项判断"这个内核项有没有用"：那是要靠人记住常量的活，
+    // 整段复制是结构性的，不会因为加了新窗口而漏掉。
     const lib::usize kernel_from = static_cast<lib::usize>(USER_LIMIT >> 30);
     for (lib::usize i = kernel_from; i < arch::Pte_per_table; ++i) {
         const lib::u64 e = arch::pte_load(arch::boot_root_pa(), i);
@@ -538,15 +538,15 @@ lib::Result<lib::Unit, Map_err> map(Address_space& as, lib::u64 va, Phys_addr pa
         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(l0.error()) };
     }
 
-    /* 已有映射就报 Already_mapped，而不是覆盖：v1 不支持"改映射"，
-     * 覆盖会让原来那帧的持有者（可能是另一个进程）失去唯一的引用。 */
+    //  已有映射就报 Already_mapped，而不是覆盖：v1 不支持"改映射"，
+    // 覆盖会让原来那帧的持有者（可能是另一个进程）失去唯一的引用。
     if (arch::pte_is_valid(arch::pte_load(l0.value(), v.vpn0))) {
         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Already_mapped) };
     }
     arch::pte_store(l0.value(), v.vpn0, arch::make_leaf_pte(pa.raw, bits.value()));
 
-    /* TLB：改了叶，且可能新建了非叶 —— 保守地全量刷新（规范允许过度刷新）。
-     * 01-vm §1.5 的四条规则允许"一律 sfence.vma(0,0)"作为合法降级实现。 */
+    //  TLB：改了叶，且可能新建了非叶 —— 保守地全量刷新（规范允许过度刷新）。
+    // 01-vm §1.5 的四条规则允许"一律 sfence.vma(0,0)"作为合法降级实现。
     arch::sfence_vma_all();
     return lib::Result<lib::Unit, Map_err>{ lib::Unit{} };
 }

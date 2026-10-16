@@ -32,8 +32,8 @@ constexpr void copy_impl(u8* dst, const u8* src, usize n) noexcept
     for (usize i = 0; i < n; ++i) { dst[i] = src[i]; }
 }
 
-/* 移动的方向不能随便选：源与目标重叠时，前向只会安全地覆盖尚未读到的字节（dst < src），
- * 反向同理。选错方向会把源数据先踩掉，复制出来的是被污染的内容。 */
+//  移动的方向不能随便选：源与目标重叠时，前向只会安全地覆盖尚未读到的字节（dst < src），
+// 反向同理。选错方向会把源数据先踩掉，复制出来的是被污染的内容。
 constexpr void move_impl(u8* dst, const u8* src, usize n) noexcept
 {
     if (dst == src || n == 0) { return; }
@@ -44,8 +44,8 @@ constexpr void move_impl(u8* dst, const u8* src, usize n) noexcept
     }
 }
 
-/* 返回首个不同字节的差值而不是 1/-1：调用方（memcmp 的语义）要求有符号结果，
- * 用差值省一次分支，也不丢失「差多少」这点信息。 */
+//  返回首个不同字节的差值而不是 1/-1：调用方（memcmp 的语义）要求有符号结果，
+// 用差值省一次分支，也不丢失「差多少」这点信息。
 constexpr i32 compare_impl(const u8* a, const u8* b, usize n) noexcept
 {
     for (usize i = 0; i < n; ++i) {
@@ -54,8 +54,8 @@ constexpr i32 compare_impl(const u8* a, const u8* b, usize n) noexcept
     return 0;
 }
 
-/* 取两者长度的较小值 —— copy / compare 的共同前置。
- * 之所以取短不取长：越界读写比「少复制几个字节」严重得多。 */
+//  取两者长度的较小值 —— copy / compare 的共同前置。
+// 之所以取短不取长：越界读写比「少复制几个字节」严重得多。
 constexpr usize min_usize(usize a, usize b) noexcept { return a < b ? a : b; }
 
 } // namespace
@@ -74,10 +74,10 @@ i32 compare(Span<const u8> a, Span<const u8> b) noexcept
     return compare_impl(a.data(), b.data(), min_usize(a.size(), b.size()));
 }
 
-/* ---- C ABI 垫片 ----
- * void* 到 u8* 用 static_cast：这是标准允许的转换，不是 reinterpret_cast
- * （后者被限制在 arch 目录内，这里用了门禁会拦）。
- * 长度参数类型用 unsigned long（LP64 下即 64 位），与 C ABI 一致。 */
+//  ---- C ABI 垫片 ----
+// void* 到 u8* 用 static_cast：这是标准允许的转换，不是 reinterpret_cast
+// （后者被限制在 arch 目录内，这里用了门禁会拦）。
+// 长度参数类型用 unsigned long（LP64 下即 64 位），与 C ABI 一致。
 
 extern "C" void* memset(void* dst, int c, unsigned long n) noexcept
 {
@@ -102,8 +102,8 @@ extern "C" int memcmp(const void* a, const void* b, unsigned long n) noexcept
     return compare_impl(static_cast<const u8*>(a), static_cast<const u8*>(b), n);
 }
 
-/* 编译期证明：原语的行为与边界。
- * 这些断言在宿主编译器上求值，因此原语一旦被改坏，编译就通不过。 */
+//  编译期证明：原语的行为与边界。
+// 这些断言在宿主编译器上求值，因此原语一旦被改坏，编译就通不过。
 
 namespace {
 

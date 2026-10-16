@@ -149,8 +149,8 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
     }
 
-    /* ---- 1. 已知 mtime 的往返：三条路径看同一件事 ----
-     * 1700000000 对应 2023-11-14 UTC，所以 `ls -l` 的日期列必须出现 2023，且不能是 1970。 */
+    //  ---- 1. 已知 mtime 的往返：三条路径看同一件事 ----
+    // 1700000000 对应 2023-11-14 UTC，所以 `ls -l` 的日期列必须出现 2023，且不能是 1970。
     {
         constexpr u64 known = 1700000000ull;          // 2023-11-14
         static u8 ts[32] = { ' ' };
@@ -218,8 +218,8 @@ extern "C" void _start(long argc, char** argv) noexcept
                         reinterpret_cast<u64>("/f18"), reinterpret_cast<u64>(ts), 0);
         const i64 before = mtime_by_fstat("/f18");
 
-        /* 内核没有 RTC：`utimensat(times=NULL)` 的"现在"是开机以来的秒数，
-         * 所以判据不能是"变大"，只能是"变了，并且等于现在"。 */
+        //  内核没有 RTC：`utimensat(times=NULL)` 的"现在"是开机以来的秒数，
+        // 所以判据不能是"变大"，只能是"变了，并且等于现在"。
         static u8 clk[16] = { 1 };
         (void)usr::sys2(usr::Nr_clock_gettime, 0, reinterpret_cast<u64>(clk));
         const i64 now = static_cast<i64>(rd64(clk + 0));

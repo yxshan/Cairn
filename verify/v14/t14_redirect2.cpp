@@ -96,12 +96,12 @@ extern "C" void _start(long argc, char** argv) noexcept
     const Cap n2 = run_captured("busybox sh -c \"ls /nosuchfile 2>&1\"");
     report("N2 嵌套 shell（内层做 2>&1）", n2);
 
-    /* 对照格原来用 `ls /nosuchfile`（无 2>&1）期望"管道为空"—— 那个前提是错的：
-     * `verify/v14/t15_streams.cpp` 把 stdout 与 stderr 分开接管道后实测到
-     * `busybox ls` 的报错写在 stdout 上（29 字节：stdout 29 / stderr 0）。
-     * 修 H1/H3 之前它显示 0 字节只是因为 shell 死在 `Bad file descriptor`、`ls` 没跑。
-     * 现在的对照换成落点确定的写法：`echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2。
-     * @see docs/v1/子代理-t15-修复说明.md */
+    //  对照格原来用 `ls /nosuchfile`（无 2>&1）期望"管道为空"—— 那个前提是错的：
+    // `verify/v14/t15_streams.cpp` 把 stdout 与 stderr 分开接管道后实测到
+    // `busybox ls` 的报错写在 stdout 上（29 字节：stdout 29 / stderr 0）。
+    // 修 H1/H3 之前它显示 0 字节只是因为 shell 死在 `Bad file descriptor`、`ls` 没跑。
+    // 现在的对照换成落点确定的写法：`echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2。
+    // @see docs/v1/子代理-t15-修复说明.md
     const Cap n3 = run_captured("busybox sh -c \"echo ERR 1>&2\"");
     report("N3 嵌套对照（显式 stderr，无 2>&1）", n3);
 
