@@ -299,7 +299,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 u4 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/d23"), 0);
         //  `AT_REMOVEDIR` 在本内核是已登记的偏离：回 -EINVAL，不删目录。
-        // 依据是任务单 §4 那一行（“flags=0；AT_REMOVEDIR(0x200) 则 -EINVAL 并记偏离”）。
+        // 依据是任务单 §4 那一行原文：“flags=0；AT_REMOVEDIR(0x200) 一律回 -EINVAL 并记偏离”。
         const i64 u5 = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/d23"), 0x200 /*AT_REMOVEDIR*/);
         mark("t23: unlinkat 删普通文件回 0", u1 == 0, u1);
