@@ -2,7 +2,7 @@
  * @resp    验四件事，每一件都独立、都能在实现缺失时失败：① FP 算术真的能跑；
  *          ② f8 与 `fcsr.frm` 跨一次 trap 存活；③ clone 继承 FP；④ execve 重置 FP。
  * @nonresp 不自己验 ④ 的最后一跳：它带着 f8=42.0 去 execve `/bin/chain`，由 `chain` 在
- *          自己的 `_start` 里读 f8 并判"重置"（打印 "fp: execve reset f8 OK"）—— 只有被
+ *          自己的 `_start` 里读 f8 并判"重置"（`chain.cpp` 打印 "fp: execve reset f8 OK"）—— 只有被
  *          exec 出来的新映像才能证明"重置"，同一个映像没法证明自己是从零开始的。
  * @onfail  任一判据不成立就在 `fail()` 里打印 `fp: FAIL — <原因>` 并以退出码 1 结束。
  * @note    本程序是 `init` 传下来的第二条链：`init` 先 execve `/bin/fp`（本文件），再 execve

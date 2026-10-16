@@ -3,7 +3,7 @@
  *          getpid/getppid/getcwd/set_tid_address/dup/dup3/fcntl/lseek/fstat/ioctl/clock_gettime/
  *          readv/writev/uname/prlimit64/exit_group（子进程）+ Deny 表 + 重定向 + 2>&1（编号源见 @see docs/abi/riscv64-syscalls.tsv）。
  * @nonresp 不回答"某个编号有没有被调到过"（那是 busybox 的 ENOSYS 报告做的事）：它只回答"语义对不对"。
- * @onfail  每条判据失败就打一行 `b3: <判据名> = <实测值>  FAIL`，最后以非零码退出 —— make test 的门禁会炸。
+ * @onfail  失败时打 `b3: FAIL <名字>`（实际输出形如 `b3: <判据名> = <实测值>  FAIL`），最后以非零码退出。
  * @note    为什么必须有它：busybox 的报告只能说明"某个编号被调到过"，说明不了"语义对不对"；
  *          两者互为交叉证据（busybox 说谁被调到，本程序说语义对不对）。
  * @warning 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）：所有缓冲都在栈上或显式初始化，

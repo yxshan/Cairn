@@ -1,5 +1,5 @@
 /** @brief V10 验收的一半（@see docs/v1/待完成清单.md §2.3）：被 `execve("/bin/echo")` 装载出来的最小程序。
- * @resp    打印自己的 `argv`，再以退出码 7 结束 —— 父进程（`init`）把它读回来打印 `code=7`。
+ * @resp    打印自己的 `argv`，再以退出码 7 结束 —— 父进程用 `wait4` 把它读回来打印 `code=7`（@see Makefile）。
  * @nonresp 不做系统调用语义验收（那是 `b3` 的事），不测信号（那是 `init` 的 signal_tests）。
  * @onfail  本程序没有失败路径：唯一可能失败的 `execve` 失败时它根本不会运行。
  * @note    退出码必须非 0（7）：若用 0，父进程分不清"传过来了"和"压根没传"。 */
