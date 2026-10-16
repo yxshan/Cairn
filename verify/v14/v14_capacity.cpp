@@ -4,7 +4,8 @@
  * 动机（读源码得到的假设，这里要实测）：`src/tcb/tcb.cpp:21-23` 写着
  *   「槽位要到 `tcb::destroy`（`sched::run_all` 的收尾）才回收，所以已死的执行体
  *     仍占槽位」—— 而 `sched::run_all` 的一次收尾发生在整轮用户态测试结束之后。
- *   把执行体上限从 8 提到 32，是为了让 busybox 那次 fork 不再静默 `-EAGAIN`，
+ *   把执行体上限 `Max_tcbs`（`tcb::Max_tcbs`）从 8 提到 32，是为了让 busybox 那次 fork
+ *   不再静默 `-EAGAIN`，
  *   但没有让槽位可复用。
  *
  * 这条探针回答两个可量化的问题：
@@ -17,6 +18,8 @@
  * @resp    量 `clone` 的容量与泄漏：第一次失败发生在第几次（= 剩余 fork 预算），以及槽位是否在子进程退出后回收。
  * @nonresp 不改执行体上限；只给出可量化的次数。
  * @onfail  若"槽位要到整轮结束才回收"，连续 fork 会在第 N 次失败 —— 本探针报出这个 N。
+ * @see `Max_tcbs`（执行体上限常量）
+ * @see `t6`（那一轮的 busybox fork 探针）
  */
 
 #include "sys.hpp"

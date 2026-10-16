@@ -8,6 +8,7 @@
  * @resp    把 -EMFILE 缩到最小：三轮完全相同的 pipe2 + fork + 子进程 `dup3` 报告。
  * @nonresp 不加 exec、不加 dump，避免把别的问题混进来。
  * @onfail  若第 2 轮起就失败，说明第一次 fork/退出改变了后续状态 —— 报出轮号。
+ * @see `t14_writer`（那个 -24/-EMFILE 的来源）
  */
 
 #include "probe.hpp"

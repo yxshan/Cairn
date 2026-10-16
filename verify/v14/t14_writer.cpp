@@ -1,8 +1,11 @@
 /**
  * @brief 决定性探针：`dup3` 之后 `execve`，哪些 fd 活下来了？
  *
- * 起因（我自己的观测，原始日志在 docs/v1 下那一轮的 raw 目录：
- * t14_capture.log 与 t14_writer.log）：
+ * 起因（我自己的观测，原始日志是下面这两份；`@see` 给出它们的确切路径）：
+ *   `t14_capture.log`
+ *   `t14_writer.log`
+ * @see docs/v1/t14-raw/t14_capture.log
+ * @see docs/v1/t14-raw/t14_writer.log
  *   E1 = `dup3(pipe_w, 1)` 之后 execve 则 exec 出来的映像 `write(1)` = 2（父进程读到 "WW"）；
  *   E2 = 上面再加一次 `dup3(1, 2)` 之后 execve 则 exec 出来的映像 `write(fd1)` = -9、
  *        `fcntl(1, F_GETFD)` = -9（fd 1 的槽位没了）。

@@ -381,7 +381,7 @@ void check_out_of_scope_enosys() noexcept
         {  40, "mount" },        {  43, "statfs" },      {  45, "truncate" },
         {  46, "ftruncate" },    {  48, "faccessat" },   {  49, "chdir" },
         {  50, "fchdir" },       {  73, "ppoll" },       {  78, "readlinkat" },
-        /*  `nanosleep` 已从"范围外"移出 —— 实测 `busybox sleep 1`
+        /*  `nanosleep(101)` 已从"范围外"移出 —— 实测 `busybox sleep 1`
          *   会以 exit 0 结束且根本没睡（ENOSYS）。那不是"范围外可以不管"，而是
          *   "被用作节拍/门禁时静默假通过"。后来按观测实现了它（v1 的做法：让出 + 看
          *   `time` CSR），则 它不再回 `-ENOSYS`，本清单把它移走并在文档里登记。 */
@@ -436,6 +436,8 @@ void check_exit_group() noexcept
 }
 
 /* ---------------- 审计观察一：等待子进程时是否用 a0(pid) / a2(options) ----------------
+ * 原判据用的两种调用形状（写在这里供核对）：`wait4(9999, ..., 0)`
+ * 与 `wait4(child, ..., WNOHANG)`；下面 (a)(b) 两条就是它们的期望值。
  *
  * 两条独立的判别：
  *   (a) 有一个已死的子进程时，只等 9999 这个 pid 的正确语义是 `-ECHILD`
