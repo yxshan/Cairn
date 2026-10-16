@@ -392,6 +392,13 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 {
     switch (nr) {
     case 48:  return "faccessat";
+    case 33:  return "mknodat";
+    case 34:  return "mkdirat";
+    case 35:  return "unlinkat";
+    case 36:  return "symlinkat";
+    case 37:  return "linkat";
+    case 39:  return "umount2";
+    case 40:  return "mount";
     case 71:  return "sendfile";
     case 73:  return "ppoll";
     case 88:  return "utimensat";
@@ -460,18 +467,22 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         /* 文件写：v1 的 fs 是**只读** initramfs ⇒ `EROFS`（**不是** ENOSYS，也不是假成功） */
         return -30;
     }
-    if (table_used) { return -9; }                                     // 目录/未知 ⇒ -EBADF
-
-    if (fd != 1 && fd != 2) { return -9; }                             // -EBADF
-    lib::u8 chunk[kChunk]{};
-    lib::u64 done = 0;
-    while (done < len) {
-        const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
-        arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
-        for (lib::u64 k = 0; k < n; ++k) { lib::putc(static_cast<char>(chunk[k])); }
-        done += n;
+    /* ★ t13/G2：控制台（fd 0/1/2 的真表项）—— `write` 打到串口 */
+    if (table_used && d.value().kind == proc::Fd_kind_console) {
+        lib::u8 chunk[kChunk]{};
+        lib::u64 done = 0;
+        while (done < len) {
+            const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+            arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
+            for (lib::u64 k = 0; k < n; ++k) { lib::putc(static_cast<char>(chunk[k])); }
+            done += n;
+        }
+        return static_cast<lib::i64>(done);
     }
-    return static_cast<lib::i64>(done);
+    /* ★ t13/G2：**不再**"表里没有也往控制台写"。0/1/2 现在有真表项，
+     * 所以 `close(1)` 之后 `write(1, …)` 必须回 `-EBADF`（Linux 语义），
+     * 而不是悄悄写到串口（那会让"关掉了还能写"变成一个假成功）。 */
+    return -9;                                                         // -EBADF
 }
 
 [[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
@@ -484,7 +495,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
     lib::u8 buf[kChunk]{};
     if (d.value().kind == 3) { return -21; }                           // -EISDIR
-    if (d.value().kind == 4) {
+    if (d.value().kind == proc::Fd_kind_console) {
         /* ★ F6（t8）：fd 0 是"控制台输入"，而 v1 **没有输入源** ⇒ 回 `0`（EOF），
          * 而不是旧行为的 `-EBADF`（那会让 `read(0)` 变成"fd 没打开"这种非 Linux 语义，
          * 也是 busybox 的 `rm -r` 在没有 tty 时静默取默认答案的原因之一）。 */
@@ -538,6 +549,59 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         }
     }
     return static_cast<lib::i64>(done);
+}
+
+/* ★ t13/G2：`File_desc` 有没有**后端能力**？控制台（`kind == 4`）没有 —— 它由内核自带，
+ * 不是能力空间里的槽位。凡是 `release`/`duplicate_slot`/`usable_raw` 之前都必须先问这一句，
+ * 否则会拿空的 `Slot_id{0,0}` 去动能力表的**第 0 号槽位**（那是个真实槽位）。 */
+[[nodiscard]] bool fd_has_cap(proc::File_desc const& d) noexcept
+{
+    return d.kind == proc::Fd_kind_file || d.kind == proc::Fd_kind_channel
+        || d.kind == proc::Fd_kind_dir;
+}
+
+/* ★ t13/G1：关闭一个 fd 的**统一收尾** —— 能力、通道引用计数、打开文件描述（ofd）三件事。
+ * `close`、`dup3` 覆盖目标、`execve` 的 `FD_CLOEXEC` 三处共用它：t10 的 `dup3` 正是漏了
+ * 第三件（ofd）⇒ 反复覆盖会耗光 `Max_ofds=32` 并让 `dup` 静默失去 POSIX 共享语义。 */
+void close_fd(proc::Pid me, lib::u64 fd) noexcept
+{
+    const auto d = proc::fd_get(me, fd);
+    if (!d.has_value() || !d.value().used) { return; }
+    if (fd_has_cap(d.value())) { (void)proc::space_of(me).release(d.value().cap); }
+
+    /* 若是管道/套接字端，且**没有别的 fd** 还指着同一个通道，就回收通道。 */
+    if (d.value().kind == proc::Fd_kind_channel) {
+        const lib::u64 ch = d.value().object;
+        bool still = false;
+        for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+            if (k == fd) { continue; }
+            const auto x = proc::fd_get(me, k);
+            if (x.has_value() && x.value().used && x.value().kind == proc::Fd_kind_channel &&
+                x.value().object == ch) { still = true; break; }
+        }
+        if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
+    }
+    /* 打开文件描述：最后一个引用者消失时回收 */
+    if (d.value().ofd != 0) {
+        bool still = false;
+        for (lib::u64 k = 0; k < proc::Max_fds && !still; ++k) {
+            if (k == fd) { continue; }
+            const auto x = proc::fd_get(me, k);
+            if (x.has_value() && x.value().used && x.value().ofd == d.value().ofd) { still = true; }
+        }
+        if (!still) { proc::ofd_set(me, d.value().ofd, proc::Ofd{}); }
+    }
+    proc::fd_set(me, fd, proc::File_desc{});          // used = false
+}
+
+/* ★ t13/G5：`execve` 兑现 `FD_CLOEXEC`（POSIX）。**只在 exec_into 成功之后**调用 ——
+ * 失败的 execve 不能关掉任何 fd（Linux 也是这么定义的）。 */
+void close_cloexec_fds(proc::Pid me) noexcept
+{
+    for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+        const auto d = proc::fd_get(me, k);
+        if (d.has_value() && d.value().used && d.value().cloexec) { close_fd(me, k); }
+    }
 }
 
 /* 找一个**最小可用**的 fd（`from` 起）。0 表示没有空位。 */
@@ -606,6 +670,9 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (!read_arg_list(a2, envs, g_env_store)) { f.x[10] = static_cast<u64>(-14); break; }
 
         if (!exec_into(span.value(), f, args, envs)) { f.x[10] = static_cast<u64>(-8); break; }
+        /* ★ t13/G5：execve **成功之后**兑现 `FD_CLOEXEC`（POSIX）。
+         * 失败路径不关任何 fd —— 与 Linux 一致。 */
+        close_cloexec_fds(proc::current());
         /* 自解释日志（B3 §8.1）：哪条路径被 exec、进了哪个入口、argc 是多少。 */
         lib::kprintf("[m0] execve: pid=%u -> %s (entry=0x%x argc=%u)\n",
                      static_cast<unsigned long>(proc::current()), path,
@@ -862,10 +929,16 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* ★ F3（t8）：**打开文件描述**（偏移的真正宿主）。`dup`/`dup3`/`F_DUPFD`
          *   复制 `File_desc` 就自然共享它 ⇒ 偏移按 POSIX 共享。分配失败时退回
          *   "私有偏移"（`ofd == 0`）—— 那是 v1 的兼容路径，**不是**静默成功。 */
-        {
-            const lib::u64 od = proc::ofd_alloc(me);
-            if (od != 0) { d.ofd = od; proc::ofd_set(me, od, proc::Ofd{ true, 0 }); }
+        /* ★ t13/G1：`ofd_alloc` 失败**不得**静默退回"私有偏移" ——
+         *   那是一次没有日志的 POSIX 违反（`dup` 不再共享偏移）。宁可让 open 失败。 */
+        const lib::u64 od = proc::ofd_alloc(me);
+        if (od == 0) {
+            (void)proc::space_of(me).release(minted.value().id());   // 归还刚铸的能力
+            f.x[10] = static_cast<u64>(-24);                         // -EMFILE
+            break;
         }
+        d.ofd = od;
+        proc::ofd_set(me, od, proc::Ofd{ true, 0 });
         proc::fd_set(me, fd, d);
         f.x[10] = fd;
         break;
@@ -978,6 +1051,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                 if (!pd.has_value() || !pd.value().used) {
                     f.x[10] = static_cast<u64>(-9); break;                   // -EBADF
                 }
+                /* ★ G2：控制台没有能力对象 ⇒ 没有东西可传（不能拿空的 Slot_id 去复制槽位 0） */
+                if (!fd_has_cap(pd.value())) { f.x[10] = static_cast<u64>(-9); break; }
                 /* **复制**一份再送 —— POSIX 的 `SCM_RIGHTS` 是复制语义
                  *（发送方保留自己的 fd）。`ipc::send_at` 会消耗送出去的那一份。 */
                 const auto copy = proc::space_of(me).duplicate_slot(pd.value().cap);
@@ -1253,33 +1328,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (!d.has_value() || !d.value().used) {
             f.x[10] = static_cast<u64>(-9); break;                            // -EBADF
         }
-        (void)proc::space_of(me).release(d.value().cap);   // **close = 释放能力**
-
-        /* 若是管道/套接字端，且**没有别的 fd** 还指着同一个通道，就回收通道。
-         * （v1 的两端各占一个 fd，所以扫一遍 fd 表即可 —— 这就是引用计数。） */
-        if (d.value().kind == 2) {
-            const lib::u64 ch = d.value().object;
-            bool still = false;
-            for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
-                if (k == a0) { continue; }
-                const auto x = proc::fd_get(me, k);
-                if (x.has_value() && x.value().used && x.value().kind == 2 &&
-                    x.value().object == ch) { still = true; break; }
-            }
-            if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
-        }
-        /* ★ F3：若这个 fd 是某个打开文件描述的**最后一个**引用，回收它
-         *   （与通道的引用计数同一套做法：扫 fd 表）。 */
-        if (d.value().ofd != 0) {
-            bool still = false;
-            for (lib::u64 k = 0; k < proc::Max_fds && !still; ++k) {
-                if (k == a0) { continue; }
-                const auto x = proc::fd_get(me, k);
-                if (x.has_value() && x.value().used && x.value().ofd == d.value().ofd) { still = true; }
-            }
-            if (!still) { proc::ofd_set(me, d.value().ofd, proc::Ofd{}); }
-        }
-        proc::fd_set(me, a0, proc::File_desc{});          // used = false
+        close_fd(me, a0);            // 能力 + 通道引用计数 + ofd（三件事在同一处）
         f.x[10] = 0;
         break;
     }
@@ -1385,10 +1434,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
         const lib::u64 nfd = alloc_fd(me, 3);
         if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }        // -EMFILE
-        const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
-        if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
         auto nd = d.value();
-        nd.cap = copy.value();
+        if (fd_has_cap(d.value())) {              // ★ G2：控制台没有能力可复制
+            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+            if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
+            nd.cap = copy.value();
+        }
         nd.cloexec = false;                       // `dup` 恒清 CLOEXEC（POSIX）
         proc::fd_set(me, nfd, nd);
         f.x[10] = nfd;
@@ -1404,25 +1455,18 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
 
-        /* 目标位置若已被占用，先释放它的能力（close 的语义） */
-        const auto old = proc::fd_get(me, a1);
-        if (old.has_value() && old.value().used) {
-            if (old.value().kind == 2) {
-                const lib::u64 ch = old.value().object;
-                bool still = (old.value().cap == d.value().cap);
-                for (lib::u64 k = 0; k < proc::Max_fds && !still; ++k) {
-                    const auto x = proc::fd_get(me, k);
-                    if (k != a1 && x.has_value() && x.value().used && x.value().kind == 2 &&
-                        x.value().object == ch) { still = true; }
-                }
-                if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
-            }
-            (void)proc::space_of(me).release(old.value().cap);
-        }
-        const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
-        if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }           // -EMFILE
+        /* ★ t13/G1：目标位置若已被占用，用**与 close 完全同一条**收尾路径释放它 ——
+         *   能力、通道引用计数、**以及打开文件描述（ofd）**。t10 漏了第三件：
+         *   反复 `dup3` 到已占用的 fd（shell 的重定向就是这个形状）会按次泄漏 ofd，
+         *   32 次之后 `openat` 静默退回"私有偏移"⇒ `dup` 不再共享偏移（POSIX 违反、无日志）。 */
+        close_fd(me, a1);
+
         auto nd = d.value();
-        nd.cap = copy.value();
+        if (fd_has_cap(d.value())) {              // ★ G2：控制台没有能力可复制
+            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+            if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }       // -EMFILE
+            nd.cap = copy.value();
+        }
         nd.cloexec = (a2 & 0x8'0000ull) != 0;
         proc::fd_set(me, a1, nd);
         f.x[10] = a1;
@@ -1441,10 +1485,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             const lib::u64 from = (a2 >= 3) ? a2 : 3;
             const lib::u64 nfd = alloc_fd(me, from);
             if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }
-            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
-            if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
             auto nd = d.value();
-            nd.cap = copy.value();
+            if (fd_has_cap(d.value())) {          // ★ G2：控制台没有能力可复制
+                const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+                if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
+                nd.cap = copy.value();
+            }
             nd.cloexec = false;
             proc::fd_set(me, nfd, nd);
             f.x[10] = nfd;
@@ -1528,9 +1574,9 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             } else {                                                 // 管道
                 fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
             }
-        } else if (a0 <= 2) {                                        // 0/1/2：控制台（字符设备）
-            fill_stat(st, a0, 0o020600u, 1, 0, now);
         } else {
+            /* ★ G2：0/1/2 现在有真表项（`Fd_kind_console`，走上面的 kind 分支）⇒
+             *   这里**不再**给 0/1/2 兜底；没表项就是 `-EBADF`（Linux 语义）。 */
             f.x[10] = static_cast<u64>(-9);                          // -EBADF
             break;
         }
@@ -1543,7 +1589,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* ★ B3 §6：**白名单**。没列入的一律 `-ENOTTY` 并**留日志** —— A3 是测量项，
          *   日志里的 `req=` 就是"busybox 到底要什么"的一手答案。 */
         const auto me = proc::current();
-        if (a0 > 2) {
+        /* ★ G2：**所有** fd（含 0/1/2）都必须有真表项 */
+        {
             const auto d = proc::fd_get(me, a0);
             if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
         }

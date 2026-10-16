@@ -72,7 +72,7 @@ CORES    := $(shell find src -name 'core_*.cpp' | sort)
 # 少了这一步，**改头文件不触发重编译** —— 症状是"改了看不到效果"，
 # 或者更糟：链接到**旧的函数签名**（M0-17 实测踩到）。这也是前面几次
 # "陈旧二进制导致追不存在的 bug"的根因之一。
-DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d
+DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d
 -include $(DEPS)
 
 QEMU     := qemu-system-riscv64
@@ -116,7 +116,7 @@ $(ELF): $(OBJS) linker.ld
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
 # 用户程序走同一条流水线：编译 → riscv64-elf-ld → 内嵌进内核镜像
 # `chain` 是"同一进程连续 execve 两次"的最小载体（t6 的 trap 栈越界判据）。
-USER_PROGS := memtest init echo ls chain fp b3 fault
+USER_PROGS := memtest init echo ls chain fp b3 fault cloexec
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
 	$(LD) -T user/user.ld -nostdlib --no-relax -o $@ 	  $(BUILD)/user_$*.o $(BUILD)/user_rt.o
@@ -151,7 +151,7 @@ $(BUILD)/user/blob.S.o: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS
 INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf \
                    /bin/ls=$(BUILD)/user_ls.elf /bin/chain=$(BUILD)/user_chain.elf \
                    /bin/fp=$(BUILD)/user_fp.elf /bin/b3=$(BUILD)/user_b3.elf \
-                   /bin/fault=$(BUILD)/user_fault.elf \
+                   /bin/fault=$(BUILD)/user_fault.elf /bin/cloexec=$(BUILD)/user_cloexec.elf \
                    /bin/busybox=user/busybox@755 \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt
 
@@ -276,6 +276,18 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ 范围外的 rm -rf 假成功（F6）"; ok=0; }; \
 	grep -q 'rm -rf 之后 /bin/echo 仍然打得开.*OK' $(BUILD)/run.log \
 	  || { echo "  ✗ 只读 fs 被删了内容（F6 的「东西还在」判据）"; ok=0; }; \
+	grep -q 'rm -r 之后 /bin/echo 仍然打得开.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ rm -r（无 -f）之后没有检查「东西还在」（F6 的第 4 条门禁）"; ok=0; }; \
+	grep -q 'dup3(2,1) == 1（把标准输出接回控制台）.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ fd 0/1/2 不是真表项（G2：dup3(2,1) 失败）"; ok=0; }; \
+	grep -q 'dup3(1,2) == 2（shell 的 2>&1）.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ shell 的 2>&1（dup3(1,2)）不可用（G2）"; ok=0; }; \
+	grep -q 'read(0) == 0（EOF；旧行为是 -EBADF）.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ read(0) 不是 EOF（G2：fd 0 没有真表项）"; ok=0; }; \
+	grep -q 'close(1) 之后 write(1) == -EBADF（没有串口回落）.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ close(1) 之后 write(1) 还在偷偷写串口（G2 的假成功）"; ok=0; }; \
+	grep -q 'FD_CLOEXEC 在 execve 时兑现.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ FD_CLOEXEC 没有在 execve 时兑现（G5）"; ok=0; }; \
 	grep -q 'busybox sleep 1 比同构 exec 多花 >=1 秒.*OK' $(BUILD)/run.log \
 	  || { echo "  ✗ busybox sleep 1 没睡（F8：墙钟判据）"; ok=0; }; \
 	grep -q 'b3: INFO busybox rm -r /bin.*只看退出码会\*\*假通过\*\*' $(BUILD)/run.log \

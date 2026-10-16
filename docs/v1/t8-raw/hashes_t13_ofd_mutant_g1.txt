@@ -1,0 +1,7 @@
+# 探针运行**之前**的被测构建指纹
+e85f098dffcfd367de19b15c22656fe72ea800eb62684d930f495e462fb2d526  build/kernel.bin
+d4b3574055e512a2c303947084d864bbf88d6fb522629668513c6b8f140c5e88  build/kernel.elf
+26823c3e912ac0011c438d63085d0691c09ab71da3239b79f9cc9a9e132bdb01  build/initramfs.cpio
+8ab4863abdfdb5b997fc770ee57a8e03e2f5f957af82013c8275b4d5fe568481  user/busybox
+# 变体内核（只有嵌入的 initramfs 与 /init 不同）
+9d3658c74d9e180c3c7cc2c8b524a95b8214f2b2524431f0724b2355b27847cf  build/v14v/kernel_variant.bin

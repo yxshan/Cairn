@@ -74,6 +74,16 @@ inline constexpr lib::u64 Max_fds = 32;
  *     这个**私有偏移** —— 那是明确登记的 v1 降级路径，不是静默成功。 */
 inline constexpr lib::u64 Max_ofds = 32;
 
+/* ★ t13/G2：`File_desc.kind` 的取值。**0/1/2 也是真表项**（`Console`）——
+ *   由 `create_root` 铸造成 `Console`（见 `seed_stdio`）。
+ *   旧实现里 0/1/2 从来没有表项，`fd_read` 的 `kind == 4` 分支是**死代码**，
+ *   而 `dup3(1, 2)`（shell 的 `2>&1`）因为 fd 1 不存在而回 `-EBADF`。 */
+inline constexpr lib::u8 Fd_kind_unused  = 0;
+inline constexpr lib::u8 Fd_kind_file    = 1;
+inline constexpr lib::u8 Fd_kind_channel = 2;
+inline constexpr lib::u8 Fd_kind_dir     = 3;
+inline constexpr lib::u8 Fd_kind_console = 4;   // 控制台字符设备：read ⇒ EOF(0)、write ⇒ 控制台
+
 struct Ofd {
     bool     used   = false;   // F14
     lib::u64 offset = 0;
@@ -81,13 +91,18 @@ struct Ofd {
 
 struct File_desc {
     bool         used    = false;  // F14
-    lib::u8      kind    = 0;      // 0=未用 1=文件 2=通道端 3=目录 4=控制台（无输入源）
+    lib::u8      kind    = Fd_kind_unused;   // 见上面的 Fd_kind_* 常量
     bool         cloexec = false;  // ★ B3-1：`O_CLOEXEC`/`FD_CLOEXEC`（`dup3`/`fcntl`）
     lib::u64     ofd     = 0;      // ★ F3：打开文件描述编号（0 = 用下面的私有偏移）
     lib::u64     offset  = 0;      // 私有偏移（目录游标 / 无 ofd 的降级路径）
     lib::u64     object  = 0;      // 对象标识（`fs` 条目偏移 / `ipc` 通道下标）
     lib::Slot_id cap{};            // ★ **后端的能力**（C5：fd 是能力的视图）
 };
+
+/* ★ t13/G2：给一个新进程铸造 **fd 0/1/2 的真表项**（`Console`）。
+ * 只在 `create_root`（引导起的第一个进程）调用：子进程走 `clone` 的 fd 表拷贝，
+ * 于是"父进程关掉了 fd 1"这种状态会被**如实继承**（不是无脑补回来）。 */
+void seed_stdio(Pid pid) noexcept;
 
 /* ---- 打开文件描述的表（每个进程一张）---- */
 [[nodiscard]] lib::u64 ofd_alloc(Pid pid) noexcept;                       // 0 = 表满

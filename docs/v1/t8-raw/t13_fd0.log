@@ -1,0 +1,145 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe0802052b4
+[m0] satp = 0x8000000000080353
+[m0] stvec = 0xffffffe08020c2b0
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=858 free=130214 (kernel_end=0x8035a000)
+[m0] alloc/free 256 frames -> free=130214 (expect 130214)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x8035a000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1049256 bytes, 9 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+hello from U-mode
+1 MiB
+16 MiB
+16 MiB
+memtest OK
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 7736 bytes, entry=0x10000 end=0x11000
+V14V: ==== verifier t8 独立探针开始（探针 T12-FD0：fd 0/1/2 是不是「真表项」（F6 的根因是否真的被修））====
+V14V INFO read(0, buf, 4)（0 = EOF / -9 = -EBADF） = 0
+V14V PASS read(0) 不是 -EBADF（t10/t11 的 F6 叙述说「fd 0 已建立」） = 0
+V14V INFO dup3(1, 2, 0) —— 就是 shell 的 `2>&1` = 2
+V14V PASS dup3(fd1 → fd2) 成功（即 `2>&1` 可用；Linux 上 fd 1 永远存在） = 2
+V14V: fd2 write ok
+V14V PASS write(2) 仍然可用（控制台回落没被破坏） = 19
+V14V INFO fcntl(1, F_GETFD)（-9 = fd 1 不是表项） = 0
+[m0] user: exit(0), ecalls=60, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V DONE checks=3 fails=0
+[m0] user: exit(0), ecalls=66, exceptions=0
+[m0] init: pid=1 exit=0
+[m0] proc: fork inherited 6 slots (dup-only cap present: 0); init exit=0
+[m0] proc OK
+[m0] V0 reached. halting.
+qemu-system-riscv64: terminating on signal 15 from pid 37049 (<unknown process>)

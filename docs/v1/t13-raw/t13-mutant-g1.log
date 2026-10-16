@@ -1,0 +1,10 @@
+=== 变异（只改 G1）：dup3 覆盖目标时不再 close_fd ===
+--- 变异下跑 t12_ofd（只变异 G1，fd 0/1/2 完好 ⇒ 探针输出可见）---
+[m0] proc: fork inherited 37 slots (dup-only cap present: 0); init exit=1
+PANIC: fork+exec test failed (V10)
+qemu-system-riscv64: terminating on signal 15 from pid 38402 (<unknown process>)
+=== 还原 + cmp ===
+cmp syscall.cpp OK
+还原后重建 OK
+G1_MUTANT_DONE
+EXIT=0

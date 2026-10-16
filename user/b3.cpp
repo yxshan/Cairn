@@ -213,6 +213,19 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("从管道读回同样字节数", rr == static_cast<i64>(sizeof(msg) - 1), rr);
     report("管道内容与写入一致", rbuf[0] == 'r' && rbuf[9] == 'd', 0);
 
+    /* ---- ★ t13/G2：fd 0/1/2 必须是**真表项**（shell 的 `2>&1` 就是 `dup3(1,2)`） ---- */
+    const i64 w_bad = usr::sys3(usr::Nr_write, 1, reinterpret_cast<u64>(msg), 1);
+    report("close(1) 之后 write(1) == -EBADF（没有串口回落）", w_bad == -9, w_bad);
+    const i64 d21 = usr::sys3(usr::Nr_dup3, 2, 1, 0);        // 把标准输出接回控制台
+    report("dup3(2,1) == 1（把标准输出接回控制台）", d21 == 1, d21);
+    const i64 d12 = usr::sys3(usr::Nr_dup3, 1, 2, 0);        // **就是 shell 的 `2>&1`**
+    report("dup3(1,2) == 2（shell 的 2>&1）", d12 == 2, d12);
+    char zbuf[4] = {};
+    const i64 r0 = usr::sys3(usr::Nr_read, 0, reinterpret_cast<u64>(zbuf), 4);
+    report("read(0) == 0（EOF；旧行为是 -EBADF）", r0 == 0, r0);
+    const i64 gf1 = usr::sys3(usr::Nr_fcntl, 1, 1 /*F_GETFD*/, 0);
+    report("fcntl(1, F_GETFD) == 0（fd 1 是真表项）", gf1 == 0, gf1);
+
     /* writev：两段一起写回控制台（这里 fd1 已恢复成控制台） */
     char wv1[6] = { 'w', 'r', 'i', 't', 'e', 'v' };
     char wv2[8] = { '-', 't', 'w', 'o', '\n', 0, 0, 0 };
@@ -346,6 +359,28 @@ extern "C" void _start(long argc, char** argv) noexcept
     u64 status = 0;
     (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&status), 0, 0);
     report("exit_group(42) 穿过 wait4", ((status >> 8) & 0xFF) == 42, static_cast<i64>((status >> 8) & 0xFF));
+
+    /* ---- ㉖ ★ t13/G5：`FD_CLOEXEC` 必须在 `execve` 时兑现 ----
+     * 判据由**被 exec 出来的新映像**（`/bin/cloexec`）给出：它查 fd 9 必须已经没了。 */
+    {
+        const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        const i64 d9 = usr::sys3(usr::Nr_dup3, static_cast<u64>(fd), 9, 0x8'0000ull /*O_CLOEXEC*/);
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char c0[] = "cloexec";
+            static char* cav[2] = { c0, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/cloexec"),
+                            reinterpret_cast<u64>(cav), 0, 0);
+            (void)usr::sys1(usr::Nr_exit_group, 253);
+            for (;;) { }
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+        report("FD_CLOEXEC 在 execve 时兑现（/bin/cloexec 以 0 退出）",
+               d9 == 9 && ((st >> 8) & 0xFF) == 0, static_cast<i64>((st >> 8) & 0xFF));
+        if (fd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); }
+    }
 
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");

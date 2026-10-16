@@ -125,10 +125,29 @@ bool has_children(Pid parent) noexcept
     return false;
 }
 
+void seed_stdio(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr) { return; }
+    /* 0/1/2 = 控制台。**没有能力对象**（`cap` 留空）：控制台是内核自带的字符设备，
+     * 不是能力空间里的槽位。所以凡是"按 cap 操作"的路径（`release`/`duplicate_slot`/
+     * `usable_raw`）都必须先问 `Fd_kind_console` —— 否则会拿 `Slot_id{0,0}` 去动
+     * 能力表的第 0 号槽位（那是一个真实存在的槽位！）。 */
+    for (lib::u64 fd = 0; fd < 3; ++fd) {
+        File_desc d{};
+        d.used = true;
+        d.kind = Fd_kind_console;
+        p->fds[fd] = d;
+    }
+}
+
 Pid create_root(vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va, u64 trap_stack_pa,
                 cap::Space& caps) noexcept
 {
-    return create_common(No_pid, as, entry, stack_top, frame_va, trap_stack_pa, &caps);
+    const Pid pid = create_common(No_pid, as, entry, stack_top, frame_va, trap_stack_pa, &caps);
+    /* ★ t13/G2：引导起的第一个进程拿到真的 fd 0/1/2（子进程由 `clone` 的 fd 表拷贝继承）。 */
+    seed_stdio(pid);
+    return pid;
 }
 
 /* ★★ ADR-0012 的另一半在**这一行**兑现：
