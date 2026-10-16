@@ -25,7 +25,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # 只扫**注释行**（普通门禁会先剥注释，这里正相反）。
 COMMENT_SCOPE = ("src", "include", "user", "test")
 MARK_RE = re.compile(r"\*\*|★|→|⇒")
-CODE_RE = re.compile(r"ADR-\d{3,4}|S[0-9]\.[0-9]|F[0-9]{1,2}\b|C[0-9]\b|P0-[0-9]|t[0-9]{1,2}\b|V[0-9]{1,2}\b")
+CODE_RE = re.compile(
+    # ★ 每个内部编号都要【前后都有词边界】，否则会误命中单词内部：
+    #   `ELF64` 里的 F64、`wait4` 里的 t4（cmt-archvm 在 D 区实测到）。
+    r"\bADR-\d{3,4}\b|\bS[0-9]\.[0-9]\b|\bF[0-9]{1,2}\b|\bC[0-9]\b"
+    r"|\bP0-[0-9]\b|\bt[0-9]{1,2}\b|\bV[0-9]{1,2}\b")
 
 
 def comment_counts(path: Path) -> tuple[int, int, int]:
