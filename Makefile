@@ -96,7 +96,7 @@ RUNSECS  := 180
 # 而我以为构建是好的，对着陈旧二进制追了半天幽灵。
 .DEFAULT_GOAL := all
 
-.PHONY: all run test test-l1 test-l2 checks gates dump clean
+.PHONY: all run test test-l1 test-l2 checks gates gate-audit dump clean
 
 all: $(BIN)
 
@@ -288,6 +288,26 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ close(1) 之后 write(1) 还在偷偷写串口（G2 的假成功）"; ok=0; }; \
 	grep -q 'FD_CLOEXEC 在 execve 时兑现.*OK' $(BUILD)/run.log \
 	  || { echo "  ✗ FD_CLOEXEC 没有在 execve 时兑现（G5）"; ok=0; }; \
+	grep -q 'H1-fcntl F_DUPFD_CLOEXEC 返回 >=10 的 fd.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ fcntl(F_DUPFD_CLOEXEC) 未实现（H1）"; ok=0; }; \
+	grep -q 'H1-F_DUPFD_CLOEXEC 的新 fd 带 FD_CLOEXEC.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ F_DUPFD_CLOEXEC 没有给新 fd 置 CLOEXEC（H1）"; ok=0; }; \
+	grep -q 'H1-F_DUPFD 的新 fd 不带 FD_CLOEXEC（对照）.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ F_DUPFD 与 F_DUPFD_CLOEXEC 没区分开（H1 的对照）"; ok=0; }; \
+	grep -q 'H1-未实现的 fcntl 命令回 EINVAL.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 未实现的 fcntl 命令没有回 EINVAL（H1）"; ok=0; }; \
+	grep -q 'fcntl: fd=.* cmd=0x7ff' $(BUILD)/run.log \
+	  || { echo "  ✗ 未实现的 fcntl 命令没有在日志里登记（H1 的可见性）"; ok=0; }; \
+	grep -q 'H1-单层 2>&1 送进管道.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 单层 2>&1 没进管道（H1）"; ok=0; }; \
+	grep -q 'H1-嵌套 2>&1 送进管道.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 嵌套 shell 的 2>&1 没进管道（H1：t13 只覆盖单层）"; ok=0; }; \
+	grep -q 'H1-嵌套对照（显式 stderr，无 2>&1）管道为空.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 嵌套对照不为空（H1 的判据可能空转）"; ok=0; }; \
+	grep -q 'H1-嵌套 2>&1 把显式 stderr 改道进管道.*OK' $(BUILD)/run.log \
+	  || { echo "  ✗ 嵌套 2>&1 没有把显式 stderr 改道（H1）"; ok=0; }; \
+	[ "$$(grep -c 'caps: 继承 ' $(BUILD)/run.log)" = "0" ] \
+	  || { echo "  ✗ 能力继承出现异常（H3：槽位被占或代数不一致）"; ok=0; }; \
 	grep -q 'busybox sleep 1 比同构 exec 多花 >=1 秒.*OK' $(BUILD)/run.log \
 	  || { echo "  ✗ busybox sleep 1 没睡（F8：墙钟判据）"; ok=0; }; \
 	grep -q 'b3: INFO busybox rm -r /bin.*只看退出码会\*\*假通过\*\*' $(BUILD)/run.log \
@@ -345,6 +365,12 @@ checks: $(ELF)
 ## S6.7 门禁（归属：lib 的构建脚本）。实现见 tools/gates.py
 gates:
 	@python3 tools/gates.py
+
+# 门禁体检（L1）：对 test-l2 的全部 grep 门禁做绿 / 红双向体检。
+# 脚本受版本控制（tools/gate_audit.py），日志默认取 build/run.log —— 可随时复跑。
+gate-audit:
+	@python3 tools/gate_audit.py $(BUILD)/run.log
+
 
 dump: $(ELF)
 	@$(OBJDUMP) -d $(ELF) | head -60

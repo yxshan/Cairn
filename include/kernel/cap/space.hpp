@@ -146,7 +146,16 @@ public:
      *   V10/V14 会断在"子进程什么都做不了"。
      *
      * 权利**只衰减不提升**：复制过去的授予与源**逐位相同**（不新增任何位）。 */
-    void inherit_into(Space& dst) const noexcept;
+    /* 继承的统计量，只用于诊断（不参与语义）：
+     * copied 成功搬过去的槽位数；blocked 目标槽位已被占用而拒绝的；
+     * gen_kept 目标代数与来源不同、搬过去的 Slot_id 在子进程里会失效的。 */
+    struct Inherit_stat {
+        lib::usize copied  = 0;
+        lib::usize blocked = 0;
+        lib::usize gen_kept = 0;
+    };
+
+    Inherit_stat inherit_into(Space& dst) const noexcept;
 
     /* 释放一个槽位（代数递增，旧的 `Slot_id` 立即失效）。 */
     bool release(lib::Slot_id id) noexcept;
@@ -187,6 +196,16 @@ public:
      * 子进程若把能力装到别的下标上，它继承来的那些 fd 就全指向错的东西。
      * 保下标 ⇒ **fd 表可以原样复制给子进程**。 */
     [[nodiscard]] bool install_at(lib::usize index, Slot s) noexcept;
+
+    /* 该下标槽位当前存储的代数（诊断用）。 */
+    [[nodiscard]] lib::u16 slot_gen(lib::usize index) const noexcept;
+
+    /* 该下标槽位是否是活的（诊断用）。 */
+    [[nodiscard]] bool is_live(lib::usize index) const noexcept;
+
+    /* 逐字写一个槽位：下标与代数都按参数来（只给继承用，它要的是镜像，
+     * 而不是"新装一个能力"）。 */
+    void put_at(lib::usize index, Slot s) noexcept;
 
     /* 读一个槽位的内容（发送时用）。 */
     [[nodiscard]] lib::Optional<Slot> slot_contents(lib::Slot_id id) const noexcept;

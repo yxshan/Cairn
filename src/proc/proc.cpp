@@ -22,7 +22,8 @@ struct Proc {
 /* F4 的单一命名的所有者 */
 constinit Proc g_procs[Max_procs]{};
 constinit Pid       g_next_pid = 1;
-constinit lib::usize g_last_inherit = 0;   // 最近一次继承复制了多少槽位
+constinit lib::usize g_last_inherit = 0;
+cap::Space::Inherit_stat g_last_inherit_stat{};   // 最近一次继承复制了多少槽位
 
 [[nodiscard]] Proc* at(Pid pid) noexcept
 {
@@ -101,20 +102,25 @@ Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64
 
     auto* chi = at(child);
 
-    /* ① 子进程自己的那份 `Cap<Process, Signal|Wait>`（自送信号用） */
-    if (chi != nullptr) {
-        const auto self = chi->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
-        if (self.has_value()) { chi->snap.self_cap = self.value().id(); }
-    }
-
-    /* ② ★ **父进程对子进程的能力** —— `kill` / `wait4` 的授权依据（S5.3 第 647 行）。
-     *    铸进**父进程**的空间里，槽位记在子进程的记录上。 */
+    /* 父进程对子进程的能力 —— kill / wait4 的授权依据（S5.3 第 647 行）。
+     * 铸进父进程的空间里，槽位记在子进程的记录上。 */
     auto* par = at(parent);
     if (par != nullptr && chi != nullptr) {
         const auto c = par->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
         if (c.has_value()) { chi->snap.parent_cap = c.value().id(); }
     }
     return child;
+}
+
+void mint_self_cap(Pid child) noexcept
+{
+    auto* chi = at(child);
+    if (chi == nullptr) { return; }
+    /* 必须在继承之后铸：子进程的能力空间是父进程的镜像（下标与代数逐字相同），
+     * 提前铸会占掉父进程也要用的下标，把继承挤掉一项。
+     * @see docs/v1/子代理-t15-修复说明.md */
+    const auto self = chi->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
+    if (self.has_value()) { chi->snap.self_cap = self.value().id(); }
 }
 
 bool has_children(Pid parent) noexcept
@@ -158,9 +164,11 @@ void inherit_caps(Pid parent, Pid child) noexcept
     auto* chi = at(child);
     if (par == nullptr || chi == nullptr) { return; }
     const auto before = chi->caps.live_count();
-    par->caps.inherit_into(chi->caps);
+    g_last_inherit_stat = par->caps.inherit_into(chi->caps);
     g_last_inherit = chi->caps.live_count() - before;
 }
+
+cap::Space::Inherit_stat last_inherit_stat() noexcept { return g_last_inherit_stat; }
 
 lib::usize last_inherit_count() noexcept { return g_last_inherit; }
 

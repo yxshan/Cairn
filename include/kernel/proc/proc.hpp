@@ -146,6 +146,12 @@ void update(Pid pid, Snapshot const& s) noexcept;
  * 就一个都传不下去，子进程的能力空间会是空的。 */
 void inherit_caps(Pid parent, Pid child) noexcept;
 
+/* 铸子进程自己的那份自我能力（自送信号用）。必须在 inherit_caps 之后调用。 */
+void mint_self_cap(Pid child) noexcept;
+
+/* 最近一次继承的统计量（诊断用，见 Space::Inherit_stat）。 */
+cap::Space::Inherit_stat last_inherit_stat() noexcept;
+
 /* 最近一次继承**复制了多少个槽位** —— 验收点：子进程拿到了父进程的能力。
  * （若继承错误地要求 `Transfer`，这里会是 0。） */
 [[nodiscard]] lib::usize last_inherit_count() noexcept;

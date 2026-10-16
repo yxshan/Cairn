@@ -64,6 +64,59 @@ void report(const char* what, bool ok, i64 got) noexcept
 
 struct Iovec { u64 base; u64 len; };
 
+/* 跑 `busybox sh -c <脚本>`，把它的 stdout 收进 buf，返回字节数（0 = 管道里没有东西）。
+ *
+ * 为什么要捕获：fd 1 与 fd 2 都是控制台，`2>&1` 成功与失败在串口上长得一样；
+ * 只有把 sh 的 stdout 换成管道，才能用"管道里有没有字节"来判别。
+ * 管道的 read 在本内核是"空就回 0"而不是阻塞，所以这里用 WNOHANG 轮询 + 让出。 */
+[[nodiscard]] u64 capture_sh(const char* script, char* buf, u64 cap) noexcept
+{
+    u32 pfd[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pfd), 0) != 0) { return 0; }
+    const i64 kid = usr::sys0(usr::Nr_clone);
+    if (kid < 0) { return 0; }
+    if (kid == 0) {
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(pfd[0]));
+        (void)usr::sys3(usr::Nr_dup3, static_cast<u64>(pfd[1]), 1, 0);   // stdout 进管道
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(pfd[1]));
+        static char b0[] = "busybox";
+        static char b1[] = "sh";
+        static char b2[] = "-c";
+        static char sc[200] = { ' ' };          // 非零初值（用户程序不能有 .bss）
+        unsigned k = 0;
+        while (script[k] != 0 && k < sizeof(sc) - 1) { sc[k] = script[k]; ++k; }
+        sc[k] = 0;
+        static char* av[5] = { b0, b1, b2, sc, nullptr };
+        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                        reinterpret_cast<u64>(av), 0, 0);
+        (void)usr::sys1(usr::Nr_exit_group, 253);
+        for (;;) { }
+    }
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pfd[1]));
+    u64 n = 0;
+    for (;;) {
+        if (n + 1 < cap) {
+            const i64 r = usr::sys3(usr::Nr_read, static_cast<u64>(pfd[0]),
+                                    reinterpret_cast<u64>(buf + n), cap - 1 - n);
+            if (r > 0) { n += static_cast<u64>(r); continue; }
+        }
+        u64 ws = 0;
+        const i64 w = usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                                reinterpret_cast<u64>(&ws), 1 /*WNOHANG*/, 0);
+        if (w == kid) { break; }
+        (void)usr::sys0(usr::Nr_sched_yield);
+    }
+    for (int k = 0; k < 64 && n + 1 < cap; ++k) {
+        const i64 r = usr::sys3(usr::Nr_read, static_cast<u64>(pfd[0]),
+                                reinterpret_cast<u64>(buf + n), cap - 1 - n);
+        if (r <= 0) { break; }
+        n += static_cast<u64>(r);
+    }
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pfd[0]));
+    buf[n] = 0;
+    return n;
+}
+
 /* 跑一个 busybox **applet**：`busybox <a1> [a2] [a3]`，返回退出码；负 = 被信号杀死。
  *
  * ⚠️ 为什么不用 `busybox sh -c '…'`：busybox 的 `sh` 把 `rm`/`sleep` 当**外部命令**，
@@ -359,6 +412,44 @@ extern "C" void _start(long argc, char** argv) noexcept
     u64 status = 0;
     (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&status), 0, 0);
     report("exit_group(42) 穿过 wait4", ((status >> 8) & 0xFF) == 42, static_cast<i64>((status >> 8) & 0xFF));
+
+    /* ---- ---- H1：F_DUPFD_CLOEXEC（busybox 的 shell 保存 fd 时用它）---- */
+    {
+        const i64 d1030 = usr::sys3(usr::Nr_fcntl, 1, 1030 /*F_DUPFD_CLOEXEC*/, 10);
+        report("H1-fcntl F_DUPFD_CLOEXEC 返回 >=10 的 fd", d1030 >= 10, d1030);
+        const i64 g1 = (d1030 >= 3) ? usr::sys3(usr::Nr_fcntl, static_cast<u64>(d1030), 1, 0) : -1;
+        report("H1-F_DUPFD_CLOEXEC 的新 fd 带 FD_CLOEXEC", g1 == 1, g1);
+        const i64 d0 = usr::sys3(usr::Nr_fcntl, 1, 0 /*F_DUPFD*/, 14);
+        const i64 g0 = (d0 >= 3) ? usr::sys3(usr::Nr_fcntl, static_cast<u64>(d0), 1, 0) : -1;
+        report("H1-F_DUPFD 的新 fd 不带 FD_CLOEXEC（对照）", g0 == 0, g0);
+        /* 未实现的命令必须回 EINVAL，并在日志里可见（内核会打一行 fcntl: …） */
+        const i64 bad = usr::sys3(usr::Nr_fcntl, 1, 0x7ff, 0);
+        report("H1-未实现的 fcntl 命令回 EINVAL", bad == -22, bad);
+        if (d1030 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(d1030)); }
+        if (d0 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(d0)); }
+    }
+
+    /* ---- ---- H1 的验收：嵌套 shell 的 `2>&1` 也要真的工作 ---- */
+    {
+        static char c1[512] = { ' ' };
+        const u64 n1 = capture_sh("ls /nosuchfile 2>&1", c1, sizeof(c1));
+        report("H1-单层 2>&1 送进管道", n1 >= 1, static_cast<i64>(n1));
+        static char c2[512] = { ' ' };
+        const u64 n2 = capture_sh("busybox sh -c \"ls /nosuchfile 2>&1\"", c2, sizeof(c2));
+        report("H1-嵌套 2>&1 送进管道", n2 >= 1, static_cast<i64>(n2));
+        /* 对照要用落点确定的写法：busybox 的 `ls` 出错信息会落进 stdout，
+         * 拿它当"没有 2>&1 就该为空"的对照是错的（上一轮复核就踩了这个）。
+         * `echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2 上，落点是确定的。 */
+        static char c3[512] = { ' ' };
+        const u64 n3 = capture_sh("busybox sh -c \"echo ERR 1>&2\"", c3, sizeof(c3));
+        report("H1-嵌套对照（显式 stderr，无 2>&1）管道为空", n3 == 0, static_cast<i64>(n3));
+        static char c4[512] = { ' ' };
+        const u64 n4 = capture_sh("busybox sh -c \"echo ERR 1>&2\" 2>&1", c4, sizeof(c4));
+        report("H1-嵌套 2>&1 把显式 stderr 改道进管道", n4 > 0, static_cast<i64>(n4));
+        es("b3: INFO 管道字节数：单层 = "); en(static_cast<i64>(n1));
+        es("，嵌套 = "); en(static_cast<i64>(n2));
+        es("，嵌套对照 = "); en(static_cast<i64>(n3)); es("\n");
+    }
 
     /* ---- ㉖ ★ t13/G5：`FD_CLOEXEC` 必须在 `execve` 时兑现 ----
      * 判据由**被 exec 出来的新映像**（`/bin/cloexec`）给出：它查 fd 9 必须已经没了。 */

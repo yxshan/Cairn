@@ -817,6 +817,17 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
 
         proc::inherit_caps(me, cpid);
+        proc::mint_self_cap(cpid);              // 顺序：先镜像父空间，再铸自己的
+        {
+            const auto ist = proc::last_inherit_stat();
+            if (ist.blocked != 0 || ist.gen_kept != 0) {
+                lib::kprintf("[m0] caps: 继承 %u 项，其中目标被占 %u 项、代数不一致 %u 项"
+                             "（不一致的 Slot_id 在子进程里会失效）\n",
+                             static_cast<unsigned>(ist.copied),
+                             static_cast<unsigned>(ist.blocked),
+                             static_cast<unsigned>(ist.gen_kept));
+            }
+        }
 
         const auto ent = sched::spawn(&user_entry_fn, "user");
         if (!ent.has_value()) {
@@ -1455,19 +1466,21 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
 
-        /* ★ t13/G1：目标位置若已被占用，用**与 close 完全同一条**收尾路径释放它 ——
-         *   能力、通道引用计数、**以及打开文件描述（ofd）**。t10 漏了第三件：
-         *   反复 `dup3` 到已占用的 fd（shell 的重定向就是这个形状）会按次泄漏 ofd，
-         *   32 次之后 `openat` 静默退回"私有偏移"⇒ `dup` 不再共享偏移（POSIX 违反、无日志）。 */
-        close_fd(me, a1);
-
+        /* 先把新描述符准备好，成功之后才动目标：Linux 的 dup2/dup3 在失败时
+         * 不改变 newfd（do_dup2 直到最后一步才 fd_install）。先把目标关掉会让一次
+         * 失败的 dup3(x, 1) 静默丢掉 fd 1。
+         * @see docs/v1/子代理-t15-修复说明.md */
         auto nd = d.value();
-        if (fd_has_cap(d.value())) {              // ★ G2：控制台没有能力可复制
+        if (fd_has_cap(d.value())) {              // 控制台没有能力可复制
             const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
             if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }       // -EMFILE
             nd.cap = copy.value();
         }
         nd.cloexec = (a2 & 0x8'0000ull) != 0;
+
+        /* 目标已被占用时，用与 close 完全同一条收尾路径释放被覆盖者：
+         * 能力、通道引用计数、以及打开文件描述（ofd）。 */
+        close_fd(me, a1);
         proc::fd_set(me, a1, nd);
         f.x[10] = a1;
         break;
@@ -1481,17 +1494,22 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
         switch (a1) {
-        case 0: {                                   // F_DUPFD：最小可用 fd ≥ arg
+        case 0:                                     // F_DUPFD：最小可用 fd ≥ arg
+        case 1030: {                                // F_DUPFD_CLOEXEC：同上，且新 fd 置 CLOEXEC
+            /* busybox 的 shell 保存 fd 时用 1030（反汇编里 5 处），缺了它嵌套层的
+             * 重定向会直接失败。两者只差一个 CLOEXEC 位。
+             * @see docs/v1/子代理-t15-修复说明.md */
+            const bool want_cloexec = (a1 == 1030);
             const lib::u64 from = (a2 >= 3) ? a2 : 3;
             const lib::u64 nfd = alloc_fd(me, from);
             if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }
             auto nd = d.value();
-            if (fd_has_cap(d.value())) {          // ★ G2：控制台没有能力可复制
+            if (fd_has_cap(d.value())) {          // 控制台没有能力可复制
                 const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
                 if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
                 nd.cap = copy.value();
             }
-            nd.cloexec = false;
+            nd.cloexec = want_cloexec;
             proc::fd_set(me, nfd, nd);
             f.x[10] = nfd;
             break;
@@ -1514,6 +1532,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = 0;
             break;
         default:
+            /* 未实现的命令要在日志里可见：静默的 EINVAL 会让「busybox 到底要什么」
+             * 无从读起（ioctl/ENOSYS 是同一套纪律）。
+             * @see docs/v1/子代理-t15-修复说明.md */
+            lib::kprintf("[m0] fcntl: fd=%u cmd=0x%x -> EINVAL\n",
+                         static_cast<unsigned>(a0), static_cast<unsigned>(a1));
             f.x[10] = static_cast<u64>(-22);        // -EINVAL
             break;
         }

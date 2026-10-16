@@ -108,18 +108,43 @@ bool Space::install_at(usize index, Slot s) noexcept
     return true;
 }
 
-void Space::inherit_into(Space& dst) const noexcept
+bool Space::is_live(usize index) const noexcept
 {
+    if (index >= Slot_count) { return false; }
+    return slots_[index].live;
+}
+
+void Space::put_at(usize index, Slot s) noexcept
+{
+    if (index >= Slot_count) { return; }
+    s.live = true;
+    slots_[index] = s;                 // 逐字写：下标与代数都按来源
+}
+
+lib::u16 Space::slot_gen(usize index) const noexcept
+{
+    if (index >= Slot_count) { return 0; }
+    return slots_[index].gen;
+}
+
+Space::Inherit_stat Space::inherit_into(Space& dst) const noexcept
+{
+    Inherit_stat st{};
     for (usize i = 0; i < Slot_count; ++i) {
         const auto& s = slots_[i];
         if (!s.live) { continue; }
 
+        if (dst.slot_gen(i) != 0 && dst.is_live(i)) { ++st.blocked; continue; }
+
         Slot copy = s;
         /* 只衰减不提升：掩码原样搬 */
         copy.generic = static_cast<lib::u8>(s.generic & lib::GAll.mask);
-        /* ★ **保持下标** —— 这样 fd 里存的槽位号在子进程里继续有效。 */
-        (void)dst.install_at(i, copy);
+        /* 代数是 Slot_id 的一半，必须连它一起搬：子进程的 fd 表里存的是父进程
+         * 的槽位号，代数不同就等于号作废（dup/dup3 一律 EMFILE）。 */
+        dst.put_at(i, copy);
+        ++st.copied;
     }
+    return st;
 }
 
 bool Space::has_generic(lib::Slot_id id, lib::Generic g) const noexcept

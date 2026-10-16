@@ -1,0 +1,1 @@
+python3 tools/mkcpio.py build/initramfs.cpio /init=build/user_init.elf /bin/echo=build/user_echo.elf /bin/ls=build/user_ls.elf /bin/chain=build/user_chain.elf /bin/fp=build/user_fp.elf /bin/b3=build/user_b3.elf /bin/fault=build/user_fault.elf /bin/cloexec=build/user_cloexec.elf /bin/busybox=user/busybox@755 /memtest=build/user_memtest.elf /hello.txt=user/hello.txt

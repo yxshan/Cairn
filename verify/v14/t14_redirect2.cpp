@@ -80,12 +80,22 @@ extern "C" void _start(long argc, char** argv) noexcept
     const Cap n2 = run_captured("busybox sh -c \"ls /nosuchfile 2>&1\"");
     report("N2 嵌套 shell（内层做 2>&1）", n2);
 
-    const Cap n3 = run_captured("busybox sh -c \"ls /nosuchfile\"");
-    report("N3 嵌套 shell 对照（无 2>&1）", n3);
+    /* 对照格原来用 `ls /nosuchfile`（无 2>&1）期望"管道为空"—— 那个前提是**错的**：
+     * `verify/v14/t15_streams.cpp` 把 stdout 与 stderr 分开接管道后实测到
+     * `busybox ls` 的报错写在 **stdout** 上（29 字节：stdout 29 / stderr 0）。
+     * 修 H1/H3 之前它显示 0 字节只是因为 shell 死在 `Bad file descriptor`、`ls` 没跑。
+     * 现在的对照换成落点确定的写法：`echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2。
+     * @see docs/v1/子代理-t15-修复说明.md */
+    const Cap n3 = run_captured("busybox sh -c \"echo ERR 1>&2\"");
+    report("N3 嵌套对照（显式 stderr，无 2>&1）", n3);
+
+    const Cap n4 = run_captured("busybox sh -c \"echo ERR 1>&2\" 2>&1");
+    report("N4 嵌套 2>&1 把显式 stderr 改道", n4);
 
     mark("N1 == N2（嵌套之后 `2>&1` 仍然把错误信息送进管道）",
          n1.bytes > 0 && n2.bytes > 0, n2.bytes);
-    mark("N3 为空（没有 2>&1 的对照）", n3.bytes == 0, n3.bytes);
+    mark("N3 为空（没有 2>&1 时，显式 stderr 不进管道）", n3.bytes == 0, n3.bytes);
+    mark("N4 非空（嵌套层里 2>&1 真的把显式 stderr 改道）", n4.bytes > 0, n4.bytes);
 
     {
         const i64 kid = usr::sys0(usr::Nr_clone);
