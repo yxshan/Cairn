@@ -1,0 +1,246 @@
+=== L2（QEMU 端到端）===
+  ✗ t20: 超长 argv 没有可检出的拒绝（K4：静默截断又回来了）
+  ✗ 缺 128 MiB 的字节级校验
+=== 持久化（V12 的 L3 判据：**重启后数据仍在**）===
+  —— 实际输出：
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe080206074
+[m0] satp = 0x80000000000803f0
+[m0] stvec = 0xffffffe08020e1f0
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=1015 free=130057 (kernel_end=0x803f7000)
+[m0] alloc/free 256 frames -> free=130057 (expect 130057)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x803f7000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1083136 bytes, 11 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/fault /bin/cloexec /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 23888 bytes, entry=0x105be end=0x14000
+[m0] user: exit(0), ecalls=33, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] sig: pid=2 terminated by signal 15 (default action)
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] user: exit(0), ecalls=62, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] sig: pid=2 -> handler 0x10000 (sig 12, restorer 0x100c4)
+[m0] user: exit(0), ecalls=89, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] user: exit(0), ecalls=134, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] user: exit(0), ecalls=148, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] execve: pid=2 -> /bin/fp (entry=0x10000 argc=2)
+[m0] user: exit(0), ecalls=183, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=2 -> /bin/chain (entry=0x10000 argc=2)
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=2)
+[m0] user: exit(7), ecalls=203, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/b3 (entry=0x10000 argc=1)
+[m0] ioctl: fd=1 req=0xdeadbeef -> ENOTTY
+[m0] user: ENOSYS nr=9999 (?)
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: exit(0), ecalls=537, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: ENOSYS nr=35 (unlinkat)
+[m0] user: exit(1), ecalls=653, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=48 (faccessat)
+rm: descend into directory '/bin'? [m0] user: exit(0), ecalls=685, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=714, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=732, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(42), ecalls=755, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] fcntl: fd=1 cmd=0x7ff -> EINVAL
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/ls (entry=0x10000 argc=2)
+[m0] user: exit(1), ecalls=836, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/ls (entry=0x10000 argc=2)
+[m0] user: exit(1), ecalls=928, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1015, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1104, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/cloexec (entry=0x10000 argc=1)
+[m0] user: exit(0), ecalls=1128, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1136, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/fault (entry=0x1000c argc=1)
+[m0] user: pid=3 的 U 态故障 scause=0xf stval=0x0 sepc=0x10000 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: pid=3 的 U 态故障 scause=0x2 stval=0x0 sepc=0x10006 ⇒ 投 SIG4 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(7), ecalls=1166, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1173, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1210, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1234, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1278, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1325, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1372, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1427, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=1524, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1527, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1596, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1602, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=4 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1672, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 3/16，峰值 4）
+[m0] user: exit(0), ecalls=1675, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 4）
+[m0] user: exit(0), ecalls=1682, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1732, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=11)
+[m0] user: exit(7), ecalls=1761, exceptions=2
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] user: exit(0), ecalls=1765, exceptions=2
+[m0] init: pid=1 exit=0
+[m0] proc: fork inherited 29 slots (dup-only cap present: 0); init exit=0
+[m0] proc OK
+[m0] V0 reached. halting.
+make: *** [test-l2] Error 1

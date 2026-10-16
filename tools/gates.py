@@ -268,6 +268,26 @@ def main() -> int:
     else:
         print(f"     \u2713 无文件超过基线（存量 B1={c1} B2B3={c23} B4={c4}，仅要求不增加）")
 
+    # ---------- K6（t20）：源码树不得留编辑器/变异备份 ----------
+    # 为什么进**门禁**而不是只删一次：`*.bak` 被 .gitignore 挡住 ⇒ `git status` 看不见它，
+    # 于是"工作区干净"这句话是**不完整**的（t19 实测：`src/syscall/syscall.cpp.bak` 躺在树里）。
+    # 变异实验本身要求"cp 备份 + cmp 还原"，所以备份文件出现在树里是常态 ——
+    # 必须有一条**机械**的检查，否则每次都要靠人记得删。
+    print("  -- K6：源码树不得留 *.bak / *.orig / *.rej / *~ / *.swp / *.tmp（变异备份）--")
+    stray_pat = ("*.bak", "*.orig", "*.rej", "*~", "*.swp", "*.tmp")
+    stray: list[str] = []
+    for pat in stray_pat:
+        for d in ("src", "include", "user", "tools", "verify", "test", "docs"):
+            p = ROOT / d
+            if p.is_dir():
+                stray.extend(str(f.relative_to(ROOT)) for f in p.rglob(pat) if f.is_file())
+    if stray:
+        for s in sorted(stray):
+            print(f"     ✗ {s}")
+        failures.append(f"K6：源码树里有 {len(stray)} 个残留备份文件")
+    else:
+        print("     ✓ 无残留备份文件（含被 .gitignore 挡住的那些）")
+
     # ---------- 结论 ----------
     print()
     if failures:

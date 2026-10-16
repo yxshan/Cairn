@@ -1,0 +1,11 @@
+=== K6 门禁的变异证明：造一个 .bak ===
+-rw-r--r--  1 a1-6  staff  0 Oct 16 20:53 src/syscall/probe.bak
+GATES_WITH_BAK_EXIT=2
+  -- K6：源码树不得留 *.bak / *.orig / *.rej / *~ / *.swp / *.tmp（变异备份）--
+     ✗ src/syscall/probe.bak
+
+  ✗ 门禁未通过：
+       · K6：源码树里有 1 个残留备份文件
+make: *** [gates] Error 1
+54:       · K6：源码树里有 1 个残留备份文件
+GATES_AFTER_RM_EXIT=0

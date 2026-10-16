@@ -338,6 +338,18 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ t18: 长脚本被截断（单条 argv 上限太小）"; ok=0; }; \
 	grep -q 'T18-OK-CMDSUB-abc' $(BUILD)/run.log \
 	  || { echo "  ✗ t18: 命令替换取不到内容（通道读没有阻塞语义）"; ok=0; }; \
+	grep -q 'T20-OK-EOF-CLOSED' $(BUILD)/run.log \
+	  || { echo "  ✗ t20: 写端已关时 read 没有立刻回 0（K2/K3）"; ok=0; }; \
+	grep -q 'T20-OK-BLOCK-WAIT' $(BUILD)/run.log \
+	  || { echo "  ✗ t20: 写端活着、数据稍后到时 read 没有等到（K2/K3：阻塞语义丢失）"; ok=0; }; \
+	grep -q 'T20-OK-EOF-ZOMBIE' $(BUILD)/run.log \
+	  || { echo "  ✗ t20: 僵尸写端没有被当成「没有活写端」（K2/K3）"; ok=0; }; \
+	grep -q 'T20-CMDSUB-SLOW-is-abc' $(BUILD)/run.log \
+	  || { echo "  ✗ t20: 慢生产者的命令替换拿不到数据（K1：只有快生产者路径测不到阻塞语义）"; ok=0; }; \
+	grep -q 't20: T20-OK-E2BIG' $(BUILD)/run.log \
+	  || { echo "  ✗ t20: 超长 argv 没有可检出的拒绝（K4：静默截断又回来了）"; ok=0; }; \
+	grep -q 'echo: argv = echo a1 a2 a3 a4 a5 a6 a7 a8 a9 a10' $(BUILD)/run.log \
+	  || { echo "  ✗ t20: argv 条数上限太小（K5：10 个参数被静默丢掉）"; ok=0; }; \
 	grep -q 'fault: 全部判据通过（内核没有被用户故障打死）' $(BUILD)/run.log \
 	  || { echo "  ✗ U 态故障打死了内核或没投 SIGSEGV/SIGILL（F1 / t8 的 blocker）"; ok=0; }; \
 	grep -q 'fault: child exit=0' $(BUILD)/run.log \

@@ -37,11 +37,20 @@ constexpr u64 kChunk = 512;
  *
  * ★ P0-6：每**跨一页**先做一次 `vm::user_ok` —— 否则用户给一个"起头可读、下一页不可读"
  *   的指针，内核会在 `copy_from_user` 里触发 `scause=0xd` 然后 panic（一条系统调用打死内核）。
- *   返回 false 表示指针不可读，调用点回 `-EFAULT`。 */
-[[nodiscard]] bool read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap) noexcept
+ *   返回 false 表示指针不可读，调用点回 `-EFAULT`。
+ *
+ * 出参 `too_long`：把"字符串长过 `cap`"与"正常读到 NUL"分开 —— 修前两者走同一条
+ * `return true`，调用方无从知道自己拿到的是被截断的前缀（Linux 在 `execve` 的 argv 上
+ * 是 `-E2BIG`）。有了它，调用点可以回明确错误，而不是静默截断。
+ * 边界：字符串恰好 `cap-1` 字符 + NUL 是合法的，所以在越界处再探一个字节，
+ * 避免把它误判成超长。 */
+[[nodiscard]] bool read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap,
+                                          bool* too_long = nullptr) noexcept
 {
+    if (too_long != nullptr) { *too_long = false; }
     lib::usize n = 0;
     lib::u64 page = ~lib::u64{ 0 };
+    bool terminated = false;
     while (n + 1 < cap) {
         const lib::u64 a = uva + n;
         if ((a >> vm::PAGE_SHIFT) != page) {
@@ -50,9 +59,19 @@ constexpr u64 kChunk = 512;
         }
         lib::u8 c = 0;
         arch::copy_from_user(&c, a, 1);
-        if (c == 0) { break; }
+        if (c == 0) { terminated = true; break; }
         out[n] = static_cast<char>(c);
         ++n;
+    }
+    if (!terminated && too_long != nullptr) {
+        const lib::u64 a = uva + n;
+        if ((a >> vm::PAGE_SHIFT) != page && !vm::user_ok(a, 1, false)) {
+            out[n] = 0;
+            return false;
+        }
+        lib::u8 c = 0;
+        arch::copy_from_user(&c, a, 1);
+        *too_long = (c != 0);
     }
     out[n] = 0;
     return true;
@@ -93,7 +112,14 @@ inline void wr_le32(lib::u8* p, lib::u32 v) noexcept
  *
  * 这里的裸指针是**文件内类型**（`Arg_list` 与 `exec_into` 都不出这个翻译单元），
  * 不违反 F10（F10 管的是**模块接口**）。 */
-inline constexpr lib::usize Max_args = 8;
+/* 条数上限 8 改到 32（本次修复）：修前 `/bin/echo` 带 10 个参数只回显 7 个 ——
+ *  `read_arg_list` 的 `for (i < Max_args)` 到上限就 `return true`，多余的 argv 被静默丢掉
+ *  （shell 的 `$@`、长命令行都会踩到）；Linux 没有这么小的条数上限。
+ *  上限留着的理由是资源：每条字符串有一条 `Arg_max_len` 的静态缓冲，于是
+ *  `32 × 1024 × 2`（argv + envp）= 64 KiB `.bss`（512 MiB 机器上无关紧要），
+ *  而 `push_arg_block` 里那两个 8 字节数组只多占 `2 × 24 × 8 = 384 B` 内核栈。
+ *  超限一律不再是静默：见 `read_arg_list` 的 `too_big`（回 `-E2BIG`）。 */
+inline constexpr lib::usize Max_args = 32;
 inline constexpr lib::usize Arg_max_len = 1024;  // 单个 argv/envp 字符串的上限（`sh -c` 的长脚本要装得下）
 
 struct Arg_list {
@@ -221,9 +247,16 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
 /* 从**用户内存**读一个 `char*[]`（`argv` / `envp`）到内核缓冲。
  * 必须在**调用方**的地址空间里做 —— `exec_into` 随后会把它释放掉。
- * 返回 false 表示用户给的指针**不可读** ⇒ 调用点回 `-EFAULT`（P0-6）。 */
-[[nodiscard]] bool read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[Arg_max_len]) noexcept
+ * 返回 false 表示用户给的指针**不可读** ⇒ 调用点回 `-EFAULT`（P0-6）。
+ *
+ * 出参 `too_big`：把两条静默截断都变成可检出的拒绝 ——
+ *   · 某条字符串长过 `Arg_max_len`（来自 `read_user_cstr_checked` 的 `too_long`）；
+ *   · 条数到 `Max_args` 还没见到终止的 NULL（修前直接 `return true`）。
+ *   调用点（`execve`）据此回 `-E2BIG`(-7) 并打一条自解释日志。 */
+[[nodiscard]] bool read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[Arg_max_len],
+                                 bool* too_big = nullptr) noexcept
 {
+    if (too_big != nullptr) { *too_big = false; }
     if (uptr == 0) { return true; }
     for (lib::u64 i = 0; i < Max_args; ++i) {
         lib::u8 p[8]{};
@@ -238,13 +271,21 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         /* ★ **逐字节读到 NUL 为止**（且跨页时先校验），不是"固定读 N 字节"。
          *   固定读会**越过用户字符串的末尾** —— 实测踩到：字符串正好在栈顶附近，
          *   多读的那几十字节越过了栈的最后一页，`scause=0xd stval=0x24000`（load page fault）。 */
-        if (!read_user_cstr_checked(str_va, store[i], Arg_max_len)) { return false; }
+        bool long_str = false;
+        if (!read_user_cstr_checked(str_va, store[i], Arg_max_len, &long_str)) { return false; }
+        if (long_str) {
+            if (too_big != nullptr) { *too_big = true; }
+            return true;
+        }
         lib::u64 n = 0;
         while (n + 1 < Arg_max_len && store[i][n] != 0) { ++n; }
         out.item[i] = store[i];
         out.len[i] = n;
         out.count = i + 1;
     }
+    /* 循环走满 `Max_args` 而没有碰到 NULL 就是条目数超限。
+     *  `i` 已经不在作用域里（for 的声明），所以用 `out.count == Max_args` 判： */
+    if (out.count == Max_args && too_big != nullptr) { *too_big = true; }
     return true;
 }
 
@@ -552,6 +593,14 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return -9;                                                         // -EBADF
 }
 
+/* 通道读在"空 + 写端仍活着"时的墙钟上限（`time` CSR = 10 MHz）。
+ *
+ * 为什么是墙钟而不是"让出次数"：次数与真实时间不成比例（实测 20'000 次让出只够几毫秒，
+ * 而 `sleep 1` 要 1 秒），于是慢生产者的数据会被上界当成 EOF 丢掉。
+ * 30 秒是"比任何合法生产者都长、又不至于让测试挂死"的值；超时打日志并回 `-EAGAIN`。 */
+inline constexpr lib::u64 kChannel_read_wait_secs = 30;
+inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 10'000'000ull;
+
 [[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -575,9 +624,18 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
             return -9;
         }
         const lib::u64 n = (len < kChunk) ? len : kChunk;
-        /* 阻塞语义：空且还有活着的写端时让出执行体再试；写端全没了才是 EOF。
-         * 循环有上界 —— 上界到了按 EOF 返回，宁可短读也不让内核卡死在这里。 */
-        for (lib::u64 spin = 0;; ++spin) {
+        /* 空且仍有活着的写端时等到有数据；写端全没了才是 EOF（POSIX）。
+         *
+         * 修前这里是"最多让出 20'000 次，到上界就按 EOF 返回 0"，慢生产者的输出因此被
+         * 静默丢掉（实测 `X=$(busybox sleep 1; echo abc)` 打出 `S4=[]`；系统调用层里写者
+         * 延后 40'000 次让出就收不到数据）。0 是 EOF 的意思，用它表示"还没等到"是把谎话
+         * 说成流结束。
+         *
+         * 现在：上界换成墙钟（30 秒），超时打一条日志并回 `-EAGAIN`（明确错误，不再回 0）。
+         * 判据顺序不变：先判"写端已关"就立刻回 0（僵尸写端不算活写端，见
+         * `channel_has_writer`），既不挂住也不误判。 */
+        const lib::u64 deadline = arch::read_time() + kChannel_read_wait_ticks;
+        for (;;) {
             const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
                                           static_cast<lib::usize>(n));
             if (!r.has_value()) { return -5; }
@@ -585,8 +643,15 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
                 arch::copy_to_user(uva, buf, r.value());
                 return static_cast<lib::i64>(r.value());
             }
-            if (spin >= 20'000) { return 0; }
-            if (!channel_has_writer(me, fd, d.value().object)) { return 0; }
+            if (!channel_has_writer(me, fd, d.value().object)) { return 0; }   // 真 EOF
+            if (arch::read_time() >= deadline) {
+                lib::kprintf("[m0] read: 通道读等待超时（写端仍活着、%u 秒无数据）⇒ -EAGAIN，"
+                             "不当作 EOF（fd=%u ch=%u）\n",
+                             static_cast<unsigned long>(kChannel_read_wait_secs),
+                             static_cast<unsigned long>(fd),
+                             static_cast<unsigned long>(d.value().object));
+                return -11;                                                    // -EAGAIN
+            }
             sched::yield();
         }
     }
@@ -863,11 +928,27 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto span = fs::entry_span(e.value());
         if (!span.has_value()) { f.x[10] = static_cast<u64>(-8); break; }     // -ENOEXEC
 
-        /* ★ B1：真的把 `argv`/`envp` 读进来 —— 必须**趁现在**（旧地址空间还在） */
+        /* ★ B1：真的把 `argv`/`envp` 读进来 —— 必须**趁现在**（旧地址空间还在）
+         *
+         * `too_big` 覆盖两条静默截断（单条字符串超 `Arg_max_len`、条数超 `Max_args`）。
+         * 修前两者都只表现为"多出来的部分不见了"，用户侧拿不到任何信号；这里按 Linux 回
+         * `-E2BIG`(-7) 并打一条自解释日志（哪一侧、上限是多少）。 */
         Arg_list args{};
         Arg_list envs{};
-        if (!read_arg_list(a1, args, g_arg_store)) { f.x[10] = static_cast<u64>(-14); break; }
-        if (!read_arg_list(a2, envs, g_env_store)) { f.x[10] = static_cast<u64>(-14); break; }
+        bool args_big = false;
+        bool envs_big = false;
+        if (!read_arg_list(a1, args, g_arg_store, &args_big)) { f.x[10] = static_cast<u64>(-14); break; }
+        if (!read_arg_list(a2, envs, g_env_store, &envs_big)) { f.x[10] = static_cast<u64>(-14); break; }
+        if (args_big || envs_big) {
+            lib::kprintf("[m0] execve: %s 超限（已读 %u 条，条数上限 %u；单条上限 %u 字节）"
+                         " ⇒ -E2BIG(-7)（不静默截断）\n",
+                         args_big ? "argv" : "envp",
+                         static_cast<unsigned long>(args_big ? args.count : envs.count),
+                         static_cast<unsigned long>(Max_args),
+                         static_cast<unsigned long>(Arg_max_len));
+            f.x[10] = static_cast<u64>(-7);                       // -E2BIG
+            break;
+        }
 
         if (!exec_into(span.value(), f, args, envs)) { f.x[10] = static_cast<u64>(-8); break; }
         /* ★ t13/G5：execve **成功之后**兑现 `FD_CLOEXEC`（POSIX）。

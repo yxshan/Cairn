@@ -288,13 +288,100 @@ extern "C" void _start(long argc, char** argv) noexcept
         usr::write_str(rb);
         usr::write_str("\" ("); usr::write_num(static_cast<u64>(got)); usr::write_str(" bytes)\n");
 
-        /* 读空之后再读一次仍然是 0 */
-        if (usr::sys3(usr::Nr_read, fds[0], reinterpret_cast<u64>(probe), 1) != 0) {
-            usr::write_str("pipe: drain FAILED\n");
-            (void)usr::sys1(usr::Nr_exit, 17);
+        /* 这一块原来写着"读空之后再读一次仍然是 0（POSIX 语义，不是错误）"——那句是错的：
+         * 此刻同一进程的写端 `fds[1]` 还开着，POSIX 下这个 `read` 应当阻塞（既不回 0 也不回
+         * 错）。它之所以"通过"，只因为老实现"让出 2 万次就按 EOF 返回 0"；把上界改成 1
+         * 它照样通过，所以它没有在测任何阻塞语义，反而掩盖了慢生产者丢数据这件事。
+         *
+         * 改成三条判据，每条一个明确期望、每条一个标记（标记只在成立时打）： */
+        {
+            /* ① 写端已关时立刻回 0（真 EOF；不是靠上界，也不是挂住） */
+            (void)usr::sys1(usr::Nr_close, fds[1]);
+            u64 t0 = 0;
+            asm volatile("rdtime %0" : "=r"(t0));
+            const i64 r1 = usr::sys3(usr::Nr_read, fds[0], reinterpret_cast<u64>(probe), 1);
+            u64 t1 = 0;
+            asm volatile("rdtime %0" : "=r"(t1));
+            usr::write_str("t20: EOF-CLOSED read=");
+            usr::write_num(static_cast<u64>(r1));
+            usr::write_str(" 耗时(tick,10MHz)=");
+            usr::write_num(t1 - t0);
+            usr::write_str("\n");
+            /* "立刻" = 远小于超时档（30 s = 3e8 tick）；给 1 秒的宽限 */
+            if (r1 == 0 && (t1 - t0) < 10'000'000ull) {
+                usr::write_str("t20: T20-OK-EOF-CLOSED\n");
+            } else {
+                usr::write_str("t20: MISS eof-closed\n");
+            }
+            (void)usr::sys1(usr::Nr_close, fds[0]);
         }
-        (void)usr::sys1(usr::Nr_close, fds[0]);
-        (void)usr::sys1(usr::Nr_close, fds[1]);
+
+        /* ② 写端活着、数据稍后才到时 `read` 必须一直等到数据（本次修复的要害） */
+        {
+            u32 p2[2] = { 0, 0 };
+            if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p2), 0) != 0) {
+                usr::write_str("t20: MISS pipe2(block-wait)\n");
+            } else {
+                const i64 kid = usr::sys0(usr::Nr_clone);
+                if (kid == 0) {
+                    (void)usr::sys1(usr::Nr_close, p2[0]);
+                    /* 200 ms：写者比读者的第一次读晚到，走"空 + 有写端"那条路径 */
+                    static i64 ts[2] = { 0, 200'000'000 };
+                    (void)usr::sys2(usr::Nr_nanosleep, reinterpret_cast<u64>(ts), 0);
+                    static const char late[] = "late";
+                    (void)usr::sys3(usr::Nr_write, p2[1], reinterpret_cast<u64>(late), 4);
+                    (void)usr::sys1(usr::Nr_close, p2[1]);
+                    (void)usr::sys1(usr::Nr_exit, 0);
+                }
+                (void)usr::sys1(usr::Nr_close, p2[1]);
+                char lb[8] = {};
+                const i64 r2 = usr::sys3(usr::Nr_read, p2[0], reinterpret_cast<u64>(lb), 4);
+                (void)usr::sys1(usr::Nr_close, p2[0]);
+                u64 ws = 0;
+                (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                                reinterpret_cast<u64>(&ws), 0, 0);
+                lb[4] = 0;
+                usr::write_str("t20: BLOCK-WAIT read=");
+                usr::write_num(static_cast<u64>(r2));
+                usr::write_str(" data=\"");
+                usr::write_str(lb);
+                usr::write_str("\"\n");
+                if (r2 == 4 && lb[0] == 'l' && lb[1] == 'a' && lb[2] == 't' && lb[3] == 'e') {
+                    usr::write_str("t20: T20-OK-BLOCK-WAIT\n");
+                } else {
+                    usr::write_str("t20: MISS block-wait\n");
+                }
+            }
+        }
+
+        /* ③ 僵尸写端不算活写端，回 0（不挂住） */
+        {
+            u32 p3[2] = { 0, 0 };
+            if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p3), 0) != 0) {
+                usr::write_str("t20: MISS pipe2(zombie)\n");
+            } else {
+                const i64 kid = usr::sys0(usr::Nr_clone);
+                if (kid == 0) {
+                    (void)usr::sys1(usr::Nr_close, p3[0]);
+                    /* 立刻退出，但持有写端：进程变僵尸后它的 fd 表还没回收 */
+                    (void)usr::sys1(usr::Nr_exit, 0);
+                }
+                (void)usr::sys1(usr::Nr_close, p3[1]);
+                const i64 r3 = usr::sys3(usr::Nr_read, p3[0], reinterpret_cast<u64>(probe), 1);
+                (void)usr::sys1(usr::Nr_close, p3[0]);
+                u64 ws = 0;
+                (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                                reinterpret_cast<u64>(&ws), 0, 0);
+                usr::write_str("t20: EOF-ZOMBIE read=");
+                usr::write_num(static_cast<u64>(r3));
+                usr::write_str("\n");
+                if (r3 == 0) {
+                    usr::write_str("t20: T20-OK-EOF-ZOMBIE\n");
+                } else {
+                    usr::write_str("t20: MISS eof-zombie\n");
+                }
+            }
+        }
     }
 
     /* ---- V11：open / read / close（判据的**用户侧一半**）---- */
@@ -662,6 +749,108 @@ extern "C" void _start(long argc, char** argv) noexcept
         u64 st = 0;
         (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
                         reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    /* ---- 慢生产者的命令替换 ----
+     *
+     * 上面那条 CMDSUB 判据用的是 `busybox echo abc`：它在 subshell 的第一次 `read` 之前
+     * 就把数据写好了，所以从不走"空 + 有写端就该等"那条路径。把通道读退回非阻塞
+     * （也就是那个缺陷本身）之后，那条门禁照样全绿 —— 它测不到阻塞语义。
+     * 这里用 `sleep 1` 把写者推到读者的第一次读之后，才真正测到。 */
+    {
+        static char sscript[192] = { ' ' };
+        static const char ss[] =
+            "X=$(/bin/busybox sleep 1; echo abc); echo \"S4=[$X]\"; echo T20-CMDSUB-SLOW-is-$X";
+        unsigned w = 0;
+        for (unsigned k = 0; ss[k] != 0 && w < sizeof(sscript) - 1; ++k) { sscript[w++] = ss[k]; }
+        sscript[w] = 0;
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char q0[] = "busybox";
+            static char q1[] = "sh";
+            static char q2[] = "-c";
+            static char* qav[5] = { q0, q1, q2, sscript, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(qav), 0, 0);
+            usr::write_str("t20: MISS exec cmdsub-slow\n");
+            (void)usr::sys1(usr::Nr_exit_group, 5);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    /* ---- 超长 argv 不得静默截断 ----
+     *
+     * 修前 1079 字节的脚本（超过 `Arg_max_len` = 1024）：第一段照跑、末尾命令无声消失。
+     * 修后 `execve` 回 `-E2BIG`(-7)，子进程能把这个明确结果打出来（标记只在拿到 -7 时打）。 */
+    {
+        static char big[1200] = { ' ' };
+        static const char head[] = ": ; ";
+        static const char tail[] = "echo T20-TAIL-RAN";
+        unsigned w = 0;
+        for (unsigned r = 0; r < 280 && w < sizeof(big) - 64; ++r) {
+            for (unsigned k = 0; head[k] != 0; ++k) { big[w++] = head[k]; }
+        }
+        for (unsigned k = 0; tail[k] != 0 && w < sizeof(big) - 1; ++k) { big[w++] = tail[k]; }
+        big[w] = 0;
+        usr::write_str("t20: 超长脚本长度 = ");
+        usr::write_num(w);
+        usr::write_str("\n");
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char z0[] = "busybox";
+            static char z1[] = "sh";
+            static char z2[] = "-c";
+            static char* zav[5] = { z0, z1, z2, big, nullptr };
+            const i64 rc = usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                                     reinterpret_cast<u64>(zav), 0, 0);
+            usr::write_str("t20: 超长 argv 的 execve 返回 = ");
+            usr::write_num(static_cast<u64>(rc));
+            usr::write_str("\n");
+            if (rc == -7) {
+                usr::write_str("t20: T20-OK-E2BIG\n");
+            } else {
+                usr::write_str("t20: MISS e2big\n");
+            }
+            (void)usr::sys1(usr::Nr_exit_group, 0);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    /* ---- argv 条数不得静默丢 ----
+     *
+     * 修前条数上限是 8：`/bin/echo` 带 10 个参数只回显 7 个（内核日志是 `argc=8`）。
+     * 现在是 32，且超过 32 会回 `-E2BIG` 而不是无声丢掉。
+     * 这条判据的证据行就是 `echo` 自己打印的整行 argv（门禁 grep 它）。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char e0[] = "echo";
+            static char e1[] = "a1";
+            static char e2[] = "a2";
+            static char e3[] = "a3";
+            static char e4[] = "a4";
+            static char e5[] = "a5";
+            static char e6[] = "a6";
+            static char e7[] = "a7";
+            static char e8[] = "a8";
+            static char e9[] = "a9";
+            static char e10[] = "a10";
+            static char* eav[12] = { e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/echo"),
+                            reinterpret_cast<u64>(eav), 0, 0);
+            usr::write_str("t20: MISS exec argv10\n");
+            (void)usr::sys1(usr::Nr_exit_group, 5);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+        usr::write_str("t20: argv10 子进程 exit=");
+        usr::write_num((st >> 8) & 0xFF);
+        usr::write_str("\n");
     }
 
     (void)usr::sys1(usr::Nr_exit, 0);
