@@ -1,22 +1,28 @@
 #ifndef KERNEL_VM_CORE_ARGBLOCK_HPP
 #define KERNEL_VM_CORE_ARGBLOCK_HPP
 
-/* vm 纯核心：进程**入口栈上那块参数区**里的 `auxv`（P0-2）。
+/**
+ * @brief vm 纯核心：进程入口栈上参数区里的 `auxv`（辅助向量，参见 P0-2）。
  *
- * 为什么这是硬前置（不是"锦上添花"）：libc 起动时**必读** `auxv`。
- *   · musl（静态）：`AT_PAGESZ` ⇒ `libc.page_size`（缺了它 malloc/`sysconf` 的页取整全错）、
- *     `AT_RANDOM`（stack canary 的 `__init_ssp`）、`AT_UID/EUID/GID/EGID`、`AT_SECURE`、`AT_EXECFN`；
- *   · glibc（静态）：上面全部 + `AT_PHDR`/`AT_PHNUM`/`AT_PHENT`（`_dl_aux_init` ⇒ TLS/`PT_TLS`）。
- * 旧实现按 psABI 摆了 `argc/argv/envp` 就**停在 envp 的 NULL** —— 后面什么都没有。
+ * @resp    按固定顺序算出一张 `auxv` 表：把 `AT_*` 键与调用方给的值配对，
+ *          并以 `AT_NULL` 结束。
+ * @nonresp 不碰内存、不调 `arch::`、不决定把表摆在哪：往用户栈上摆表是副作用外壳
+ *          （`syscall` 的 `push_arg_block`）的事。也不参与任何内核判定。
+ * @onfail  表容量固定：算出来的项数不会超过 `Max_auxv`，因此没有失败返回。
  *
- * 本模块只算**那张表**（纯核心：不碰内存、不调 `arch::`）；把表摆到用户栈上是
- * 副作用外壳（`src/syscall/syscall.cpp` 的 `push_arg_block`）的事。 */
+ * @note 为什么这是硬前置（不是"锦上添花"）：libc 起动时必读 `auxv` ——
+ *       musl（静态）要 `AT_PAGESZ`（缺了它 malloc 与 sysconf 的页取整全错）、
+ *       `AT_RANDOM`（stack canary 的初始化）、`AT_UID`/`AT_EUID`/`AT_GID`/`AT_EGID`、
+ *       `AT_SECURE`、`AT_EXECFN`；glibc（静态）还要 `AT_PHDR`/`AT_PHNUM`/`AT_PHENT`。
+ *       早期实现按 psABI 摆了 `argc`/`argv`/`envp` 就停在 envp 的 NULL，
+ *       后面什么都没有。
+ */
 
 #include <kernel/lib/types.hpp>
 
 namespace kernel::vm {
 
-/* Linux/asm-generic 的 `auxv` 键（`uapi/linux/auxvec.h`）。 */
+/** @brief Linux/asm-generic 的 `auxv` 键（`uapi/linux/auxvec.h`）。 */
 inline constexpr lib::u64 AT_NULL   = 0;    // 结束
 inline constexpr lib::u64 AT_PHDR   = 3;    // 程序头表在用户空间里的 VA
 inline constexpr lib::u64 AT_PHENT  = 4;
@@ -36,17 +42,27 @@ inline constexpr lib::u64 AT_EXECFN = 31;   // 可执行文件路径（这里是
 
 inline constexpr lib::usize Max_auxv = 24;   // 一条 `AT_NULL` 也占一格
 
+/**
+ * @brief `auxv` 里的一对（键, 值）。
+ */
 struct Auxv_pair {
     lib::u64 key = 0;    // F14
     lib::u64 val = 0;
 };
 
+/**
+ * @brief 一张算好的 `auxv` 表。
+ * @invariant `count` 不超过 `Max_auxv`，且最后一项的键是 `AT_NULL`。
+ */
 struct Auxv_table {
     Auxv_pair item[Max_auxv]{};   // F14
     lib::usize count = 0;
 };
 
-/* 纯输入（全部由调用方从 `Loaded` / 用户栈上已摆好的东西取来）。 */
+/** @brief 纯输入（全部由调用方从 `Loaded` / 用户栈上已摆好的东西取来）。 */
+/**
+ * @brief 摆 `auxv` 用的全部输入值。
+ */
 struct Auxv_inputs {
     lib::u64 phdr      = 0;    // F14：`Loaded.phdr`
     lib::u64 phent     = 0;
@@ -58,8 +74,8 @@ struct Auxv_inputs {
     lib::u64 clktck    = 100;  // F14
 };
 
-/* 按**固定顺序**摆出 `auxv`："合成视图"的键（uid 系/secure/hwcap）恒为常量，
- * 与 §9 D3 的裁决同源 —— 它们**不参与任何内核判定**，只是 libc 起动的输入。 */
+/** @brief 按固定顺序摆出 `auxv`："合成视图"的键（uid 系/secure/hwcap）恒为常量，
+ * 与 §9 D3 的裁决同源 —— 它们不参与任何内核判定，只是 libc 起动的输入。 */
 [[nodiscard]] Auxv_table build_auxv(Auxv_inputs const& in) noexcept;
 
 } // namespace kernel::vm

@@ -31,7 +31,10 @@
 
 namespace kernel::cap {
 
-/* S3.7.2 的 7 个带权利类型 + S3.7.3 的 2 个无权利类型。 */
+/**
+ * @brief 对象种类的枚举：7 个带权利类型加 2 个无权利类型。
+ * @note 两段的划分依据参见 S3.7.2 与 S3.7.3。
+ */
 enum class Kind : lib::u8 {
     None = 0,
     /* 带权利 */
@@ -60,16 +63,23 @@ struct Slot {
     bool       live    = false;
 };
 
-/* ---- 纯核心（定义在 `src/cap/core_slot.cpp`，F1 + ADR-0019 §1.2）---- */
+/* ---- 纯核心（定义在 `src/cap/core_slot.cpp`；分层依据参见 F1 与 ADR-0019 §1.2）---- */
 
-/* 一个槽位是否满足某次取用。这是 C3 的运行期闸门。 */
+/**
+ * @brief 一个槽位是否满足某次取用（运行期的那道闸门，参见 C3）。
+ * @param[in] s       槽位。
+ * @param[in] k       要求的对象种类。
+ * @param[in] rights  要求的专属权利掩码。
+ * @param[in] generic 要求的通用层掩码。
+ * @return 种类相符、代数有效、且授予覆盖请求时返回 true。
+ */
 [[nodiscard]] bool slot_grants(Slot const& s, Kind k, lib::u16 rights, lib::u8 generic) noexcept;
 
-/* 代数是否匹配（防止用一个已释放槽位的旧 id 重放）。 */
+/** @brief 代数是否匹配（防止用一个已释放槽位的旧 id 重放）。 */
 [[nodiscard]] bool gen_matches(Slot const& s, lib::u16 gen) noexcept;
 
 /* ---- 铸造令牌 ----
- * 只有 `Space` 能构造它 ⇒ 只有 `Space` 能调用 `T::CapFactory::make`。 */
+ * 只有 `Space` 能构造它，因此只有 `Space` 能调用 `T::CapFactory::make`。 */
 class Mint_token {
 public:
     Mint_token(Mint_token const&)            = delete;
@@ -80,7 +90,7 @@ private:
     constexpr Mint_token() noexcept = default;
 };
 
-/* ---- 能力空间：**值类型**（05 §0："能力空间是每进程值对象"）----
+/* ---- 能力空间：值类型（05 §0："能力空间是每进程值对象"）----
  * 内核里有一份 `constinit` 的引导空间；每个进程将来各持一份。 */
 class Space {
 public:
@@ -88,8 +98,8 @@ public:
     template <class T, lib::GenericSet G = lib::GAll, auto S = T::full()>
     [[nodiscard]] lib::Optional<lib::Cap<T, G, S>> create(lib::u64 object) noexcept
     {
-        /* 铸造只能落在**已定义的权利**范围内：否则能造出"持有 Frame::Map 之外某位"的能力。
-         * 这是 ADR-0006 R4（划分只发生在最小授权单元）在铸造口的守卫。 */
+        /* 铸造只能落在已定义的权利范围内：否则能造出"持有 Frame::Map 之外某位"的能力。
+         * 这是"划分只发生在最小授权单元"这条裁决在铸造口的守卫（参见 ADR-0006 的 R4）。 */
         static_assert(lib::mask_subset_of(S.mask, T::full().mask),
                       "铸造的权利必须是该类型已定义权利的子集");
         static_assert(lib::is_subset_of(G, lib::GAll),
@@ -102,7 +112,7 @@ public:
         };
     }
 
-    /* 派生 ①：**取交集**（静默降级，C3 的实现方式）。分配一个新槽位，
+    /* 派生 ①：取交集（静默降级，这是运行期闸门的实现方式，参见 C3）。分配一个新槽位，
      * 并记录来源（05 §0："来源槽位须记"）。
      *
      * 两道闸门都在：
@@ -127,25 +137,25 @@ public:
         };
     }
 
-    /* 该槽位是否持有某项**通用**权利（`Duplicate`/`Transfer`）。
-     * 这是**机制查询**，不是授权判定 —— 判不判由调用方按策略决定
-     * （附录 D.3 + ADR-0016 §1.5 的区分）。 */
+    /* 该槽位是否持有某项通用权利（`Duplicate`/`Transfer`）。
+     * 这是机制查询，不是授权判定 —— 判不判由调用方按策略决定
+     * （机制与授权的区分参见 ADR-0016 §1.5）。 */
     [[nodiscard]] bool has_generic(lib::Slot_id id, lib::Generic g) const noexcept;
 
-    /* 把一个槽位**移动**到新槽位：新槽位得到同样的授予，源槽位作废（代数递增）。
-     * 用于 C2 途径 ③（经通道传递）。**本函数只做搬运**，
+    /* 把一个槽位移动到新槽位：新槽位得到同样的授予，源槽位作废（代数递增）。
+     * 用于 C2 的途径 ③（经通道传递，参见 C2）。本函数只做搬运，
      * "要不要 `Transfer`"是调用方的策略。 */
     [[nodiscard]] lib::Optional<lib::Slot_id> move_to_new(lib::Slot_id src) noexcept;
 
-    /* ★★ **继承**（C2 途径 ①）：把本空间里所有活着的槽位复制进 `dst`。
+    /* 继承（C2 的途径 ①，参见 C2）：把本空间里所有活着的槽位复制进 `dst`。
      *
-     * **不要求 `Transfer`** —— 这就是 ADR-0012 的裁决：
-     *   `Transfer` 只闸门**跨主体传递**（途径 ③，见 `ipc`），继承是**途径 ①**。
+     * 不要求 `Transfer` —— 这就是 fork 继承闸门的裁决（参见 ADR-0012）：
+     *   `Transfer` 只闸门跨主体传递（途径 ③，见 `ipc`），继承是途径 ①。
      *   如果这里要求 `Transfer`，子进程的能力空间会是空的
      *   （`06` 给 init 的槽位只有 `Duplicate` 而没有 `Transfer`），
-     *   V10/V14 会断在"子进程什么都做不了"。
+     *   相应版本会断在"子进程什么都做不了"（参见 V10 与 V14）。
      *
-     * 权利**只衰减不提升**：复制过去的授予与源**逐位相同**（不新增任何位）。 */
+     * 权利只衰减不提升：复制过去的授予与源逐位相同（不新增任何位）。 */
     /* 继承的统计量，只用于诊断（不参与语义）：
      * copied 成功搬过去的槽位数；blocked 目标槽位已被占用而拒绝的；
      * gen_kept 目标代数与来源不同、搬过去的 Slot_id 在子进程里会失效的。 */
@@ -161,7 +171,8 @@ public:
     bool release(lib::Slot_id id) noexcept;
 
     /* 取用：核对类型、代数、运行期授予，通过则返回对象标识。
-     * 这是**唯一的读出口** —— 它同时兑现 C1（无环境权威）与 C3（不放大的闸门）。 */
+     * 这是唯一的读出口 —— 它同时兑现"无环境权威"与"不放大"这两条闸门
+     * （参见 C1 与 C3）。 */
     template <class T, lib::GenericSet G, auto S>
     [[nodiscard]] lib::Optional<lib::u64> resolve(lib::Cap<T, G, S> const& cap) const noexcept
     {
@@ -175,26 +186,26 @@ public:
     [[nodiscard]] lib::usize capacity() const noexcept { return Slot_count; }
     [[nodiscard]] bool has_object(lib::u64 object, Kind kind) const noexcept;
 
-    /* **运行期**的可用性判定（槽位活着 + 代数对 + 种类对 + 授予覆盖 + 通用位覆盖）。
-     * 为什么必须公开：fd 是能力的视图 ⇒ 中间隔了一层间接，
-     * **编译期的 `static_assert` 被擦掉了**，所以那一层必须自己再做一次运行期检查
-     * （S5.3 的 `sendmsg`/`recvmsg` 就是这个情形）。 */
+    /* 运行期的可用性判定（槽位活着 + 代数对 + 种类对 + 授予覆盖 + 通用位覆盖）。
+     * 为什么必须公开：fd 是能力的视图，中间隔了一层间接，
+     * 编译期的 `static_assert` 被擦掉了，所以那一层必须自己再做一次运行期检查
+     * （`sendmsg`/`recvmsg` 就是这个情形，参见 S5.3）。 */
     [[nodiscard]] bool usable_raw(lib::Slot_id id, Kind k, lib::u16 rights,
                                   lib::u8 generic) const noexcept;
 
-    /* **运行期**的派生（fd 层只有 `Slot_id`，用不了模板版的 `derive`）。
-     * 授予**逐位相同**，不提升。 */
+    /* 运行期的派生（fd 层只有 `Slot_id`，用不了模板版的 `derive`）。
+     * 授予逐位相同，不提升。 */
     [[nodiscard]] lib::Optional<lib::Slot_id> duplicate_slot(lib::Slot_id src) noexcept;
 
-    /* 按**内容**安装一个槽位 —— 跨进程传递能力必须走这条路：
-     * **槽位号只在自己进程的能力空间里有意义**，所以消息里带的是内容，不是编号。 */
+    /* 按内容安装一个槽位 —— 跨进程传递能力必须走这条路：
+     * 槽位号只在自己进程的能力空间里有意义，所以消息里带的是内容，不是编号。 */
     [[nodiscard]] lib::Optional<lib::Slot_id>
     install_contents(Kind k, lib::u64 object, lib::u16 rights, lib::u8 generic) noexcept;
 
-    /* 在**指定下标**安装（继承用）。
-     * 为什么必须保下标：fd 是能力的视图 ⇒ fd 里存的是**槽位号** ⇒
+    /* 在指定下标安装（继承用）。
+     * 为什么必须保下标：fd 是能力的视图，而 fd 里存的就是槽位号，
      * 子进程若把能力装到别的下标上，它继承来的那些 fd 就全指向错的东西。
-     * 保下标 ⇒ **fd 表可以原样复制给子进程**。 */
+     * 保住下标，fd 表就可以原样复制给子进程。 */
     [[nodiscard]] bool install_at(lib::usize index, Slot s) noexcept;
 
     /* 该下标槽位当前存储的代数（诊断用）。 */
@@ -210,12 +221,17 @@ public:
     /* 读一个槽位的内容（发送时用）。 */
     [[nodiscard]] lib::Optional<Slot> slot_contents(lib::Slot_id id) const noexcept;
 
-    /* **原地**清空（`reap` 要用）。
+    /* 原地清空（`reap` 要用）。
      * 不能用 `space = Space{}` —— 那会在栈上造一个 4 KiB 的临时对象，
      * 直接撞上 `-Wframe-larger-than=4096`（M0-13 实测）。 */
     void clear() noexcept;
 
-    /* 仅供测试与诊断：读一份槽位副本（F10：不返回裸指针）。 */
+    /**
+     * @brief 仅供测试与诊断：读一份槽位副本。
+     * @param[in] id 槽位编号。
+     * @return 成功返回副本；无效槽位返回空。
+     * @note 返回副本而不是指针：裸指针不得跨越模块接口（参见 F10）。
+     */
     [[nodiscard]] lib::Optional<Slot> peek(lib::Slot_id id) const noexcept;
 
 private:
@@ -228,11 +244,11 @@ private:
     Slot slots_[Slot_count]{};   // F14
 };
 
-/* 引导期的能力空间（F4 的单一命名的所有者，定义在 `src/cap/space.cpp`）。
+/** @brief 引导期的能力空间：单一命名的所有者（参见 F4），定义在 `src/cap/space.cpp`。
  * `syscall` 在引导时往里铸造初始能力（附录 D.3 的第二处授权策略落点）。 */
 [[nodiscard]] Space& boot_space() noexcept;
 
-/* ================= F2 ================= */
+/* ============ 静态断言（参见 F2）============ */
 
 static_assert(Slot_count == 256);
 static_assert(static_cast<lib::u8>(Kind::Frame)      == 1);
