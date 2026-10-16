@@ -1,10 +1,17 @@
-/* L1（hosted）格式化测试 —— S6.1 的 L1 层，也是 V1 的验证手段。
+/**
+ * @brief L1（宿主）格式化测试：十进制、十六进制、带符号十进制与截断保护。
  *
- * 与 `core_fmt.cpp` 里的 `static_assert` 的分工：
- *   static_assert 证明**编译期可求值**（F2 ⇒ 无副作用）；
- *   本文件验证**运行期行为**（同一批输入，外加不在常量表达式里的路径）。
+ * @resp    验证整数转换在运行期的行为：各进制的典型值与边界值（含 u64 与 i64 的最大值）、
+ *          以及缓冲区不够时是否报告截断且不越界写。
+ * @nonresp 不证明转换的纯粹性（那是被测文件里的编译期断言的事），
+ *          不测控制台输出与内核路径。
+ * @onfail  任何一条不成立时把失败计数加一并在退出码上体现，由构建脚本判定失败。
  *
- * 本文件是**宿主**程序，可用宿主的标准库；被测代码仍以 `-nostdinc++` 编译。*/
+ * @note 与被测文件里编译期断言的分工：那些断言证明编译期可求值（因而是无副作用的），
+ *       本文件验证运行期行为（同一批输入，外加不在常量表达式里的路径）。
+ * @note 本文件是宿主程序，可用宿主的标准库；被测代码仍以 freestanding 旗标编译。
+ * @see ADR-0021
+ */
 
 #include <kernel/lib/core_fmt.hpp>
 
@@ -54,6 +61,8 @@ void check_i64(kernel::lib::i64 v, const char* want) noexcept
 /* 边界：截断必须被报告，且不越界写（用哨兵字节验） */
 void check_truncation() noexcept
 {
+    /* 先用哨兵填满，再只给 3 字节的可用区：转换写完之后第 4、5 字节仍是哨兵，
+     * 才说明它没有越过给定的长度。 */
     char buf[8];
     std::memset(buf, '#', sizeof(buf));
     const auto r = kernel::lib::to_dec(kernel::lib::Span<char>{ buf, 3 }, 123456);

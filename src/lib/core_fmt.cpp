@@ -1,9 +1,20 @@
 #include <kernel/lib/core_fmt.hpp>
 
-/* lib 的纯核心（F1：纯代码落在 src/<模块>/core_*.cpp）。
- * 本文件不出现 volatile、内联汇编、分配，也不调用 arch:: / dev::（F1）。
+/**
+ * @brief 整数格式化的纯核心：把 u64/i64 写进调用方给的缓冲区，报告写入长度与截断。
  *
- * 结构：`constexpr` 实现 → 内部；公开 API → 薄转发；`static_assert` → 断言实现（F2）。*/
+ * @resp    十进制、十六进制、带符号十进制的转换本身，以及「缓冲区不够时截断到哪里」
+ *          这个判定；长度与截断标志由 Fmt_result 一起返回。
+ * @nonresp 不分配内存（缓冲区由调用方提供），不做任何输出（那是 console.cpp 的事），
+ *          不处理宽度/精度修饰符（v1 不支持，调用方须传完整宽度的类型）。
+ * @onfail  不失败、不抛异常、不 panic：缓冲区不够是正常结果，通过 truncated 标志报告，
+ *          调用方必须处理它（否则会静默丢数字）。
+ *
+ * @invariant written 恒不大于缓冲区长度；truncated 为真时 written 恰好等于缓冲区长度。
+ * @note 纯核心约束：不出现 volatile、内联汇编、分配，也不调用 arch:: / dev::，
+ *       因此下面的断言能在宿主编译器上求值。
+ * @see ADR-0019
+ */
 
 namespace kernel::lib {
 
@@ -18,7 +29,9 @@ constexpr void reverse(Span<char> out, usize n) noexcept
     }
 }
 
-/* 把"自然逆序"写下的数字位串排好。 */
+/* 把「自然逆序」写下的数字位串排好。
+ * 位串是低位在前生成的，所以长度判断必须在翻转之前做：
+ * 翻转之后 keep 与 ndigits 的关系就看不出来了。 */
 constexpr Fmt_result finish(Span<char> out, usize ndigits, usize cap) noexcept
 {
     const bool truncated = ndigits > cap;
@@ -27,11 +40,14 @@ constexpr Fmt_result finish(Span<char> out, usize ndigits, usize cap) noexcept
     return Fmt_result{ keep, truncated };
 }
 
+/* 循环写成 do-while 且位数上界写死 32：v = 0 也必须输出一个 '0'，
+ * 而上界保证即使缓冲区极大也不会多写（u64 十进制的上界是 20 位）。 */
 constexpr Fmt_result to_dec_impl(Span<char> out, u64 v) noexcept
 {
     const usize cap = out.size();
     usize n = 0;
     do {
+        // 先判 n < cap 再写：越界写比丢一位数字严重得多。
         if (n < cap) { out[n] = static_cast<char>('0' + static_cast<int>(v % 10)); }
         ++n;
         v /= 10;
@@ -39,6 +55,7 @@ constexpr Fmt_result to_dec_impl(Span<char> out, u64 v) noexcept
     return finish(out, n, cap);
 }
 
+/* 十六进制同理，位数上界 16（u64 十六进制的上界）。 */
 constexpr Fmt_result to_hex_impl(Span<char> out, u64 v) noexcept
 {
     const usize cap = out.size();
@@ -55,9 +72,12 @@ constexpr Fmt_result to_hex_impl(Span<char> out, u64 v) noexcept
     return finish(out, n, cap);
 }
 
+/* 带符号十进制：符号位先占一格，余下的交给无符号版本，
+ * 因此这里必须自己把 written 加上那一格（否则调用方会少看到一个字符）。 */
 constexpr Fmt_result to_i64_dec_impl(Span<char> out, i64 v) noexcept
 {
     if (v >= 0) { return to_dec_impl(out, static_cast<u64>(v)); }
+    // 缓冲区为 0 时连符号都放不下：直接报截断，不去写 out[0]。
     if (out.size() == 0) { return Fmt_result{ 0, true }; }
     out[0] = '-';
     /* 无符号取负：避开 i64 最小值取反的溢出。 */
@@ -68,12 +88,15 @@ constexpr Fmt_result to_i64_dec_impl(Span<char> out, i64 v) noexcept
 
 } // namespace
 
-/* 公开 API：薄转发。转发本身无副作用，纯粹性由上面那条 static_assert 证明。 */
+/* 公开 API：薄转发。转发本身无副作用，纯粹性由下面那些断言证明。
+ * 之所以让公开函数与实现同名不同体：实现要能被断言直接调用（constexpr），
+ * 而公开层要能被宿主编译器单独编译成对象文件。 */
 Fmt_result to_dec(Span<char> out, u64 v) noexcept { return to_dec_impl(out, v); }
 Fmt_result to_hex(Span<char> out, u64 v) noexcept { return to_hex_impl(out, v); }
 Fmt_result to_i64_dec(Span<char> out, i64 v) noexcept { return to_i64_dec_impl(out, v); }
 
-/* ================= F2：纯粹性由 static_assert 证明 ================= */
+/* 编译期证明：转换的正确性与边界。
+ * 这些断言在宿主编译器上求值，因此转换一旦被改坏，编译就通不过。 */
 
 namespace {
 
@@ -84,6 +107,7 @@ constexpr bool dec_is(u64 v, const char* expect) noexcept
     for (usize i = 0; i < r.written; ++i) {
         if (buf[i] != expect[i]) { return false; }
     }
+    // 还要确认期望串本身已结束且没被截断：否则「写少了」会被判成通过。
     return expect[r.written] == '\0' && !r.truncated;
 }
 
@@ -130,6 +154,7 @@ constexpr bool dec_truncates() noexcept
 {
     char buf[3]{};
     const auto r = to_dec_impl(Span<char>{ buf, sizeof(buf) }, 12345);
+    // 两个条件都要：只查 truncated 会漏掉「截断了但越界写了」。
     return r.truncated && r.written == 3;
 }
 static_assert(dec_truncates());
@@ -138,6 +163,7 @@ static_assert(dec_truncates());
 constexpr bool empty_out_ok() noexcept
 {
     const auto r = to_dec_impl(Span<char>{}, 42);
+    // 长度为 0 也必须报告 truncate：否则调用方会以为 42 被完整写出了。
     return r.truncated && r.written == 0;
 }
 static_assert(empty_out_ok());

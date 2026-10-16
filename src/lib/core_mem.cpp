@@ -1,12 +1,22 @@
 #include <kernel/lib/core_mem.hpp>
 
-/* lib 的纯核心：内存原语（F1）。
- * 不出现 volatile、内联汇编、分配，也不调用 arch:: / dev::。
+/**
+ * @brief 内存原语的纯核心：填充、复制、可重叠移动、比较，以及它们的 C ABI 垫片。
  *
- * ⚠️ 递归风险：clang 会把"逐字节循环"识别成惯用法并替换为对 `memcpy` 的调用——
- *    如果这段代码本身就叫 `memcpy`，就会**自己调自己**。
- *    `-ffreestanding` 已使 clang 不把这些函数当内建（见本文件编译后的反汇编核对）。
- *    每次改动本文件后，都应确认 `memcpy` 内部没有 `call memcpy`。*/
+ * @resp    逐字节实现 fill / copy / move / compare，并把它们按 C ABI 暴露成
+ *          memset / memcpy / memmove / memcmp。move 的移动方向由地址高低决定。
+ * @nonresp 不做堆分配、不做引用计数、不认识页表（那是 vm 的事）；
+ *          长度超出两者较短一方时只处理较短的那一段，不报告。
+ * @onfail  没有失败路径：不返回错误码、不 panic。n = 0 时不得读写任何字节。
+ *
+ * @warning 递归风险：clang 会把「逐字节循环」识别成惯用法并替换为对 memcpy 的调用 ——
+ *          如果这段代码本身就叫 memcpy，就会自己调自己。
+ *          编译旗标里的 -ffreestanding 已使 clang 不把这些函数当内建
+ *          （可对照本文件编译后的反汇编核对）。
+ *          每次改动本文件后，都应确认 memcpy 内部没有 call memcpy。
+ * @note 纯核心约束：不出现 volatile、内联汇编、分配，也不调用 arch:: / dev::。
+ * @see ADR-0019
+ */
 
 namespace kernel::lib {
 
@@ -22,6 +32,8 @@ constexpr void copy_impl(u8* dst, const u8* src, usize n) noexcept
     for (usize i = 0; i < n; ++i) { dst[i] = src[i]; }
 }
 
+/* 移动的方向不能随便选：源与目标重叠时，前向只会安全地覆盖尚未读到的字节（dst < src），
+ * 反向同理。选错方向会把源数据先踩掉，复制出来的是被污染的内容。 */
 constexpr void move_impl(u8* dst, const u8* src, usize n) noexcept
 {
     if (dst == src || n == 0) { return; }
@@ -32,6 +44,8 @@ constexpr void move_impl(u8* dst, const u8* src, usize n) noexcept
     }
 }
 
+/* 返回首个不同字节的差值而不是 1/-1：调用方（memcmp 的语义）要求有符号结果，
+ * 用差值省一次分支，也不丢失「差多少」这点信息。 */
 constexpr i32 compare_impl(const u8* a, const u8* b, usize n) noexcept
 {
     for (usize i = 0; i < n; ++i) {
@@ -40,7 +54,8 @@ constexpr i32 compare_impl(const u8* a, const u8* b, usize n) noexcept
     return 0;
 }
 
-/* 取两者长度的较小值——`copy` / `compare` 的共同前置。 */
+/* 取两者长度的较小值 —— copy / compare 的共同前置。
+ * 之所以取短不取长：越界读写比「少复制几个字节」严重得多。 */
 constexpr usize min_usize(usize a, usize b) noexcept { return a < b ? a : b; }
 
 } // namespace
@@ -60,8 +75,9 @@ i32 compare(Span<const u8> a, Span<const u8> b) noexcept
 }
 
 /* ---- C ABI 垫片 ----
- * `void*` → `u8*` 用 `static_cast`（这是标准允许的转换，不是 `reinterpret_cast`）。
- * 长度参数类型用 `unsigned long`（LP64 下即 64 位），与 C ABI 一致。 */
+ * void* 到 u8* 用 static_cast：这是标准允许的转换，不是 reinterpret_cast
+ * （后者被限制在 arch 目录内，这里用了门禁会拦）。
+ * 长度参数类型用 unsigned long（LP64 下即 64 位），与 C ABI 一致。 */
 
 extern "C" void* memset(void* dst, int c, unsigned long n) noexcept
 {
@@ -86,7 +102,8 @@ extern "C" int memcmp(const void* a, const void* b, unsigned long n) noexcept
     return compare_impl(static_cast<const u8*>(a), static_cast<const u8*>(b), n);
 }
 
-/* ================= F2：纯粹性由 static_assert 证明 ================= */
+/* 编译期证明：原语的行为与边界。
+ * 这些断言在宿主编译器上求值，因此原语一旦被改坏，编译就通不过。 */
 
 namespace {
 
@@ -143,7 +160,7 @@ constexpr bool compare_works() noexcept
 }
 static_assert(compare_works());
 
-/* n = 0 时不得读写任何字节 */
+/* n = 0 时不得读写任何字节：sentinel 值原样保留才说明真的没碰内存 */
 constexpr bool zero_length() noexcept
 {
     u8 dst[1]{ 0x5A };

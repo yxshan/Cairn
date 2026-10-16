@@ -1,7 +1,23 @@
 #include <kernel/arch/layout.hpp>
 #include <kernel/fs/fs.hpp>
 
-/* fs 的副作用外壳：装载归档、按路径查找、读字节。*/
+/**
+ * @brief 文件系统的副作用外壳：装载 CPIO 归档、按路径查找条目、读字节、列目录。
+ *
+ * @resp    持有当前装载的归档镜像与装载状态，把路径解析成条目编号，
+ *          并统一处理两套来源 —— 只读的归档镜像与可写的覆盖层。
+ * @nonresp 不解释 CPIO 的字节布局（那是本目录的纯核心），不做块设备 I/O；
+ *          不实现写入语义（写入与目录创建由覆盖层负责）。
+ * @onfail  失败经 lib::Result 的 Fs_err 返回：未装载、没有该条目、不是普通文件、镜像截断。
+ *          不 panic。装载阶段就把坏归档挡掉：walk 失败即保持「未装载」，
+ *          而不是等第一次 open 才发现。
+ *
+ * @invariant 归档镜像不被本文件改动 —— 写路径全部落在覆盖层。
+ * @invariant 存在两个视图（查找与目录列举），两者对「有哪些名字」的口径必须一致，
+ *            否则会出现「找得到却列不出来」这类不一致。
+ * @see ADR-0014
+ * @see ADR-0019
+ */
 
 namespace kernel::fs {
 
@@ -9,13 +25,14 @@ namespace {
 
 using lib::u64;
 
-/* F4 的单一命名的所有者 */
+/* 单一命名的所有者：镜像、装载状态、条目数只能经本文件的接口改动。 */
 constinit lib::Span<const lib::u8> g_img{};
 constinit bool    g_mounted = false;
 constinit lib::usize g_count = 0;
 
-/* 走一遍归档：**同时验证它能被完整解析**。
- * 装载时就把坏归档挡掉，而不是等第一次 `open` 才发现。 */
+/* 走一遍归档：同时验证它能被完整解析。
+ * 装载时就把坏归档挡掉，而不是等第一次 open 才发现 ——
+ * 后者的症状是「挂载成功但什么都打不开」，很难定位。 */
 [[nodiscard]] bool walk(lib::usize* count_out) noexcept
 {
     u64 off = 0;
@@ -26,7 +43,8 @@ constinit lib::usize g_count = 0;
         if (e.value().next_offset == 0) { break; }        // TRAILER
         off = e.value().next_offset;
         ++n;
-        if (n > 64) { return false; }                     // 防御：不可能是无限的
+        // 防御上界：偏移若因损坏而不前进，这个循环就不会终止。
+        if (n > 64) { return false; }
     }
     if (count_out != nullptr) { *count_out = n; }
     return true;
@@ -36,12 +54,13 @@ constinit lib::usize g_count = 0;
 
 void mount(lib::Span<const lib::u8> archive) noexcept
 {
+    // 先置未装载，再尝试走一遍：中途失败时状态必须落在「未装载」而不是旧镜像上。
     g_img = archive;
     g_mounted = false;
     g_count = 0;
 
     lib::usize n = 0;
-    if (!walk(&n)) { return; }        // 归档不合法 ⇒ 保持"未装载"
+    if (!walk(&n)) { return; }        // 归档不合法，保持「未装载」
     g_count = n;
     g_mounted = true;
 }
@@ -53,8 +72,9 @@ lib::Result<u64, Fs_err> open(const char* path) noexcept
 {
     if (!g_mounted) { return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::Not_mounted) }; }
 
-    /* 覆盖层优先：同名时运行时新建的那个胜出，这就是"写既有归档文件"之外的
-     * 正常路径（新建一个名字，或者读回刚写的内容）。 */
+    /* 覆盖层优先：同名时运行时新建的那个胜出，这就是「写既有归档文件」之外的
+     * 正常路径（新建一个名字，或者读回刚写的内容）。
+     * 顺序不能反 —— 先查归档的话，覆盖层里的新文件永远读不到。 */
     const auto ov = overlay_open(path);
     if (ov.has_value()) { return ov; }
 
@@ -64,9 +84,11 @@ lib::Result<u64, Fs_err> open(const char* path) noexcept
         if (!e.has_value()) { return lib::Result<u64, Fs_err>{ lib::unexpected(e.error()) }; }
         if (e.value().next_offset == 0) { break; }        // TRAILER：没找到
         if (cpio_name_eq(g_img, e.value(), path)) {
+            // 名字对上但类型不对：必须报「不是文件」，不能回落到「找不到」。
             if (!cpio_is_regular(e.value().mode)) {
                 return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::Not_a_file) };
             }
+            // 条目编号就是它在镜像里的偏移：省一张索引表，且天然唯一。
             return lib::Result<u64, Fs_err>{ off };
         }
         off = e.value().next_offset;
@@ -74,8 +96,9 @@ lib::Result<u64, Fs_err> open(const char* path) noexcept
     return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
 }
 
-/* 归档里"名字等于 path"的条目，无论它是不是普通文件。
- * `open` 只认普通文件；目录的判断要用它。 */
+/* 归档里「名字等于 path」的条目，无论它是不是普通文件。
+ * open 只认普通文件；目录的判断要用它 —— 两者必须分开，
+ * 否则打开一个目录会被当成「文件大小为 0 的普通文件」。 */
 [[nodiscard]] bool archive_has(const char* path) noexcept
 {
     if (!g_mounted) { return false; }
@@ -89,6 +112,8 @@ lib::Result<u64, Fs_err> open(const char* path) noexcept
     }
 }
 
+/* 以下几项按「条目编号属于哪一层」分流：先问覆盖层，再落到归档镜像。
+ * 之所以要先问覆盖层：编号空间是共享的，同一个 u64 在两层的解释不同。 */
 lib::Result<u64, Fs_err> size_of(u64 entry) noexcept
 {
     if (overlay_is(entry)) {
@@ -98,11 +123,14 @@ lib::Result<u64, Fs_err> size_of(u64 entry) noexcept
         }
         return lib::Result<u64, Fs_err>{ info.size };
     }
+    // 归档条目的编号就是偏移：再解析一次头，从中取 data_size。
     const auto e = parse_cpio_entry(g_img, entry);
     if (!e.has_value()) { return lib::Result<u64, Fs_err>{ lib::unexpected(e.error()) }; }
     return lib::Result<u64, Fs_err>{ e.value().data_size };
 }
 
+/* 归档条目的 mtime 在 v1 里恒为 0（归档没记这个字段）；
+ * 只有覆盖层条目才有真正的修改时间。 */
 lib::u32 mtime_of(u64 entry) noexcept
 {
     if (!overlay_is(entry)) { return 0; }
@@ -129,6 +157,7 @@ lib::Result<lib::Span<const lib::u8>, Fs_err> entry_span(u64 entry) noexcept
 {
     if (overlay_is(entry)) {
         const auto s = overlay_span(entry);
+        // 覆盖层用空 span 表示「没有这个条目」：这里必须翻译成错误，不能把空当合法内容。
         if (s.data() == nullptr) {
             return lib::Result<lib::Span<const lib::u8>, Fs_err>{
                 lib::unexpected(Fs_err::No_entry) };
@@ -139,6 +168,7 @@ lib::Result<lib::Span<const lib::u8>, Fs_err> entry_span(u64 entry) noexcept
     if (!e.has_value()) {
         return lib::Result<lib::Span<const lib::u8>, Fs_err>{ lib::unexpected(e.error()) };
     }
+    // 归档条目的内容区是镜像里的一段：直接给 span，不做拷贝。
     return lib::Result<lib::Span<const lib::u8>, Fs_err>{
         lib::Span<const lib::u8>{ g_img.data() + e.value().data_offset,
                                   static_cast<lib::usize>(e.value().data_size) } };
@@ -152,8 +182,11 @@ lib::Result<lib::usize, Fs_err> read_at(u64 entry, u64 off, void* dst, lib::usiz
     if (!e.has_value()) { return lib::Result<lib::usize, Fs_err>{ lib::unexpected(e.error()) }; }
 
     const u64 size = e.value().data_size;
+    // 起点已在末尾之后：这是合法的「读到 EOF」，回 0 而不是错误。
     if (off >= size) { return lib::Result<lib::usize, Fs_err>{ static_cast<lib::usize>(0) }; }
 
+    /* 先夹紧请求长度再取指针：越界读比少读严重得多，
+     * 而这里的 off 来自用户态，不能假定它落在范围内。 */
     u64 want = n;
     if (off + want > size) { want = size - off; }
 
@@ -163,8 +196,11 @@ lib::Result<lib::usize, Fs_err> read_at(u64 entry, u64 off, void* dst, lib::usiz
     return lib::Result<lib::usize, Fs_err>{ static_cast<lib::usize>(want) };
 }
 
+/* 逐个条目取名字（按归档顺序），把编号 i 的名字拷进 out。
+ * 越界、未装载、名字太长都返回 false；截断时保证 out 仍以 NUL 结尾。 */
 bool name_at(lib::usize i, char* out, lib::usize cap) noexcept
 {
+    // cap 为 0 时连 NUL 都放不下：直接拒绝，不去写 out[0]。
     if (!g_mounted || cap == 0) { return false; }
     u64 off = 0;
     lib::usize k = 0;
@@ -174,6 +210,7 @@ bool name_at(lib::usize i, char* out, lib::usize cap) noexcept
         if (e.value().next_offset == 0) { return false; }
         if (k == i) {
             lib::usize w = 0;
+            // 两个上界都要：名字自身长度（末尾的 NUL 不拷），以及调用方缓冲区。
             for (; w + 1 < e.value().name_size && w + 1 < cap; ++w) {
                 out[w] = static_cast<char>(g_img[e.value().name_offset + w]);
             }
@@ -185,12 +222,12 @@ bool name_at(lib::usize i, char* out, lib::usize cap) noexcept
     }
 }
 
-/* ---- B2：目录视图的实现 ---- */
+/* ---- 目录视图：把归档里的路径前缀投影成「目录 + 直接子项」 ---- */
 
 namespace {
 
-/* 把 `path` 规范化成一个可比较的形式：去掉结尾的 '/'（根除外）。
- * 归档里的名字都是 `/x`、`/bin/echo` 这样的形式。 */
+/* 把 path 规范化成一个可比较的形式：去掉结尾的 '/'（根除外）。
+ * 归档里的名字都是 /x、/bin/echo 这样的形式。 */
 [[nodiscard]] lib::usize str_len(const char* s) noexcept
 {
     lib::usize n = 0;
@@ -198,6 +235,8 @@ namespace {
     return n;
 }
 
+/* 先求长度，再把结尾的斜杠去掉；n > 1 这个条件是「根 / 不能被削成空串」。
+ * 削多了会把根当成空路径，于是任何名字都以它开头。 */
 [[nodiscard]] lib::usize norm_len(const char* path) noexcept
 {
     lib::usize n = 0;
@@ -206,6 +245,7 @@ namespace {
     return n;
 }
 
+/* 先比长度再逐字符比：长度不够时不能读 p[i]，那是越界读。 */
 [[nodiscard]] bool starts_with(const char* s, lib::usize slen,
                                const char* p, lib::usize plen) noexcept
 {
@@ -214,17 +254,19 @@ namespace {
     return true;
 }
 
-/* 归档里 `path` 是不是一个目录（有没有以 `path + "/"` 开头的条目）。
- * 抽出来是因为 `is_dir` 与 `dir_path` 都要问同一个问题 ——
- * 两处各写一遍就会出现"找得到却列不出来"。 */
+/* 归档里 path 是不是一个目录（有没有以 path + "/" 开头的条目）。
+ * 抽出来是因为 is_dir 与 dir_path 都要问同一个问题 ——
+ * 两处各写一遍就会出现「找得到却列不出来」。 */
 [[nodiscard]] bool archive_dir(const char* path, lib::usize plen) noexcept
 {
     char buf[Cpio_max_name]{};
     for (lib::usize i = 0; i < g_count; ++i) {
         if (!name_at(i, buf, sizeof(buf))) { continue; }
         const lib::usize nlen = str_len(buf);
+        // 名字不比目录名长就不可能是它的子项，先挡掉。
         if (nlen <= plen) { continue; }
         if (!starts_with(buf, nlen, path, plen)) { continue; }
+        // 前缀之后必须正好是 '/'：/binfoo 不能被当成 /bin 的子项。
         if (buf[plen] == '/') { return true; }
     }
     return false;
@@ -241,7 +283,7 @@ bool is_dir(const char* path) noexcept
     /* 覆盖层里显式建过的目录条目 */
     if (overlay_is_dir(path)) { return true; }
 
-    /* 存在某个条目以 `path + "/"` 开头 ⇒ 它是目录 */
+    /* 存在某个条目以 path 加上 '/' 开头，则它是目录 */
     if (archive_dir(path, plen)) { return true; }
 
     /* 覆盖层里的条目也可能给出子目录（在归档目录里 `mkdirat` 之后再往里写） */
@@ -269,19 +311,23 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
         if (!name_at(i, buf, sizeof(buf))) { continue; }
         const lib::usize nlen = str_len(buf);
 
-        /* 取 `dir` 之后的第一段 */
+        /* 取 dir 之后的第一段：从目录名之后开始。根目录特殊 ——
+         * 它自己没有名字，所以从 1 开始（跳过开头的 '/'）。 */
         const lib::usize skip = (dlen == 1 && dir[0] == '/') ? 1 : dlen + 1;
         if (nlen <= skip) { continue; }
         if (!starts_with(buf, nlen, dir, dlen)) { continue; }
-        if (dlen == 1 && dir[0] == '/') { /* 根：`/x` ⇒ 从 1 开始 */ }
-        else if (buf[dlen] != '/') { continue; }
+        if (dlen == 1 && dir[0] == '/') { /* 根：/x 从 1 开始 */ }
+        else if (buf[dlen] != '/') { continue; }    // 必须是完整的目录边界
 
+        // 第一段结束于下一个 '/' 或名字末尾。
         lib::usize e = skip;
         while (e < nlen && buf[e] != '/') { ++e; }
         const lib::usize clen = e - skip;
-        if (clen == 0) { continue; }
+        if (clen == 0) { continue; }                // 空段（例如 //x）不列
 
-        /* **去重**：这一段在**更早**的条目里出现过就跳过（v1 条目很少，O(n²) 可以） */
+        /* 去重：这一段在更早的条目里出现过就跳过（v1 条目很少，平方级可以接受）。
+         * 之所以必须去重：同一个子项在多个条目里都会以同一前缀出现，
+         * 不去重的话同一个名字会被列出多次。 */
         bool dup = false;
         for (lib::usize j = 0; j < i && !dup; ++j) {
             char prev[Cpio_max_name]{};
@@ -289,6 +335,7 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
             const lib::usize pl = str_len(prev);
             if (pl <= skip) { continue; }
             bool same_prefix = starts_with(prev, pl, dir, dlen);
+            // 根目录没有边界字符可查，其余情形必须查到 '/' 才算同前缀。
             if (same_prefix && !(dlen == 1 && dir[0] == '/')) { same_prefix = (prev[dlen] == '/'); }
             if (!same_prefix) { continue; }
             lib::usize pe = skip;
@@ -298,12 +345,13 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
         if (dup) { continue; }
 
         if (seen == n) {
+            // 名字拷贝留出一格给 NUL：k + 1 < sizeof(out.name) 是这个意思。
             for (lib::usize k = 0; k < clen && k + 1 < sizeof(out.name); ++k) {
                 out.name[k] = buf[skip + k];
             }
             out.name[clen < sizeof(out.name) ? clen : sizeof(out.name) - 1] = 0;
             out.size = size_of(i).has_value() ? size_of(i).value() : 0;
-            /* 是目录 ⇔ 它下面还有一层 */
+            /* 是目录当且仅当它下面还有一层 */
             out.is_dir = (e < nlen && buf[e] == '/');
             out.valid  = true;
             return out;
@@ -312,7 +360,7 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
     }
 
     /* 归档扫完之后剩下的编号继续分配给覆盖层条目：运行时新建的文件因此也能被
-     * `ls` 看到。目录视图与查找视图的口径必须一致，否则"能打开但列不出来"。 */
+     * ls 看到。目录视图与查找视图的口径必须一致，否则「能打开但列不出来」。 */
     char oname[Cpio_max_name]{};
     const lib::u64 ov_n = overlay_total();
     for (lib::u64 k = 0; k < ov_n; ++k) {
@@ -325,7 +373,8 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
 
         lib::usize oe = skip;
         while (oe < olen && oname[oe] != '/') { ++oe; }
-        if (oe != olen) { continue; }               // 还有下一层，不是直接子项
+        // 与归档侧相反：覆盖层这里只列直接子项，所以名字里不能再有下一层。
+        if (oe != olen) { continue; }
 
         if (seen == n) {
             const lib::usize clen = olen - skip;
@@ -336,8 +385,8 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
             const auto osz = open(oname);
             out.size = (osz.has_value() && size_of(osz.value()).has_value())
                            ? size_of(osz.value()).value() : 0;
-            /* 覆盖层里显式建过的目录要报成 `DT_DIR` —— 写死 `false` 的话
-             * `ls -l` 会把目录显示成普通文件，而"它是目录"这件事只能靠 `stat`。 */
+            /* 覆盖层里显式建过的目录要报成目录类型 —— 写死 false 的话
+             * ls -l 会把目录显示成普通文件，而「它是目录」这件事只能靠 stat。 */
             out.is_dir = overlay_is_dir(oname);
             out.valid  = true;
             return out;
@@ -347,8 +396,11 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
     return out;
 }
 
+/* 反查：目录编号对应哪个路径。编号规则必须与 dir_item 的遍历顺序一致，
+ * 否则同一目录会在两个视图里拿到不同的号。 */
 bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
 {
+    // cap < 2 时连根目录的 "/" 加 NUL 都放不下。
     if (!g_mounted || cap < 2) { return false; }
     if (id == 0) { out[0] = '/'; out[1] = 0; return true; }   // 根
 
@@ -359,7 +411,7 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
         const lib::usize nlen = str_len(buf);
         for (lib::usize pos = 1; pos < nlen; ++pos) {
             if (buf[pos] != '/') { continue; }
-            /* 前缀 [0,pos) 是一个目录；看它是否**更早**出现过 */
+            /* 前缀 [0,pos) 是一个目录；看它是否更早出现过 */
             bool dup = false;
             for (lib::usize j = 0; j < i && !dup; ++j) {
                 char prev[Cpio_max_name]{};
@@ -371,6 +423,7 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
             }
             if (dup) { continue; }
             if (seen == id) {
+                // 拷贝 pos 个字符并补 NUL：cap 已保证至少 2 字节。
                 for (lib::usize k = 0; k < pos && k + 1 < cap; ++k) { out[k] = buf[k]; }
                 out[pos < cap ? pos : cap - 1] = 0;
                 return true;
@@ -381,10 +434,11 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
 
     /* 归档扫完之后：覆盖层里显式建过的目录继续占号。
      * 归档里已经数过的（同一个前缀目录）跳过 —— 否则同一个目录会有两个号，
-     * `dir_id_of` 与 `dir_item` 就指不到一起。 */
+     * dir_id_of 与 dir_item 就指不到一起。 */
     char dname[Cpio_max_name]{};
     for (lib::u64 k = 0; overlay_dir_at(k, dname, sizeof(dname)); ++k) {
         const lib::usize dlen2 = norm_len(dname);
+        // 归档里已有这个前缀目录就不重复占号 —— 同上，号必须唯一。
         if (archive_dir(dname, dlen2)) { continue; }
         if (seen == id) {
             for (lib::usize i = 0; i < dlen2 && i + 1 < cap; ++i) { out[i] = dname[i]; }
@@ -396,6 +450,8 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
     return false;
 }
 
+/* 目录总数 = 一直枚举到 dir_path 失败为止；64 是防御上界，
+ * 与归档条目数的上界同一量级。 */
 lib::u64 dir_total() noexcept
 {
     lib::u64 n = 0;

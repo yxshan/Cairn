@@ -1,12 +1,17 @@
-/* L1（hosted）`auxv` 表的测试 —— P0-2 的**独立于"代码里写了"的证据**。
+/**
+ * @brief L1（宿主）辅助向量表的测试：内核传给用户程序的起动信息是否完整。
  *
- * 被测的是纯核心 `vm::build_auxv`：它在**宿主**上就能跑，不需要 QEMU。
- * 判据（缺一条就失败）：
- *   · 表以 `AT_NULL` 结束，且 `AT_NULL` **之前**没有空洞（count 与实际项数一致）；
- *   · 两个 libc 起动**必读**的键都在：musl 的 `AT_PAGESZ`/`AT_RANDOM`，
- *     glibc 静态的 `AT_PHDR`/`AT_PHNUM`/`AT_PHENT`；
- *   · 传入的值**原样**出现在表里（不是被写死的常量）；
- *   · 表不会溢出 `Max_auxv`。 */
+ * @resp    验证辅助向量的四项判据：以终止项收尾且其之前没有空洞、
+ *          两个 C 库起动必读的键都在、传入的值原样出现（不是写死的常量）、
+ *          以及表不会溢出上限。
+ * @nonresp 不验证用户程序真的读到这些值（那是端到端层的事），
+ *          不测参数块的拷贝与栈布局。
+ * @onfail  任何一条不成立时把失败计数加一并在退出码上体现，由构建脚本判定失败。
+ *
+ * @note 被测的是纯核心，所以在宿主上就能跑，不需要模拟器。
+ *       这给了「内核确实写了这些项」一份独立于「代码里写了」的证据。
+ * @see ADR-0021
+ */
 
 #include <kernel/vm/core_argblock.hpp>
 
@@ -47,8 +52,10 @@ void expect(bool cond, const char* what) noexcept
 
 void test_real_busybox_numbers() noexcept
 {
-    /* 这些数字不是随便取的：= t2 交付的那份静态 busybox 的实测 ELF 头
-     *   （e_phoff=64、基址 0x1'0000 ⇒ AT_PHDR=0x1'0040、e_phnum=6、e_phentsize=56、e_entry=0x1'01d4）。*/
+    /* 这些数字不是随便取的：它们来自那份静态 busybox 的实测 ELF 头
+     * （程序头偏移 64、基址 0x1'0000，于是 AT_PHDR=0x1'0040、
+     *   程序头条数 6、每项 56 字节、入口 0x1'01d4）。
+     * 用真实值而不是构造值，才能证明「原样带上」这条判据不是自证。 */
     Auxv_inputs in{};
     in.phdr = 0x1'0040;
     in.phent = 56;
@@ -63,6 +70,7 @@ void test_real_busybox_numbers() noexcept
     expect(has(t, kernel::vm::AT_PHENT, 56), "AT_PHENT = e_phentsize");
     expect(has(t, kernel::vm::AT_PHNUM, 6), "AT_PHNUM = e_phnum");
     expect(has(t, kernel::vm::AT_ENTRY, 0x1'01d4), "AT_ENTRY = e_entry");
+    // musl 起动时必读页大小；给错会让它的分配器按错误的粒度切堆。
     expect(has(t, kernel::vm::AT_PAGESZ, 4096), "AT_PAGESZ = 4096（musl 的 page_size）");
     expect(has(t, kernel::vm::AT_CLKTCK, 100), "AT_CLKTCK = 100");
     expect(has(t, kernel::vm::AT_RANDOM, 0x23f'ff0), "AT_RANDOM 指向栈上那 16 字节");
@@ -73,6 +81,7 @@ void test_real_busybox_numbers() noexcept
            "uid/gid 系的四项都在");
     expect(has(t, kernel::vm::AT_BASE, 0), "AT_BASE = 0（静态链接，无解释器）");
 
+    // 终止项必须在最后，且在它之前不能再出现一次 —— 提前出现等于表被截断。
     expect(t.count > 0 && t.item[t.count - 1].key == kernel::vm::AT_NULL,
            "最后一项是 AT_NULL");
     bool no_early_null = true;
@@ -85,7 +94,8 @@ void test_real_busybox_numbers() noexcept
 
 void test_stability() noexcept
 {
-    /* 同一输入两次调用必须完全一致（纯函数 ⇒ 无隐藏状态）。 */
+    /* 同一输入两次调用必须完全一致：一旦结果依赖隐藏状态，
+     * 同一份镜像在不同时刻起动的程序会拿到不同的辅助向量。 */
     Auxv_inputs in{};
     in.phdr = 0x10040; in.phent = 56; in.phnum = 6; in.entry = 0x101d4;
     const Auxv_table a = kernel::vm::build_auxv(in);

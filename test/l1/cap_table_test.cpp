@@ -1,7 +1,18 @@
-/* L1（hosted）能力表测试 —— V3（创建 / 派生 / 衰减 / 释放）。
+/**
+ * @brief L1（宿主）能力表测试：创建、派生（衰减）、运行期闸门、释放与代数。
  *
- * 被测代码是内核用的那一份（`src/cap/space.cpp` + `core_slot.cpp` + `core_rights.cpp`）。
- * `Space` 是**值类型**，所以测试可以就地建一个全新的表，不必去动内核的那一份。*/
+ * @resp    验证能力表这四件事的对外行为：成功的路径、被拒的路径、
+ *          槽位记录的内容（权利与来源），以及表满与代数递增这两条边界。
+ * @nonresp 不测权利运算本身（那一份在另一个测试里穷举），
+ *          不测内核的运行期路径与并发。
+ * @onfail  任何一条断言不成立时把失败计数加一并在退出码上体现，由构建脚本判定失败。
+ *
+ * @note 被测代码就是内核用的那一份（能力表与它的纯核心），不是副本。
+ * @note 能力表是值类型，所以测试可以就地建一个全新的表，不必去动内核的那一份 ——
+ *       这也意味着本测试不会污染引导期的状态。
+ * @see ADR-0010
+ * @see ADR-0021
+ */
 
 #include <kernel/cap/space.hpp>
 #include <kernel/vm/frame.hpp>
@@ -31,8 +42,9 @@ constexpr kernel::lib::u64 k_pa = 0x8020'0000ull;
 
 } // namespace
 
-/* C4 的编译器强制部分：`Mint_token` 在 `cap` 之外**不可构造**。
- * 拿不到令牌 ⇒ 调不动 `T::CapFactory::make` ⇒ 伪造不出 `Cap`。 */
+/* 不可伪造性的编译器强制部分：铸造令牌在能力模块之外不可构造。
+ * 拿不到令牌就调不动类型的构造入口，于是伪造不出能力对象。
+ * 这一条只能写成 static_assert：伪造的代码根本编译不过。 */
 static_assert(!__is_constructible(kernel::cap::Mint_token),
               "Mint_token 必须只有 cap::Space 能构造");
 
@@ -53,30 +65,32 @@ int main()
     const auto ro = sp.derive<Frame, GAll, Frame::full(), GAll,
                               Frame::only(Frame::R::Read)>(c.value());
     check(ro.has_value(), "derive：衰减派生成立");
-    check(sp.live_count() == 2, "derive：**分配了新槽位**（不是视图）");
+    // 派生分配新槽位而不是造一个视图：否则释放语义会变成引用计数，两处都要管。
+    check(sp.live_count() == 2, "derive：分配了新槽位（不是视图）");
     check(ro.value().id() != c.value().id(), "derive：新槽位的 id 与源不同");
     check(sp.resolve(ro.value()).has_value(), "resolve：派生出的能力可用");
 
-    /* 来源槽位被记录（05 §0：来源槽位须记） */
+    /* 来源槽位被记录（派生过的能力要能说清自己从哪来） */
     const auto slot = sp.peek(ro.value().id());
     check(slot.has_value() && slot.value().kind == Kind::Frame, "槽位的 kind = Frame");
-    check(slot.has_value() && slot.value().rights == 1, "槽位里存的是**衰减后**的权利（唯一真相）");
+    // 运行期授予是唯一真相：静态类型合法不代表槽位里真的给了这个权利。
+    check(slot.has_value() && slot.value().rights == 1, "槽位里存的是衰减后的权利（唯一真相）");
     check(slot.has_value() && slot.value().src_index == c.value().id().index,
           "槽位记录了来源索引");
 
-    /* ---- C3 的运行期闸门 ----
+    /* ---- 运行期的收窄闸门 ----
      * 源槽位的授予只有 {Read}（把 full 衰减成 Read 后再派生）： */
     const auto narrow_src = sp.create<Frame, GAll, Frame::only(Frame::R::Read)>(k_pa);
     check(narrow_src.has_value(), "再铸一个只有 Read 的能力");
-    /* 用一个**类型上合法**的 Cap 去请求 Read：可用 */
+    /* 用一个类型上合法的能力去请求 Read：可用 */
     const auto ok = sp.derive<Frame, GAll, Frame::only(Frame::R::Read), GAll,
                               Frame::only(Frame::R::Read)>(narrow_src.value());
-    check(ok.has_value(), "派生：请求的权利确实被覆盖 → 成立");
+    check(ok.has_value(), "派生：请求的权利确实被覆盖，成立");
 
-    /* 伪造场景**故意不写在这里**：要调 `Frame::CapFactory::make` 就得有 `Mint_token`，
-     * 而它在 `cap` 之外不可构造（见文件顶部的 `static_assert`）——所以"伪造"这段代码
-     * **根本编译不过**。一个必须靠"编译失败"来验证的性质，只能这样断言，
-     * 不能写成运行期分支（写出来编译器就报错了，正如本测试的第一版）。 */
+    /* 伪造场景故意不写在这里：要调用类型的构造入口就得有铸造令牌，
+     * 而它在能力模块之外不可构造（见文件顶部的 static_assert）——所以「伪造」这段代码
+     * 根本编译不过。一个必须靠「编译失败」来验证的性质，只能这样断言，
+     * 不能写成运行期分支（写出来编译器就报错，正如本测试的第一版）。 */
     (void)narrow_src;
 
     /* ---- 释放 ---- */
@@ -90,10 +104,10 @@ int main()
     /* ---- 代数：旧 id 不得复活 ---- */
     const auto again = sp.create<Frame, GAll, Frame::full()>(k_pa + 0x1000);
     check(again.has_value(), "释放后能再铸");
-    check(again.value().id().index == id.index, "新能力**复用了刚释放的槽位**");
-    check(again.value().id().gen != id.gen, "但代数已递增 ⇒ 旧 id 不会复活");
+    check(again.value().id().index == id.index, "新能力复用了刚释放的槽位");
+    check(again.value().id().gen != id.gen, "但代数已递增，故旧 id 不会复活");
     check(!sp.resolve(c.value()).has_value(),
-          "用**旧 Cap**（旧代数）resolve 仍然失败 —— 这就是代数存在的理由");
+          "用旧能力（旧代数）取用仍然失败 —— 这就是代数存在的理由");
 
     /* ---- 表满 ---- */
     Space small{};
@@ -102,6 +116,7 @@ int main()
         const auto x = small.create<Frame, GAll, Frame::full()>(k_pa);
         if (!x.has_value()) { break; }
         ++made;
+        // 上界兜底：实现若把「表满」判错，这个循环会一直转下去。
         if (made > 1000) { break; }
     }
     check(made == static_cast<int>(small.capacity()), "表满时 create 返回空，且恰好装下 capacity() 个");
