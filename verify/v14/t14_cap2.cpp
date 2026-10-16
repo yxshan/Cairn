@@ -1,0 +1,106 @@
+/* ★ t14（verifier）：能力预算到底在**哪里**掉的？
+ * 观测（t14_cap.log）：一个**全新的 /init** 里 `dup3(管道写端 → 7)` 连做 60 次都成功；
+ * 但 t14_writer 的**第 2 格起**（fork 出来的子进程里）第一次 `dup3` 就回 -24（-EMFILE）。
+ * 本探针把预算画出来：
+ *   A 父进程一开始能连做几次   B fork 出来的子进程能连做几次
+ *   C 子进程退出之后再数一次    D 连着 fork 5 次之后再数一次
+ *   E 之后 pipe2+close 20 轮，再数一次
+ * ⚠️ 用户程序不能有 .bss。 */
+
+#include "probe.hpp"
+
+using namespace v14v;
+
+namespace {
+
+/* 最多试 100 次 `dup3(w → 7)`，返回成功次数；把第一次失败的完整返回码写进 *err。 */
+[[nodiscard]] int count_dup3(i64 w, i64* err) noexcept
+{
+    int ok = 0;
+    *err = 0;
+    for (int i = 0; i < 100; ++i) {
+        const i64 r = usr::sys3(usr::Nr_dup3, static_cast<u64>(w), 7, 0);
+        if (r != 7) { *err = r; break; }
+        ++ok;
+    }
+    return ok;
+}
+
+void show(const char* tag, int n, i64 e) noexcept
+{
+    es("V14V INFO ");
+    es(tag);
+    es("：成功 ");
+    en(n);
+    es(" 次；第一次失败 = ");
+    en(e);
+    es("\n");
+}
+
+} // namespace
+
+extern "C" void _start(long argc, char** argv) noexcept
+{
+    (void)argc;
+    (void)argv;
+    begin("探针 T14-CAP2：能力预算在哪里掉");
+
+    u32 pfd[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pfd), 0) != 0) {
+        const int r = finish(); (void)usr::sys1(usr::Nr_exit, static_cast<u64>(r)); for (;;) { }
+    }
+    i64 e = 0;
+    const int a = count_dup3(static_cast<i64>(pfd[1]), &e);
+    show("A 父进程（一开始）", a, e);
+
+    /* B：fork 出来的子进程能连做几次 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            i64 ce = 0;
+            const int c = count_dup3(static_cast<i64>(pfd[1]), &ce);
+            show("B 子进程（刚 fork 出来）", c, ce);
+            (void)usr::sys1(usr::Nr_exit, 0);
+            for (;;) { }
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    i64 e2 = 0;
+    const int c2 = count_dup3(static_cast<i64>(pfd[1]), &e2);
+    show("C 父进程（子进程退出之后）", c2, e2);
+
+    /* D：连着 fork 5 次（每个子进程立刻退出）之后再数 */
+    for (int i = 0; i < 5; ++i) {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) { (void)usr::sys1(usr::Nr_exit, 0); for (;;) { } }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+    }
+    i64 e3 = 0;
+    const int d = count_dup3(static_cast<i64>(pfd[1]), &e3);
+    show("D 父进程（又 fork 5 次之后）", d, e3);
+
+    /* E：pipe2 + close 20 轮（每次 2 个能力，应该全回收） */
+    for (int i = 0; i < 20; ++i) {
+        u32 q[2] = { 0, 0 };
+        if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(q), 0) != 0) { break; }
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(q[0]));
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(q[1]));
+    }
+    i64 e4 = 0;
+    const int f = count_dup3(static_cast<i64>(pfd[1]), &e4);
+    show("E 父进程（20 轮 pipe2+close 之后）", f, e4);
+
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) { (void)usr::sys1(usr::Nr_exit, 0); for (;;) { } }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    const int rc = finish();
+    (void)usr::sys1(usr::Nr_exit, static_cast<u64>(rc));
+    for (;;) { }
+}

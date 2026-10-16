@@ -21,7 +21,7 @@ cd "$ROOT"
 
 PROBE="${1:?用法: run.sh <探针名> <日志名>}"
 LOGNAME="${2:?用法: run.sh <探针名> <日志名>}"
-RAW="docs/v1/t8-raw"
+RAW="${V14V_RAW:-docs/v1/t8-raw}"
 WORK="build/v14v"
 mkdir -p "$RAW" "$WORK"
 
@@ -52,12 +52,17 @@ riscv64-elf-ld -T user/user.ld -nostdlib --no-relax \
   -o "$WORK/user_${PROBE}.elf" "$WORK/${PROBE}.o" build/user_rt.o
 
 # ---- 2. 变体 initramfs：**只有 `/init` 这一个条目**被换成探针 ----
-python3 tools/mkcpio.py "$WORK/initramfs.cpio" \
-  "/init=$WORK/user_${PROBE}.elf" \
-  /bin/echo=build/user_echo.elf /bin/ls=build/user_ls.elf \
-  /bin/chain=build/user_chain.elf /bin/fp=build/user_fp.elf \
-  /bin/b3=build/user_b3.elf /bin/busybox=user/busybox@755 \
-  /memtest=build/user_memtest.elf /hello.txt=user/hello.txt
+# ★ t14：条目清单不再硬编码，而是从 Makefile 自己的 mkcpio 命令行取（`make -Bn`），
+#   于是 Makefile 以后再加 `/bin/xxx` 时这里不会静默漏掉（t10/t13 就各加过一个）。
+MAKE_N="$(make -Bn all)"
+CPIOLINE="$(printf '%s\n' "$MAKE_N" | grep -m1 'tools/mkcpio.py')"
+test -n "$CPIOLINE" || { echo "✗ 没能从 make -Bn 里取到 mkcpio 命令行" >&2; exit 1; }
+printf '%s\n' "$CPIOLINE" > "$RAW/cpioline_${LOGNAME}.txt"
+VCPIO="$(printf '%s\n' "$CPIOLINE" \
+  | sed -e "s|build/initramfs.cpio|$WORK/initramfs.cpio|" \
+        -e "s|/init=build/user_init.elf|/init=$WORK/user_${PROBE}.elf|")"
+grep -q "/init=$WORK/user_${PROBE}.elf" <<<"$VCPIO" || { echo "✗ /init 替换失败" >&2; exit 1; }
+eval "$VCPIO"
 
 # ---- 3. 变体 initramfs.S（只改 .incbin 的路径）----
 sed "s|build/initramfs.cpio|$WORK/initramfs.cpio|" src/fs/initramfs.S > "$WORK/initramfs.S"
@@ -65,7 +70,7 @@ grep -q "$WORK/initramfs.cpio" "$WORK/initramfs.S" || { echo "✗ incbin 路径�
 "$LLVM/clang++" $ARCHFLAGS -Iinclude -DDSH_RAM_MB=512 -c "$WORK/initramfs.S" -o "$WORK/initramfs.S.o"
 
 # ---- 4. 从 Makefile 的链接命令行取对象清单，替换掉 initramfs.S.o 后重新链接 ----
-LINKLINE="$(make -Bn all | grep -m1 'riscv64-elf-ld -T linker.ld')"
+LINKLINE="$(printf '%s\n' "$MAKE_N" | grep -m1 'riscv64-elf-ld -T linker.ld')"
 test -n "$LINKLINE" || { echo "✗ 没能从 make -Bn 里取到链接命令行" >&2; exit 1; }
 printf '%s\n' "$LINKLINE" > "$RAW/linkline_${LOGNAME}.txt"
 VLINK="$(printf '%s\n' "$LINKLINE" \
