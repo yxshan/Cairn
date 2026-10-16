@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # ---------- S4.9 注释规范（ADR-0021）----------
 # 只扫**注释行**（普通门禁会先剥注释，这里正相反）。
-COMMENT_SCOPE = ("src", "include", "user")
+COMMENT_SCOPE = ("src", "include", "user", "test")
 MARK_RE = re.compile(r"\*\*|★|→|⇒")
 CODE_RE = re.compile(r"ADR-\d{3,4}|S[0-9]\.[0-9]|F[0-9]{1,2}\b|C[0-9]\b|P0-[0-9]|t[0-9]{1,2}\b|V[0-9]{1,2}\b")
 
