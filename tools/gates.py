@@ -45,6 +45,35 @@ def comment_counts(path: Path) -> tuple[int, int, int]:
     return b1, b23, b4
 
 
+# S4.9.4b 的 14 个标签（新增须走 ADR-0021 修订）。@ 开头的词必须在此表内。
+KNOWN_TAGS = frozenset({
+    "resp", "nonresp", "onfail",
+    "brief", "param", "return", "pre", "post", "invariant",
+    "irq", "warning", "note", "see", "todo",
+})
+TAG_RE = re.compile(r"@([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def check_tags() -> list[str]:
+    """注释里 @ 开头的词必须是 S4.9.4b 的固定标签，防 @parm 之类别字。"""
+    failures: list[str] = []
+    for d in COMMENT_SCOPE:
+        for f in sorted((ROOT / d).rglob("*")):
+            if f.suffix not in (".cpp", ".hpp", ".h", ".S"):
+                continue
+            rel = f.relative_to(ROOT).as_posix()
+            for i, line in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
+                t = line.strip()
+                if not (t.startswith("//") or t.startswith("/*") or t.startswith("*")):
+                    continue
+                for m in TAG_RE.findall(t):
+                    if m not in KNOWN_TAGS:
+                        failures.append(
+                            f"S4.9.4b：{rel}:{i} 用了未知标签 @{m}"
+                            f"（标签表见 S4.9.4b，共 {len(KNOWN_TAGS)} 个）")
+    return failures
+
+
 def load_comment_baseline() -> dict[str, tuple[int, int, int]]:
     out: dict[str, tuple[int, int, int]] = {}
     f = ROOT / "tools" / "comment_baseline.tsv"
@@ -233,6 +262,7 @@ def main() -> int:
 
     print("  S4.9 注释规范（ADR-0021）—— 棘轮门禁")
     cmt_fail, c1, c23, c4 = check_comments()
+    cmt_fail.extend(check_tags())
     if cmt_fail:
         failures.extend(cmt_fail)
     else:
