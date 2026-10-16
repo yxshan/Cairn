@@ -1,3 +1,22 @@
+/**
+ * @brief 引导期的组合根：按顺序装上陷阱向量与钩子，然后逐个跑验收检查。
+ *
+ * 这个文件是"内核启动"这件事的唯一装配处：先建钩子与证据通道，再按里程碑
+ * 逐项自检，全部通过才打印 "零点达成" 那一行并停机。检查顺序就是依赖顺序，
+ * 不是可随意调整的清单：页表、地址空间核心、物理帧、能力表、映射、时钟、
+ * 调度、通道、块设备、文件系统、用户态、进程。
+ *
+ * @resp    装配陷阱向量与三处钩子（系统调用、U 态故障、执行体切换）；建立控制台与
+ *          停机两个证据通道；提供 12 项开机自检，每项的判据对应标准里的一条验收条款。
+ * @nonresp 各项能力的实现（页表、帧池、能力表、调度、文件系统等都由各自模块负责）。
+ *          这里只调用并断言，不修正它们的内部状态。
+ * @onfail  自检失败一律 `lib::panic`（带一条说清是哪一项失败的理由）——
+ *          启动期没有"降级运行"这回事，半坏的内核比停机更危险。
+ * @irq     只在启动路径（单 hart、中断未开）里调用；打开时钟中断只发生在调度自检内部，
+ *          且在该项结束前关掉。
+ * @see ADR-0017
+ */
+
 #include <kernel/arch/console.hpp>
 #include <kernel/arch/csr.hpp>
 #include <kernel/arch/layout.hpp>
@@ -45,8 +64,9 @@ void install_effects() noexcept
     lib::set_halt_sink(&arch::halt);
 }
 
-/* 打印地址一律用 `0x%x` + `u64`，**不用 `%p`** ——
- * 那需要把整数 reinterpret_cast 成 void*，而 ADR-0015 把 reinterpret_cast 限死在 `arch`。
+/* 打印地址一律用 `0x%x` + `u64`，不用 `%p` ——
+ * 那需要把整数 reinterpret_cast 成 void*，而类型转换只许出现在 `arch`。
+ * @see ADR-0015
  * `tools/gates.py` 会检查这一条。 */
 void print_hex(const char* label, u64 v) noexcept
 {
@@ -131,14 +151,14 @@ void print_hex(const char* label, u64 v) noexcept
     return static_cast<usize>((vm::align_up_page(end.raw) - vm::RAM_BASE) / vm::PAGE_SIZE);
 }
 
-/* ---- 直映射必须覆盖**整个 RAM** ----
+/* ---- 直映射必须覆盖整个 RAM ----
  *
- * 这条检查是 M0-12 那次调试**逼出来的**：把内存从 128 MiB 改成 512 MiB 时，
+ * 这条检查是 M0-12 那次调试逼出来的：把内存从 128 MiB 改成 512 MiB 时，
  * `boot.S` 的直映射只建了 128 MiB（写死的 64 个 2 MiB 大页）没跟着改，
  * 症状是"访问直映射里超过 128 MiB 的部分触发存储页错误" ——
  * 而 `stval` 是个看着完全正常的直映射地址，从现象根本推不回"这张表少了一半"。
  *
- * 往 RAM 的**最后一个字**写一个模式再读回来：只要直映射短了一点点，这里就会炸。 */
+ * 往 RAM 的最后一个字写一个模式再读回来：只要直映射短了一点点，这里就会炸。 */
 [[nodiscard]] bool verify_direct_map_full() noexcept
 {
     constexpr u64 kPat = 0x5A5A'A5A5'DEAD'BEEFull;
@@ -154,12 +174,12 @@ void print_hex(const char* label, u64 v) noexcept
     return back == kPat;
 }
 
-/* ---- M0-15：块设备与持久化（V12）----
- * 判据（S6.4 原文）：`virtio-blk + 持久化` | **L3：重启后数据仍在**。
+/* ---- 块设备与持久化 ----
+ * 判据：`virtio-blk + 持久化`，L3 是"重启后数据仍在"。
  *
- * 内核侧只做"装载超块 → 打印**第几次开机** → 计数器 +1 写回"。
- * **跨重启的判据由 Makefile 的两趟 QEMU 运行完成**（同一块磁盘镜像）——
- * 单次运行**证明不了**持久化。 */
+ * 内核侧只做"装载超块 则 打印第几次开机 则 计数器 +1 写回"。
+ * 跨重启的判据由 Makefile 的两趟 QEMU 运行完成（同一块磁盘镜像）——
+ * 单次运行证明不了持久化。 */
 [[nodiscard]] bool verify_blk() noexcept
 {
     if (!dev::init()) {
@@ -193,9 +213,9 @@ void print_hex(const char* label, u64 v) noexcept
     return true;
 }
 
-/* ---- M0-14：只读 initramfs（V11）----
- * 判据（S6.4 原文）：`VFS + 只读 initramfs` | **L3：open/read/close**。
- * 内核侧的检查在这里；**端到端的那一半**在用户程序 `init` 里（它真的 open/read/close）。 */
+/* ---- 只读 initramfs ----
+ * 判据：`VFS + 只读 initramfs`，L3 是 open/read/close。
+ * 内核侧的检查在这里；端到端的那一半在用户程序 `init` 里（它真的 open/read/close）。 */
 [[nodiscard]] bool verify_fs() noexcept
 {
     fs::mount(lib::Span<const lib::u8>{ arch::initramfs_begin(), arch::initramfs_size() });
@@ -210,7 +230,7 @@ void print_hex(const char* label, u64 v) noexcept
     if (!fs::mounted()) { return false; }
     if (fs::entry_count() == 0) { return false; }
 
-    /* 逐个把条目名打出来 —— 这样"归档里到底有什么"是**看得见**的 */
+    /* 逐个把条目名打出来 —— 这样"归档里到底有什么"是看得见的 */
     char nm[64]{};
     for (lib::usize i = 0; i < fs::entry_count(); ++i) {
         if (!fs::name_at(i, nm, sizeof(nm))) { return false; }
@@ -237,10 +257,10 @@ void print_hex(const char* label, u64 v) noexcept
     return true;
 }
 
-/* ---- M0-11 / M0-13：用户态与进程（V8 / V10）----
+/* ---- 用户态与进程 ----
  *
- * 一个**共用的运行器**：建地址空间 → ELF 装载 → 用户栈 → trap 栈 → 登记成进程 → 起执行体。
- * 引导起的第一个进程与 `clone` 出的子进程走**同一个**执行体入口
+ * 一个共用的运行器：建地址空间 则 ELF 装载 则 用户栈 则 trap 栈 则 登记成进程 则 起执行体。
+ * 引导起的第一个进程与 `clone` 出的子进程走同一个执行体入口
  * （`syscall::user_entry_fn`），它从 `tcb::user_data` 里读"我是谁"。 */
 
 struct User_run {
@@ -248,7 +268,7 @@ struct User_run {
     lib::u64 exit_code = 0;
 };
 
-/* ★ V11 起程序**从 initramfs 里取** —— `/init`、`/bin/echo` 这些路径是真的路径了，
+/* 程序从 initramfs 里取 —— `/init`、`/bin/echo` 这些路径是真的路径了，
  * 不再是内核里一张按名字硬编码的表。 */
 [[nodiscard]] User_run run_user_image(const char* path, const char* name) noexcept
 {
@@ -270,7 +290,7 @@ struct User_run {
     if (!loaded.has_value()) {
         lib::kprintf("[m0] %s: ELF load FAILED err=%u\n", name,
                      static_cast<unsigned long>(loaded.error()));
-        /* ★ 失败路径必须回收**半装**的地址空间（O2）：`exec_into` 早已修，
+        /*  失败路径必须回收半装的地址空间（O2）：`exec_into` 早已修，
          *   引导路径原先直接 return，把根表/页表/已映射的叶帧全漏在帧池里。 */
         proc::free_user_pages(as.value());
         return out;
@@ -281,28 +301,29 @@ struct User_run {
                  static_cast<unsigned long>(loaded.value().end));
 
     const auto stop = vm::map_user_stack(as.value());
-    if (!stop.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
+    if (!stop.has_value()) { proc::free_user_pages(as.value()); return out; }   //  O2
 
     /* 信号返回蹦床页（信号蹦床）：引导起的第一个地址空间也要有，
      * 否则它一装信号处理器就会在返回时踩进未映射地址。 */
     const auto tramp = vm::map_signal_trampoline(as.value());
     if (!tramp.has_value()) { proc::free_user_pages(as.value()); return out; }
 
-    /* trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下 `sizeof(Trap_frame)` 字节
+    /* trap 栈：`Trap_stack_pages` 页连续帧，帧放在栈顶之下 `sizeof(Trap_frame)` 字节
      * （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。 */
     const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
-    /* ★ 清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
-     *   会是**上一个使用者**的残值（防御性清零，代价 2 页）。 */
+    /*  清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
+     *   会是上一个使用者的残值（防御性清零，代价 2 页）。 */
     if (tstack.has_value()) {
         for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
             arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
         }
     }
-    if (!tstack.has_value()) { proc::free_user_pages(as.value()); return out; }   // ★ O2
+    if (!tstack.has_value()) { proc::free_user_pages(as.value()); return out; }   //  O2
     const u64 ttop     = proc::trap_stack_top(tstack.value());
     const u64 frame_va = ttop - sizeof(arch::Trap_frame);
 
-    /* ★ ADR-0020：`sstatus_user` **显式**带 FS = Dirty(3)。
+    /* `sstatus_user` 显式带 FS = Dirty(3)。
+     * @see ADR-0020
      *   不这么写就得依赖"boot.S 置的 FS 会沿 sstatus 传播到这里"这个隐式链条；
      *   而 U 态一旦 FS=Off，用户的第一条 FP 指令就是非法指令（busybox 是硬浮点）。 */
     const u64 sstatus_user = ((arch::read_sstatus() & ~(1ull << 8)) | (1ull << 5))
@@ -310,22 +331,22 @@ struct User_run {
     arch::store_u64(frame_va + 16,  stop.value());
     arch::store_u64(frame_va + 256, loaded.value().entry);
     arch::store_u64(frame_va + 264, sstatus_user);
-    /* ★ 入口寄存器要**明确置 0**，不能靠物理帧"碰巧是干净的"。
+    /*  入口寄存器要明确置 0，不能靠物理帧"碰巧是干净的"。
      *   `a0 = 0`（不传参数）、`a1`/`a2` = 0、`x[0]` 恒 0。 */
     arch::store_u64(frame_va + 0,  0);
     arch::store_u64(frame_va + 80, 0);
     arch::store_u64(frame_va + 88, 0);
     arch::store_u64(frame_va + 96, 0);
-    /* ★★ ADR-0020 第三处最容易漏的地方：**FP 区必须显式清零**。
-     *   `vm::alloc_frame_run` 从**不清零**它拿到的帧（`src/vm/phys.cpp:35-47`），
-     *   所以不清的话，引导起的第一个进程读到的是**上一个使用者**（可能是页表、可能是
+    /* 最容易漏的地方（也是浮点上下文那条 ADR 的第三处）：FP 区必须显式清零。
+     *   `vm::alloc_frame_run` 从不清零它拿到的帧（`src/vm/phys.cpp:35-47`），
+     *   所以不清的话，引导起的第一个进程读到的是上一个使用者（可能是页表、可能是
      *   内核栈）留在那 272 字节里的残值。`boot_seq` 的既有纪律就是"入口寄存器明确置 0"，
      *   FP 区同理 —— 而且 `exec_into`（POSIX：execve 重置 FP）也遵守同一条。 */
     for (lib::u64 off = 272; off < 544; off += 8) {
         arch::store_u64(frame_va + off, 0);
     }
 
-    /* 登记成**进程**（能力空间以引导空间为种子） */
+    /* 登记成进程（能力空间以引导空间为种子） */
     const auto pid = proc::create_root(as.value(), loaded.value().entry, stop.value(),
                                        frame_va, tstack.value().raw, cap::boot_space());
     if (pid == proc::No_pid) { return out; }
@@ -361,22 +382,22 @@ struct User_run {
     return out;
 }
 
-/* V8：用户程序能跑（V9 起它同时是内存系统调用的验收程序） */
+/* 用户程序能跑；同一个程序后来也兼作内存系统调用的验收载体。 */
 [[nodiscard]] bool verify_user_mode() noexcept
 {
     const auto r = run_user_image("/memtest", "memtest");
     return r.ok && r.exit_code == 0;
 }
 
-/* ---- M0-13：进程（V10）----
- * 判据（S6.4 原文）：`fork`/`exec`/`wait`、ELF 加载 | **L3：fork+exec 测试**。 */
+/* ---- 进程 ----
+ * 判据：`fork`/`exec`/`wait` 与 ELF 加载，L3 是 fork+exec 测试。 */
 [[nodiscard]] bool verify_processes() noexcept
 {
     auto& sp = cap::boot_space();
 
-    /* ★★ **ADR-0012 的另一半** —— 先立好前提：
-     *    造一个只有 `Duplicate`、**没有 `Transfer`** 的能力。
-     *    （V7 验的是"`Transfer` 闸门跨主体传递"；这里验的是"继承**不要求** `Transfer`"。） */
+    /* 继承这一半（跨主体传递的另一半）—— 先立好前提：
+     *    造一个只有 `Duplicate`、没有 `Transfer` 的能力。
+     *    （上一项验的是"`Transfer` 闸门跨主体传递"；这里验的是"继承不要求 `Transfer`"。） */
     const auto dup_only = sp.create<vm::Frame, lib::only(lib::Generic::Duplicate),
                                     vm::Frame::only(vm::Frame::R::Read)>(0xABCD'0000ull);
     if (!dup_only.has_value()) { return false; }
@@ -392,15 +413,15 @@ struct User_run {
                  proc::has_object(1, 0xABCD'0000ull, cap::Kind::Frame) ? 1 : 0,
                  static_cast<unsigned long>(r.exit_code));
 
-    /* 继承**确实**复制了槽位 —— 若它错误地要求 `Transfer`，这里会是 0 */
+    /* 继承确实复制了槽位 —— 若它错误地要求 `Transfer`，这里会是 0 */
     if (inherited == 0) { return false; }
     return r.ok && r.exit_code == 0;
 }
 
 
-/* ---- M0-10：通道（V7）----
- * 判据是 S6.4 的「L2：**消息匹配**」。
- * 这一轮是 **ADR-0012 第一次被代码检验**：`Transfer` 只闸门**跨主体传递**。 */
+/* ---- 通道 ----
+ * 判据是「L2：消息匹配」。
+ * 这里是继承与传递那道闸门第一次被代码检验：`Transfer` 只管跨主体传递。 */
 [[nodiscard]] bool verify_channel() noexcept
 {
     auto& sp = cap::boot_space();
@@ -410,7 +431,7 @@ struct User_run {
     const auto send_end = ends.value().send;
     const auto recv_end = ends.value().recv;
 
-    /* ① 纯数据消息往返 */
+    /* 1.  纯数据消息往返 */
     ipc::Message m{};
     m.w0 = 0xAAAA'1111'2222'3333ull;
     m.w1 = 0xBBBB'4444'5555'6666ull;
@@ -421,11 +442,11 @@ struct User_run {
     if (got.value().w0 != m.w0 || got.value().w1 != m.w1) { return false; }
     lib::kprintf("[m0] chan: round trip ok (0x%x / 0x%x)\n", got.value().w0, got.value().w1);
 
-    /* ② 队列空 → 非阻塞地报 Would_block */
+    /* 2.  队列空 则 非阻塞地报 Would_block */
     const auto empty = ipc::recv(sp, recv_end);
     if (empty.has_value() || empty.error() != ipc::Err::Would_block) { return false; }
 
-    /* ③ ★ **ADR-0012 的闸门**：附一个**没有 `Transfer`** 的能力，必须被拒 */
+    /* 3. 闸门：附一个没有 `Transfer` 的能力，必须被拒 */
     const auto no_xfer = sp.create<vm::Frame, lib::only(lib::Generic::Duplicate),
                                    vm::Frame::only(vm::Frame::R::Read)>(0x1234'5000ull);
     if (!no_xfer.has_value()) { return false; }
@@ -437,10 +458,10 @@ struct User_run {
     const auto denied = ipc::send(sp, send_end, with_cap);
     if (denied.has_value()) { return false; }
     if (denied.error() != ipc::Err::No_transfer) { return false; }
-    /* 被拒之后源能力**必须还在** —— 不能"拒了但已经把槽位吃掉" */
+    /* 被拒之后源能力必须还在 —— 不能"拒了但已经把槽位吃掉" */
     if (!sp.resolve(no_xfer.value()).has_value()) { return false; }
 
-    /* ④ 带 `Transfer` 的可以送出去；**移动**语义：源槽位作废 */
+    /* 4.  带 `Transfer` 的可以送出去；移动语义：源槽位作废 */
     const auto xfer = sp.create<vm::Frame, lib::GAll,
                                 vm::Frame::only(vm::Frame::R::Read)>(0x1234'6000ull);
     if (!xfer.has_value()) { return false; }
@@ -460,7 +481,7 @@ struct User_run {
     lib::kprintf("[m0] chan: cap moved through channel (obj=0x%x); "
                  "untransferable one REJECTED\n", slot.value().object);
 
-    /* ⑤ 队列满 → Would_block（非阻塞） */
+    /* 5.  队列满 则 Would_block（非阻塞） */
     ipc::Message fill{};
     for (unsigned i = 0; i < ipc::Queue_len; ++i) {
         if (!ipc::send(sp, send_end, fill).has_value()) { return false; }
@@ -472,19 +493,19 @@ struct User_run {
     return true;
 }
 
-/* ---- M0-9：两个执行体交替输出（V6）----
+/* ---- 两个执行体交替输出 ----
  *
- * 分**两阶段**，因为出问题时必须能分清是哪一层：
- *   ① 协作式 —— 执行体自己 `yield`；输出应当是确定的 ABABAB
- *   ② 抢占式 —— 执行体不主动让，靠时钟中断切；输出顺序不确定，但两者必须都跑
- * 第一次做真正的栈切换，所以先验①再验②。 */
+ * 分两阶段，因为出问题时必须能分清是哪一层：
+ *   1.  协作式 —— 执行体自己 `yield`；输出应当是确定的 ABABAB
+ *   2.  抢占式 —— 执行体不主动让，靠时钟中断切；输出顺序不确定，但两者必须都跑
+ * 第一次做真正的栈切换，所以先验1. 再验2. 。 */
 
 /* 忙等 `n` × 100 µs。参数单位写进名字与注释里 —— 初版在这里算错了一个数量级：
- * `burn(5)` 是 **0.5 ms** 而不是 50 ms，短于 10 ms 的时钟周期 ⇒ 抢占永远不发生，
+ * `burn(5)` 是 0.5 ms 而不是 50 ms，短于 10 ms 的时钟周期 则 抢占永远不发生，
  * 而现象只是"ticks=0"（看起来像时钟坏了）。 */
 void burn(lib::u64 hundred_us) noexcept
 {
-    const lib::u64 ticks_to_wait = hundred_us * 1000;   // 10 MHz ⇒ 100 µs = 1000 tick
+    const lib::u64 ticks_to_wait = hundred_us * 1000;   // 10 MHz 则 100 µs = 1000 tick
     const lib::u64 until = arch::read_time() + ticks_to_wait;
     while (arch::read_time() < until) { }
 }
@@ -525,7 +546,7 @@ void preemptive_b() noexcept
 {
     sched::init();
 
-    /* ---- ① 协作式 ---- */
+    /* ---- 1.  协作式 ---- */
     if (!sched::spawn(&cooperative_a, "a").has_value()) { return false; }
     if (!sched::spawn(&cooperative_b, "b").has_value()) { return false; }
     if (sched::entity_count() != 2) { return false; }
@@ -534,12 +555,12 @@ void preemptive_b() noexcept
     const lib::u64 coop_switches = sched::switches();
     const lib::u64 coop_ticks    = sched::ticks();
     if (!coop_done) { return false; }
-    /* 6 次打印、每两次之间一次 yield ⇒ 至少 5 次切换 */
+    /* 6 次打印、每两次之间一次 yield 则 至少 5 次切换 */
     if (coop_switches < 5) { return false; }
     lib::kprintf("[m0] sched: cooperative ok, switches=%u\n",
                  static_cast<unsigned long>(coop_switches));
 
-    /* ---- ② 抢占式：打开时钟 + preempt，执行体**不主动让** ---- */
+    /* ---- 2.  抢占式：打开时钟 + preempt，执行体不主动让 ---- */
     sched::set_preempt(true);
     if (!sched::spawn(&preemptive_a, "pa").has_value()) { return false; }
     if (!sched::spawn(&preemptive_b, "pb").has_value()) { return false; }
@@ -562,22 +583,22 @@ void preemptive_b() noexcept
     return pre_done;
 }
 
-/* ---- M0-8：时钟中断（V5）----
- * 判据是 S6.4 的「L2：**tick 断言**」—— tick 计数真的递增。
+/* ---- 时钟中断 ----
+ * 判据是「L2：tick 断言」—— tick 计数真的递增。
  *
  * 用 A8 的实证结论：`stimecmp` 直接可用（`sbi_set_timer` 用不上）。 */
 [[nodiscard]] bool verify_timer() noexcept
 {
     if (!arch::register_timer_hook(&sched::on_tick)) { return false; }
 
-    /* 钩子表是"单一命名的所有者"，**重复注册必须被拒** —— 否则谁都能悄悄替换别人。 */
+    /* 钩子表是"单一命名的所有者"，重复注册必须被拒 —— 否则谁都能悄悄替换别人。 */
     if (arch::register_timer_hook(&sched::on_tick)) { return false; }
 
-    constexpr u64 kPeriod = 100'000;              // 10 MHz ⇒ 10 ms
+    constexpr u64 kPeriod = 100'000;              // 10 MHz 则 10 ms
     const u64 t_start = sched::ticks();
     arch::enable_timer_interrupt(kPeriod);
 
-    /* 等 5 个 tick；**有界**（50 个周期的时间），不会挂死 */
+    /* 等 5 个 tick；有界（50 个周期的时间），不会挂死 */
     const u64 deadline = arch::read_time() + 50 * kPeriod;
     while (sched::ticks() < t_start + 5 && arch::read_time() < deadline) {
         arch::wait_for_interrupt();
@@ -588,23 +609,23 @@ void preemptive_b() noexcept
     lib::kprintf("[m0] timer: ticks %u -> %u, traps=%u timer_irq=%u period=%u\n",
                  t_start, t_end, arch::trap_count(), arch::timer_irq_count(), kPeriod);
 
-    /* tick 数必须与中断数**相等** —— 不等说明有 bogus 中断，或丢了中断 */
+    /* tick 数必须与中断数相等 —— 不等说明有 bogus 中断，或丢了中断 */
     if (t_end != arch::timer_irq_count()) { return false; }
     if (arch::exception_count() != 0) { return false; }
     return t_end >= t_start + 5;
 }
 
-/* ---- M0-7：页表映射真的生效（V4）----
- * S6.4 的判据是「L2：**高地址读写**」—— 不是"PTE 写进去了"，是"那地址真能读写"。 */
+/* ---- 页表映射真的生效 ----
+ * 判据是「L2：高地址读写」—— 不是"PTE 写进去了"，是"那地址真能读写"。 */
 [[nodiscard]] bool verify_vm_mapping() noexcept
 {
-    /* 挑一个**未被占用**的上半天 VA：直映射在 VPN2 384–386、MMIO 在 256、蹦床恒等在 2。
+    /* 挑一个未被占用的上半天 VA：直映射在 VPN2 384–386、MMIO 在 256、蹦床恒等在 2。
      * 取 VPN2 = 400。
      *
-     * ⚠️ **必须写成字面量，不能写 `DIRECT_BASE + 0x40'0000'0000ull`** ——
-     *    那个加法在 64 位下**从低位溢出并回绕**成 0x2000_0000_00（低半天！），
+     * ⚠️ 必须写成字面量，不能写 `DIRECT_BASE + 0x40'0000'0000ull` ——
+     *    那个加法在 64 位下从低位溢出并回绕成 0x2000_0000_00（低半天！），
      *    而它恰好看上去像个合法地址，于是测试会"通过"，但用的不是你以为的 VA。
-     *    这是本轮的实测教训：**测试常量必须先自校验**（见 docs/verify/README.md 的约定）。 */
+     *    这是本轮的实测教训：测试常量必须先自校验（见 docs/verify/README.md 的约定）。 */
     constexpr u64 kTestVa = 0xFFFF'FFE4'0000'0000ull;
     constexpr u64 kPat    = 0xDEAD'BEEF'CAFE'F00Dull;
 
@@ -619,7 +640,7 @@ void preemptive_b() noexcept
     const auto data = vm::alloc_frame();
     if (!data.has_value()) { return false; }
 
-    /* ① 建映射（U=0，可读写） */
+    /* 1.  建映射（U=0，可读写） */
     const auto m = vm::map(cur, kTestVa, data.value(), vm::Map_flags{ true, true, false, false });
     if (!m.has_value()) { return false; }
 
@@ -629,25 +650,25 @@ void preemptive_b() noexcept
     if (arch::pte_pa(pte.value()) != data.value().raw) { return false; }
     if (arch::pte_is_user(pte.value())) { return false; }
 
-    /* ② ★ V4 的判据：高地址**真的能读写** */
+    /* 2. 本项的判据：高地址真的能读写 */
     arch::store_u64(kTestVa, kPat);
     const u64 back = arch::load_u64(kTestVa);
     lib::kprintf("[m0] vm: va=0x%x -> pa=0x%x  wrote=0x%x read=0x%x -> %s\n",
                  kTestVa, data.value().raw, kPat, back, (back == kPat) ? "MATCH" : "MISMATCH");
     if (back != kPat) { return false; }
 
-    /* ③ 解除映射 */
+    /* 3.  解除映射 */
     if (!vm::unmap(cur, kTestVa).has_value()) { return false; }
     if (vm::is_mapped(cur, kTestVa)) { return false; }
 
-    /* ④ ★ R4 回归测试：**用户页不得装在内核地址上**
+    /* 4.   R4 回归测试：用户页不得装在内核地址上
      *    用 PLIC 的内核映射地址（X12 报出的那个形态）试装一个 U=1 页，必须被拒。 */
     const auto bad = vm::map(cur, vm::mmio_kva(vm::PLIC_PA), data.value(),
                              vm::Map_flags{ true, false, false, true });
     if (bad.has_value()) { return false; }
     if (bad.error() != vm::Map_err::Out_of_window) { return false; }
 
-    /* ⑤ 用户页装在**用户窗口内**合法；SUM 打开后 S 模式确实能读写它 */
+    /* 5.  用户页装在用户窗口内合法；SUM 打开后 S 模式确实能读写它 */
     constexpr u64 kUserVa = 0x0000'0000'2000'0000ull;          // 512 MiB，在 v1 的 1 GiB 窗口内
     const auto um = vm::map(cur, kUserVa, data.value(), vm::Map_flags{ true, true, false, true });
     if (!um.has_value()) { return false; }
@@ -666,7 +687,7 @@ void preemptive_b() noexcept
     if (uback != kPat) { return false; }
     if (!vm::unmap(cur, kUserVa).has_value()) { return false; }
 
-    /* ⑥ 新建一张**独立**的地址空间（不装入 satp）：练习根表分配与遍历，
+    /* 6.  新建一张独立的地址空间（不装入 satp）：练习根表分配与遍历，
      *    并验证两张表互不影响。 */
     auto fresh = vm::create_address_space();   // 非 const：后面要往里 map
     if (!fresh.has_value()) { return false; }
@@ -683,11 +704,12 @@ void preemptive_b() noexcept
     return true;
 }
 
-/* ---- 独立复现 t9 的 Sstc 结论 ----
- * t9 用 QEMU monitor 做的；这里用**完全不同的载体**：内核自己在 S 模式做同样的实验。
+/* ---- 独立复现 Sstc 的结论 ----
+ * 那一条结论当初是用 QEMU monitor 做的；这里用完全不同的载体：
+ * 内核自己在 S 模式做同样的实验。
  * 两条互不依赖的路径得出同一结论，才算验收。
  *
- * 安全性：写入的是一个**遥远的将来值**，且 `sie.STIE` 从未开启 ⇒ 不会触发时钟中断；
+ * 安全性：写入的是一个遥远的将来值，且 `sie.STIE` 从未开启 则 不会触发时钟中断；
  * 实验后立即复原。 */
 [[nodiscard]] bool verify_sstc() noexcept
 {
@@ -704,9 +726,12 @@ void preemptive_b() noexcept
     return back == kProbe;
 }
 
-/* ---- M0-6：能力表（V3）----
- * 这是 ADR-0006（能力模型）、ADR-0010（`Cap` 形态）、ADR-0012（继承闸门）
- * **第一次被代码检验**。 */
+/* ---- 能力表 ----
+ * 这是能力模型、`Cap` 形态、继承闸门三份决定
+ * @see ADR-0006
+ * @see ADR-0010
+ * @see ADR-0012
+ * 第一次被代码检验。 */
 [[nodiscard]] bool verify_cap() noexcept
 {
     auto& sp = cap::boot_space();
@@ -714,7 +739,8 @@ void preemptive_b() noexcept
     const auto frame = vm::alloc_frame();
     if (!frame.has_value()) { return false; }
 
-    /* 铸造：权利取 ADR-0016 §1.2 的引导默认值 {Read, Map} */
+    /* 铸造：权利取引导默认值 {Read, Map}。
+     * @see ADR-0016 */
     const auto c = sp.create<vm::Frame, lib::GAll, vm::Frame::boot_default()>(frame.value().raw);
     if (!c.has_value()) { return false; }
     if (!sp.resolve(c.value()).has_value()) { return false; }
@@ -728,13 +754,13 @@ void preemptive_b() noexcept
 
     /* 空能力必须无效。
      *
-     * 注意**不能**用 `Frame::CapFactory::make(...)` 来造它 —— 那需要 `Mint_token`，
-     * 而初版这么写时**编译器直接拒绝了我**（"calling a private constructor"）。
-     * 那条拒绝正是 C4 不可伪造的实测证据。空能力只需默认构造。 */
+     * 注意不能用 `Frame::CapFactory::make(...)` 来造它 —— 那需要 `Mint_token`，
+     * 而初版这么写时编译器直接拒绝了我（"calling a private constructor"）。
+     * 那条拒绝正是"能力不可伪造"的实测证据。空能力只需默认构造。 */
     if (sp.resolve(lib::Cap<vm::Frame>{}).has_value()) { return false; }
     if (sp.resolve(ro.value()).value() != frame.value().raw) { return false; }
 
-    /* 释放：代数递增 ⇒ 旧 Cap 立即失效 */
+    /* 释放：代数递增 则 旧 Cap 立即失效 */
     const auto before = sp.live_count();
     if (!sp.release(c.value().id())) { return false; }
     if (!sp.release(ro.value().id())) { return false; }
@@ -748,11 +774,11 @@ void preemptive_b() noexcept
     return true;
 }
 
-/* ---- M0-5：物理帧分配与回收（V2）----
+/* ---- 物理帧分配与回收 ----
  *
- * 刻意**不在内核里把池取空**：L1 已用全新池测过耗尽路径，而内核取空后
+ * 刻意不在内核里把池取空：L1 已用全新池测过耗尽路径，而内核取空后
  * 后续里程碑就没有帧可用了。所以这里只验证"分配—归还—计数自洽"。
- * 归还时不必记住地址：上面已验证分配是**连续首次适配**，故地址可推算。 */
+ * 归还时不必记住地址：上面已验证分配是连续首次适配，故地址可推算。 */
 [[nodiscard]] bool verify_phys() noexcept
 {
     const Phys_addr reserved_end{ arch::kernel_end_pa() };
@@ -766,7 +792,7 @@ void preemptive_b() noexcept
                  static_cast<unsigned long>(free0),
                  static_cast<unsigned long>(reserved_end.raw));
 
-    /* 帧数**由 RAM_SIZE 推导**，不写死 —— 内存大小是构建系统给的 */
+    /* 帧数由 RAM_SIZE 推导，不写死 —— 内存大小是构建系统给的 */
     if (total != vm::Frame_count)             { return false; }
     if (reserved != reserved_frames_up_to(reserved_end)) { return false; }
     if (free0 != total - reserved)            { return false; }
@@ -803,13 +829,14 @@ extern "C" void kernel_main() noexcept
 {
     install_effects();
 
-    /* 尽早换成**真正的** trap 向量（引导早期用的是 `boot.S` 里那个无栈版本，
+    /* 尽早换成真正的 trap 向量（引导早期用的是 `boot.S` 里那个无栈版本，
      * 它只能报错停机）。必须在打开任何中断之前。 */
     arch::install_trap_vector();
 
-    /* 系统调用的入口：`arch` 定义钩子，本模块（组合根）注册 —— ADR-0017 §2 的方向 */
+    /* 系统调用的入口：`arch` 定义钩子，本模块（组合根）注册。
+     * @see ADR-0017 */
     if (!arch::register_ecall_hook(&syscall::on_user_ecall)) { lib::panic("ecall hook busy"); }
-    /* ★ F1：U 态无法处理的异常 ⇒ 杀该进程（不 panic 内核）。见 `syscall::on_user_fault`。 */
+    /* U 态无法处理的异常就杀掉该进程，不 panic 内核。见 `syscall::on_user_fault`。 */
     if (!arch::register_fault_hook(&syscall::on_user_fault)) { lib::panic("fault hook busy"); }
     if (!sched::register_switch_hook(&syscall::switch_to_process)) { lib::panic("switch hook busy"); }
 
@@ -851,8 +878,8 @@ extern "C" void kernel_main() noexcept
     lib::puts("[m0] sched OK\n");
 
     if (!verify_channel())           { lib::panic("channel message round trip failed (V7)"); }
-    /* ★ 自检用过的通道**全部回收**：`g_queues` 是全局的，不回收就会占着槽位、
-     *   而且 V7 的最后一项检查故意把队列填满 ⇒ 后续程序会拿到一个满队列的通道。 */
+    /*  自检用过的通道全部回收：`g_queues` 是全局的，不回收就会占着槽位、
+     *   而且通道自检的最后一项故意把队列填满，于是后续程序会拿到一个满队列的通道。 */
     ipc::release_all();
     lib::puts("[m0] chan OK\n");
 

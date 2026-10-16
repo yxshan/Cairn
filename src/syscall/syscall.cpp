@@ -1,3 +1,24 @@
+/**
+ * @brief 系统调用面的组合根：U 态 `ecall` 的分派表 + U 态故障的处理策略。
+ *
+ * 这里同时是若干约定的落地处，那些约定是跨模块的，写在一个调用点上就会各写各的：
+ *   · 用户内存的校验口径（`vm::user_ok`，见 `fd_write`/`fd_read`）；
+ *   · fd 表语义（0/1/2 是真表项、`dup` 共享打开文件描述、`FD_CLOEXEC` 的兑现时机）；
+ *   · `execve` 的地址空间更替顺序与 `argv`/`envp`/`auxv` 的栈上布局；
+ *   · errno 的取值来源（为什么是这一个 errno，而不是"随便一个失败"）。
+ *
+ * @resp    分派 `ecall` 的编号到具体实现；实现进程启动与替换、等待子进程、信号投递
+ *          与整套文件描述符操作；
+ *          把内核侧的失败翻译成 errno；在返回用户态之前投递待决信号。
+ * @nonresp 页表的构造与映射规则、ELF 的解析、调度策略、进程表本身的增删、
+ *          文件系统与通道的内部语义 —— 本模块只调用它们。
+ * @onfail  用户侧的失败一律以负 errno 回到 a0，不 panic 内核；无法在用户态解决的
+ *          异常（如 U 态页错误）投信号并终止该进程，内核继续跑。
+ *          内核自身的不变式（如 trap 栈水位）用 `KASSERT` 当场失败，不静默降级。
+ * @irq     只允许在陷入上下文调用：本文件的函数会读写陷入帧，并且可能让出执行体。
+ * @see ADR-0021
+ */
+
 #include <kernel/arch/mem.hpp>
 #include <kernel/arch/timer.hpp>   // `AT_RANDOM` 的熵源（read_time）
 #include <kernel/lib/assert.hpp>
@@ -18,32 +39,45 @@ namespace {
 
 using lib::u64;
 
-/* ★ P0-5：`read`/`write` 的**分块**大小。
+/**
+ * @brief 单次 `read`/`write` 的分块大小。
  *
- * 旧实现把"单次系统调用的缓冲上限"（256）当成了语义：`write(fd, buf, 1000)` 直接回
- * `-EFAULT`。**POSIX 里那是允许短写的合法调用**，不该报错 —— 而 busybox 一次写超过
- * 256 B（长 `echo`、`ls -l` 的多行输出、错误消息）就会失败。
- * 现在两个方向都改成**分块流式**：不再有"上限"，只有块大小（留出内核栈余量）。 */
+ * @note 这里有意不把它当作系统调用的语义上限：`write(fd, buf, 1000)` 是合法的，
+ *       POSIX 允许短写。旧实现把"内核一次能搬多少"记成了"用户能请求多少"，
+ *       超过就回 `-EFAULT`，于是 busybox 的长 `echo`、`ls -l` 的多行输出、
+ *       错误消息（都可能一次超过 256 B）全部失败。
+ *       现在两个方向都是分块流式：没有上限，只有块大小，留出内核栈余量。
+ * @see docs/adr/0021-代码注释规范.md
+ */
 constexpr u64 kChunk = 512;
 
-/* `execve` 的实质：**换掉**当前进程的地址空间与程序。成功时返回 `true`，
- * 调用方直接走 `sret` 路径（`sepc`/`sp` 已改好）。 */
-/* 从用户内存读一个 C 字符串：**逐字节读到 NUL**，不是"固定读 N 字节"。
+/**
+ * @brief `execve` 的实质：换掉当前进程的地址空间与程序。
+ * @return 成功返回 `true`；调用方直接走 `sret` 路径（`sepc`/`sp` 已改好）。
+ */
+/**
+ * @brief 从用户内存读一个 C 字符串：逐字节读到 NUL，不是"固定读 N 字节"。
  *
- * 为什么必须这样：固定读 `sizeof(buf)-1` 字节会在字符串**靠近页尾**时越过映射末尾 ——
- * 实测踩到（`ls` 把 `"/"` 放在用户栈顶，读 63 字节直接撞上 `0x24000`）：
- *   EXCEPTION scause=0xd stval=0x24000 sepc=<copy_from_user 里的 lbu> spp=1
- * **所有从用户内存读路径的地方都必须走这里。**
+ * @param[in]  uva      用户虚拟地址（字符串起点）。
+ * @param[out] out      内核侧缓冲，写完总是补 NUL。
+ * @param[in]  cap      `out` 的容量。
+ * @param[out] too_long 可选出参，见下。
+ * @return 指针可读返回 `true`；不可读返回 `false`（调用点回 `-EFAULT`）。
  *
- * ★ P0-6：每**跨一页**先做一次 `vm::user_ok` —— 否则用户给一个"起头可读、下一页不可读"
- *   的指针，内核会在 `copy_from_user` 里触发 `scause=0xd` 然后 panic（一条系统调用打死内核）。
- *   返回 false 表示指针不可读，调用点回 `-EFAULT`。
+ * @warning 固定读 `cap-1` 字节会在字符串靠近页尾时越过映射末尾。实测：
+ *          `ls` 把 `"/"` 放在用户栈顶，读 63 字节直接撞上 `0x24000`，
+ *          得到 `scause=0xd stval=0x24000 sepc=<copy_from_user 里的 lbu> spp=1`。
+ *          所有从用户内存读路径的地方都必须走这里。
  *
- * 出参 `too_long`：把"字符串长过 `cap`"与"正常读到 NUL"分开 —— 修前两者走同一条
- * `return true`，调用方无从知道自己拿到的是被截断的前缀（Linux 在 `execve` 的 argv 上
- * 是 `-E2BIG`）。有了它，调用点可以回明确错误，而不是静默截断。
- * 边界：字符串恰好 `cap-1` 字符 + NUL 是合法的，所以在越界处再探一个字节，
- * 避免把它误判成超长。 */
+ * @note 每跨一页先做一次 `vm::user_ok` 的原因：用户给一个"起头可读、
+ *       下一页不可读"的指针时，内核会在 `copy_from_user` 里触发 `scause=0xd`，
+ *       然后 panic —— 一条系统调用就此打死内核。
+ * @note 出参 `too_long` 把"字符串长过 `cap`"与"正常读到 NUL"分开。修前两者走同一条
+ *       `return true`，调用方无从知道自己拿到的是被截断的前缀；有了它，调用点可以
+ *       回明确错误（`execve` 的 argv 上是 `-E2BIG`），而不是静默截断。
+ *       边界：字符串恰好 `cap-1` 字符 + NUL 是合法的，所以在越界处再探一个字节，
+ *       避免把它误判成超长。
+ */
 [[nodiscard]] bool read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap,
                                           bool* too_long = nullptr) noexcept
 {
@@ -78,6 +112,7 @@ constexpr u64 kChunk = 512;
 }
 
 
+// 两个 C 字符串是否逐字节相等（含结尾的 NUL）。
 [[nodiscard]] bool str_eq(const char* a, const char* b) noexcept
 {
     lib::usize i = 0;
@@ -85,6 +120,9 @@ constexpr u64 kChunk = 512;
     return a[i] == b[i];
 }
 
+// 用户结构体里的整数一律是小端（RISC-V 的 psABI），这里手工拼字节。
+// 不用 `reinterpret_cast` 取未对齐的 u64：那既是 UB，也违反"类型转换只许出现在 arch"的禁令。
+// @see ADR-0015
 inline lib::u64 rd_le64(const lib::u8* p) noexcept
 {
     lib::u64 v = 0;
@@ -115,20 +153,25 @@ inline void wr_le16(lib::u8* p, lib::u16 v) noexcept
     p[1] = static_cast<lib::u8>((v >> 8) & 0xFF);
 }
 
-/* ★ B1：`execve` 的参数。
+/**
+ * @brief `execve` 的参数：一组已经拷进内核的字符串。
  *
- * 字符串已经**从用户内存拷进内核缓冲** —— 因为 `exec_into` 会释放调用方的地址空间，
- * 之后再也读不到那些字符串了。
+ * @note 为什么必须提前拷进内核缓冲：`exec_into` 会释放调用方的地址空间，
+ *       那之后再也读不到用户内存里的字符串了。
+ * @note 这里的裸指针是文件内类型 —— `Arg_list` 与 `exec_into` 都不出这个翻译单元，
+ *       所以不违反"模块接口不用裸指针"的规矩。
+ */
+/**
+ * @brief argv/envp 的条数上限（8 改成 32，本轮修复）。
  *
- * 这里的裸指针是**文件内类型**（`Arg_list` 与 `exec_into` 都不出这个翻译单元），
- * 不违反 F10（F10 管的是**模块接口**）。 */
-/* 条数上限 8 改到 32（本次修复）：修前 `/bin/echo` 带 10 个参数只回显 7 个 ——
- *  `read_arg_list` 的 `for (i < Max_args)` 到上限就 `return true`，多余的 argv 被静默丢掉
- *  （shell 的 `$@`、长命令行都会踩到）；Linux 没有这么小的条数上限。
- *  上限留着的理由是资源：每条字符串有一条 `Arg_max_len` 的静态缓冲，于是
- *  `32 × 1024 × 2`（argv + envp）= 64 KiB `.bss`（512 MiB 机器上无关紧要），
- *  而 `push_arg_block` 里那两个 8 字节数组只多占 `2 × 24 × 8 = 384 B` 内核栈。
- *  超限一律不再是静默：见 `read_arg_list` 的 `too_big`（回 `-E2BIG`）。 */
+ * @note 修前 `/bin/echo` 带 10 个参数只回显 7 个：`read_arg_list` 的 `for (i < Max_args)`
+ *       到上限就 `return true`，多余的 argv 被静默丢掉（shell 的 `$@`、长命令行都会踩到）。
+ *       Linux 没有这么小的条数上限。
+ * @note 上限留着的理由是资源：每条字符串有一条 `Arg_max_len` 的静态缓冲，于是
+ *       `32 × 1024 × 2`（argv + envp）= 64 KiB `.bss`（512 MiB 机器上无关紧要），
+ *       而 `push_arg_block` 里那两个 8 字节数组只多占 `2 × 24 × 8 = 384 B` 内核栈。
+ *       超限一律不再是静默：见 `read_arg_list` 的 `too_big`（回 `-E2BIG`）。
+ */
 inline constexpr lib::usize Max_args = 32;
 inline constexpr lib::usize Arg_max_len = 1024;  // 单个 argv/envp 字符串的上限（`sh -c` 的长脚本要装得下）
 
@@ -138,15 +181,16 @@ struct Arg_list {
     lib::u64    count = 0;
 };
 
-/* ★ 参数/环境字符串的**静态**缓冲（F4 的"单一命名的所有者"，`constinit`）。
- *  为什么不能放栈上：`8 × 128 × 2` = 2048 B，而 `on_user_ecall` 的帧已经在
- *  `-Wframe-larger-than=4096` 的边缘（帧里还有 `ctx[544]`、`path[256]`、读缓冲）。
- *  为什么不担心并发：v1 是**单 hart**，且 `execve` 不会嵌套（`exec_into` 同步用完后
- *  这些字符串就搬进新栈了）。 */
+// 参数/环境字符串的静态缓冲（单一命名的所有者；`constinit` 保证无动态初始化）。
+// 为什么不放栈上：`32 × 1024 × 2` = 64 KiB，而 `on_user_ecall` 的帧已经在
+// `-Wframe-larger-than=4096` 的边缘（帧里还有 `ctx[544]`、`path[256]`、读缓冲）。
+// 为什么不担心并发：v1 是单 hart，且 `execve` 不会嵌套 —— `exec_into` 同步跑完，
+// 那些字符串在返回之前就已经搬到新栈上了。
 constinit char g_arg_store[Max_args][Arg_max_len]{};
 constinit char g_env_store[Max_args][Arg_max_len]{};
 
-/* 把 `argv`/`envp`**`auxv`** 写进新栈，并按 psABI 摆好入口布局：
+/**
+ * @brief 把 `argv`/`envp`/`auxv` 写进新栈，并按 psABI 摆好入口布局：
  *
  *     高地址  [ 字符串们 ]
  *             [ 16 字节 AT_RANDOM 区 ]
@@ -155,11 +199,18 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
  *             [ argv[] , NULL ]
  *     低地址  [ argc ]                 ← sp（同时也是 a1 指向的位置）
  *
- * 同时 `a0 = argc`、`a1 = argv`、`a2 = envp`。
+ * @param[in]  stack_top  新进程用户栈的栈顶地址。
+ * @param[in]  args       已经拷进内核的 argv（见 `Arg_list`）。
+ * @param[in]  envs       已经拷进内核的 envp。
+ * @param[in]  aux_in_base 辅助向量（auxv）的输入，由 `load_elf` 的结果给出。
+ * @param[out] f          陷入帧：这里改 `sp` 与 `a0`/`a1`/`a2`。
+ * @return 成功返回 `true`。
  *
- * ★ P0-2：`auxv` 是 libc 起动的**必需**输入（`AT_PAGESZ`/`AT_RANDOM`/`AT_PHDR`…），
- *   旧实现停在 envp 的 NULL。表的**内容**由纯核心 `vm::build_auxv` 给出（有 L1 测试），
- *   这里只负责按 16 字节一项把它摆到栈上。 */
+ * @post `a0 = argc`、`a1 = argv`、`a2 = envp`。
+ * @note `auxv` 是 libc 起动的必需输入（`AT_PAGESZ`/`AT_RANDOM`/`AT_PHDR`…）。
+ *       旧实现停在 envp 的 NULL。表的内容由纯核心 `vm::build_auxv` 给出（有 L1 测试），
+ *       这里只负责按 16 字节一项把它摆到栈上。
+ */
 [[nodiscard]] bool push_arg_block(lib::u64 stack_top, const Arg_list& args, const Arg_list& envs,
                                   vm::Auxv_inputs const& aux_in_base,
                                   arch::Trap_frame& f) noexcept
@@ -168,7 +219,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     lib::u64 env_ptr[Max_args]{};
     lib::u64 sp = stack_top;
 
-    /* ① 字符串：从栈顶往下放 */
+    // 1. 字符串：从栈顶往下放。之所以先放字符串，是因为指针数组要指向它们，
+    //    而指针数组在更低的地址上、必须最后才对齐定址（见下面第 2 步）。
     for (lib::u64 i = 0; i < args.count; ++i) {
         const lib::u64 n = args.len[i] + 1;      // 含结尾的 0
         sp -= n;
@@ -186,9 +238,11 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         env_ptr[i] = sp;
     }
 
-    /* ①' `AT_RANDOM` 的 16 字节（musl 的 `__init_ssp` 拿它做 stack canary）。
-     *     时间戳是唯一可用的熵源（无 RDRAND/无 getrandom 实现）—— 这**不是**密码学随机，
-     *     只用于"每个进程的 canary 不同"这一目的；把这一点写在交付说明里，不假装它是随机数。 */
+    // AT_RANDOM 的 16 字节：musl 的 `__init_ssp` 拿它做 stack canary。
+    // 这里先 `-= 16` 再按 16 对齐掩掉低位，是为了保证整个 16 字节块落在同一个
+    // 16 字节边界内；只做减法不掩低位、或只掩低位不预留空间，都可能让它跨边界。
+    // 时间戳是唯一可用的熵源（无 RDRAND、也没有实现 getrandom）—— 这不是密码学随机，
+    // 只用于"每个进程的 canary 不同"这一目的；这一点写在交付说明里，不假装它是随机数。
     sp -= 16;
     sp &= ~static_cast<lib::u64>(0xF);
     const lib::u64 random_va = sp;
@@ -203,27 +257,29 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         arch::copy_to_user(random_va, rnd, sizeof(rnd));
     }
 
-    /* ② 指针数组 + argc + **auxv**，整体 16 字节对齐。
-     *
-     * ★ **不再留"16 字节余量"**（原来这里是 `sp - slots*8 - 16`）。那段代码最初是为了
-     *   躲开一个现象：「入口的 `sp` 比 `&argc` 高 16 字节（根因未定）」，于是程序的
-     *   自己的栈帧会压掉 `argc` / `argv[0]` 两个 slot。
-     *   现在根因已定（t4：`arch_trap_entry` 在保存 `x5` **之前**就把它当临时寄存器用，
-     *   把用户的 `t0` 踩成了"陷入时的用户 sp"），当时看到的"高 16 字节"是**测量假象**：
-     *   那是在 `_start` 的序言之后读 `sp`，把自己的栈帧算了进去。
-     *   帧里的 `x[2]` 一直是准确的 `base`（`a1` 也一直对），所以这里本来就不需要余量。
-     *   —— 去掉它才能让"参数块就压在当前 `sp` 上、程序的帧往下长"这个不变量**可判别**：
-     *   若哪天入口 `sp` 再偏，argv 门禁会立刻炸，而不是被这 16 字节悄悄吃掉。
-     *
-     * ★ P0-2：`auxv` 的项数**不是常量**（由 `build_auxv` 给出），所以这里先算表、
-     *   再算槽位总数 —— 顺序反了会写出界。 */
+    // 2. 指针数组 + argc + auxv，整体 16 字节对齐。
+    //
+    // 注意这里不再留"16 字节余量"（原来算的是 `sp - slots*8 - 16`）。那段代码最初
+    // 是为了躲开一个现象：「入口的 `sp` 比 `&argc` 高 16 字节」，于是程序自己的栈帧
+    // 会压掉 `argc` / `argv[0]` 两个 slot。现在根因已定，而且那个现象是测量假象：
+    //   · 真根因是陷入入口在保存那个临时寄存器（`x5`）之前就先用它，把用户传进的
+    //     寄存器值
+    //     踩成了"陷入时的用户 sp"（这就是 `argv[0]` 乱码与"高 16 字节"的来源）；
+    //   · "高 16 字节"是在 `_start` 的序言之后读 `sp` 得到的，把自己的栈帧算了进去。
+    // 帧里的 `x[2]` 一直是准确的 `base`（`a1` 也一直对），所以这里本来就不需要余量。
+    // 去掉它才能让"参数块就压在当前 `sp` 上、程序的帧往下长"这个不变量可判别：
+    // 若哪天入口 `sp` 再偏，argv 门禁会立刻炸，而不是被这 16 字节悄悄吃掉。
+    //
+    // 顺序上：auxv 的项数不是常量（由 `build_auxv` 给出），所以先算表、再算槽位
+    // 总数 —— 顺序反了会写出界。
     const u64 execfn_va = (args.count > 0) ? arg_ptr[0] : 0;
     vm::Auxv_inputs aux_in = aux_in_base;
     aux_in.random_va = random_va;
     aux_in.execfn_va = execfn_va;
     const vm::Auxv_table auxv = vm::build_auxv(aux_in);
 
-    /* 1(argc) + args + 1(NULL) + envs + 1(NULL) + 2*auxv.count 个字 */
+    /* 1(argc) + args + 1(NULL) + envs + 1(NULL) + 2*auxv.count 个字
+     * （auxv 每项是 key/value 两个 8 字节字，最后以 AT_NULL 收尾，已含在 count 里） */
     const lib::u64 slots = 1 + args.count + 1 + envs.count + 1 + auxv.count * 2;
     const lib::u64 base = (sp - slots * 8) & ~0xFull;
     lib::u64 at = base;
@@ -239,15 +295,15 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     put(0);                                       // argv 结束
     for (lib::u64 i = 0; i < envs.count; ++i) { put(env_ptr[i]); }
     put(0);                                       // envp 结束
-    /* ★ P0-2：`auxv` 就摆在 envp 的 NULL 之后 —— 旧实现到此为止。 */
+    // auxv 就摆在 envp 的 NULL 之后 —— 旧实现到此为止，libc 因此拿不到起动所需的那几项。
     for (lib::usize i = 0; i < auxv.count; ++i) {
         put(auxv.item[i].key);
         put(auxv.item[i].val);
     }
 
-    /* ★ **直接用 `base`**（就是上面 `put` 用的同一个值）——
-     *   原来这里用 `at` 反推 `argv_va`，等于把已经算对的东西再算一遍，
-     *   多一个出错的机会，实测也确实错了。 */
+    // 指针数组的地址直接用 `base`（就是上面 `put` 用的同一个值）。
+    // 原来这里用 `at` 反推 `argv_va`，等于把已经算对的东西再算一遍，多一个出错的机会，
+    // 实测也确实错了。同一份真值只算一次，是这里唯一要守的纪律。
     f.x[2]  = base;                               // sp 指向 argc
     f.x[10] = args.count;                         // a0 = argc
     f.x[11] = base + 8;                           // a1 = argv
@@ -255,16 +311,22 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return true;
 }
 
-/* 从**用户内存**读一个 `char*[]`（`argv` / `envp`）到内核缓冲。
- * 必须在**调用方**的地址空间里做 —— `exec_into` 随后会把它释放掉。
- * 返回 false 表示用户给的指针**不可读** ⇒ 调用点回 `-EFAULT`（P0-6）。
+/**
+ * @brief 从用户内存读一个 `char*[]`（`argv` / `envp`）到内核缓冲。
  *
- * 出参 `too_big`：把两条静默截断都变成可检出的拒绝 ——
- *   · 某条字符串长过 `Arg_max_len`（来自 `read_user_cstr_checked` 的 `too_long`）；
- *   · 条数超过 `Max_args`。
- *   出参 `too_many` 进一步说明是哪一侧越界（日志里要能直接读出来，
- *   否则读日志的人还得回去数条目）。
- *   调用点（`execve`）据此回 `-E2BIG`(-7) 并打一条自解释日志。 */
+ * @param[in]  uptr      用户侧的指针数组起点（`0` 表示空表，直接成功）。
+ * @param[out] out       内核侧的条目索引（指针指向 `store` 里的字符串）。
+ * @param[in]  store     内核侧字符串缓冲，形状是 `char[Max_args][Arg_max_len]`。
+ * @param[out] too_big   可选出参：某条字符串超 `Arg_max_len`，或条数超 `Max_args`。
+ * @param[out] too_many  可选出参：进一步说明越界的是条数那一侧。
+ * @return 指针可读返回 `true`；指针不可读返回 `false`（调用点回 `-EFAULT`）。
+ *
+ * @pre 必须在调用方的地址空间里调用 —— `exec_into` 随后会把它释放掉。
+ * @note `too_big`/`too_many` 把两条静默截断都变成可检出的拒绝：单条字符串过长
+ *       （来自 `read_user_cstr_checked` 的 `too_long`）与条数超限。分开报告是因为
+ *       两者的修法完全不同，而读日志的人看不到用户的那块内存。
+ *       调用点（`execve`）据此回 `-E2BIG`(-7) 并打一条自解释日志。
+ */
 [[nodiscard]] bool read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[Arg_max_len],
                                  bool* too_big = nullptr, bool* too_many = nullptr) noexcept
 {
@@ -273,17 +335,18 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     if (uptr == 0) { return true; }
     for (lib::u64 i = 0; i < Max_args; ++i) {
         lib::u8 p[8]{};
-        /* 指针数组本身也要校验（旧实现直接把 `uptr + i*8` 交给 copy_from_user） */
+        // 指针数组本身也要校验：旧实现直接把 `uptr + i*8` 交给 copy_from_user，
+        // 于是用户可以用"起头可读、后面是内核地址"的指针让内核替它越界读。
         if (!vm::user_ok(uptr + i * 8, 8, false)) {
-            return i > 0;                       // 数组中途断了 ⇒ 当结束；一个都没有 ⇒ -EFAULT
+            return i > 0;                       // 数组中途断了 则 当结束；一个都没有 则 -EFAULT
         }
         arch::copy_from_user(p, uptr + i * 8, 8);
         const lib::u64 str_va = rd_le64(p);
         if (str_va == 0) { break; }                    // NULL 结束
 
-        /* ★ **逐字节读到 NUL 为止**（且跨页时先校验），不是"固定读 N 字节"。
-         *   固定读会**越过用户字符串的末尾** —— 实测踩到：字符串正好在栈顶附近，
-         *   多读的那几十字节越过了栈的最后一页，`scause=0xd stval=0x24000`（load page fault）。 */
+        // 逐字节读到 NUL 为止（且跨页时先校验），不是"固定读 N 字节"。
+        // 固定读会越过用户字符串的末尾：字符串正好在栈顶附近时，多读的那几十字节
+        // 越过了栈的最后一页，得到 `scause=0xd stval=0x24000`（load page fault）。
         bool long_str = false;
         if (!read_user_cstr_checked(str_va, store[i], Arg_max_len, &long_str)) { return false; }
         if (long_str) {
@@ -298,8 +361,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     }
     /* 走满 `Max_args` 条不一定是超限：数组的第 Max_args+1 格是终止 NULL
      * 时，恰好 `Max_args` 条是合法的（Linux 的 `MAX_ARG_STRINGS` 也是这样）。
-     * 旧实现不探这一格，于是"恰好 32 条"被当成超限 —— 上一轮验证 把这条取舍登记了下来，
-     * 这里按它的建议修掉：多读一格指针（仍然是数组内的合法位置）。 */
+     * 不探这一格的话，"恰好 32 条"会被当成超限而误拒 —— 所以这里多读一格指针
+     * （仍然是数组内的合法位置，不会读出数组之外）。 */
     if (out.count == Max_args) {
         bool terminator = false;
         if (vm::user_ok(uptr + Max_args * 8, 8, false)) {
@@ -307,7 +370,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
             arch::copy_from_user(p, uptr + Max_args * 8, 8);
             terminator = (rd_le64(p) == 0);
         }
-        /* 那一格读不到  数组没有终止 NULL  条目数超限（这是唯一能给出的判断）。 */
+        /* 那一格读不到，或数组没有终止 NULL —— 两者都只能说明条目数超限
+         * （这是这里唯一能给出的判断）。 */
         if (!terminator) {
             if (too_big != nullptr) { *too_big = true; }
             if (too_many != nullptr) { *too_many = true; }
@@ -316,6 +380,20 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return true;
 }
 
+/**
+ * @brief 在一个新地址空间里装好 ELF、用户栈、蹦床页与参数块，然后把它装进 satp。
+ *
+ * @param[in]  img  内核内存里的 ELF 镜像（来自 `fs::entry_span`）。
+ * @param[out] f    陷入帧：这里改 `sepc`、`sp`、`a0`/`a1`/`a2` 与浮点区。
+ * @param[in]  args 已经拷进内核的 argv。
+ * @param[in]  envs 已经拷进内核的 envp。
+ * @return 成功返回 `true`（调用方直接 `sret`）；任何一步失败返回 `false`
+ *         （调用点回 `-ENOEXEC`）。
+ *
+ * @post 成功时 `satp` 指向新地址空间，旧地址空间（含它的根表）已归还帧池，
+ *       浮点环境已清零，`f` 里的入口布局已按 psABI 摆好。
+ * @warning 调用者之后不能再使用旧地址空间里的用户内存 —— 它已经被释放。
+ */
 [[nodiscard]] bool exec_into(lib::Span<const lib::u8> img, arch::Trap_frame& f,
                              const Arg_list& args, const Arg_list& envs) noexcept
 {
@@ -328,9 +406,9 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
     const auto loaded = vm::load_elf(fresh.value(), img);
     if (!loaded.has_value()) {
-        /* ★ **明确报出原因**。原来这里静默 `return false` ⇒ `execve` 只回 -ENOEXEC，
-         *   从用户侧根本看不出是"镜像末端压到了用户栈窗口"还是别的。
-         *   同时把这份**半装好**的地址空间还回去（不还就是每次失败泄漏一整张 AS）。 */
+        // 失败时明确报出原因：静默 `return false` 只让 `execve` 回 -ENOEXEC，
+        // 从用户侧根本看不出是"镜像末端压到了用户栈窗口"还是别的。
+        // 同时把这份半装好的地址空间还回去 —— 不还就是每次失败泄漏一整张地址空间。
         lib::kprintf("[m0] execve: ELF 装载失败 err=%u（镜像末端必须 <= USER_STACK_BASE=0x%x）\n",
                      static_cast<unsigned long>(static_cast<unsigned>(loaded.error())),
                      static_cast<unsigned long>(vm::USER_STACK_BASE));
@@ -346,8 +424,9 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         return false;
     }
 
-    /* 信号返回蹦床页：新地址空间必须重新映射（旧空间的映射随它一起被回收）。
-     * 不映射的话，信号处理器返回时 `ra` 指向未映射地址  页错误  进程被打死。 */
+    // 信号返回蹦床页：新地址空间必须重新映射它（旧空间上的那张映射随它一起被回收）。
+    // 不映射的话，信号处理器返回时 `ra` 会指向未映射的地址，取指就页错误，进程被打死。
+    // 这一点在选择"用内核蹦床"时就已经定死（musl 的内核信号结构里没有 `sa_restorer`）。
     {
         const auto tr = vm::map_signal_trampoline(fresh.value());
         if (!tr.has_value()) {
@@ -358,22 +437,22 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         }
     }
 
-    /* ★★ **内核栈水位自检（R2 的守门人）。**
-     *    `execve` 是内核里最深的一条调用链：到这里为止已经压了
-     *    `arch_trap_entry` 的 544 B 帧 + `arch_dispatch_trap` 16 B +
-     *    `on_user_ecall` ≈2976 B + 本函数的帧 —— 而 trap 栈只有
-     *    `Trap_stack_pages` 页。
-     *    这不是"探测症状"，而是把"trap 栈够用"变成**每次 execve 都检查的不变式**：
-     *    真不够时立刻死在这里，而不是悄悄地改写下面那一帧（可能是页表）。
-     *    ★ 判据写成 `+ sizeof(arch::Trap_frame)` 而不是写死字节数 —— 这样帧再变大时
-     *      这个账**自动**跟着走（ADR-0020 把帧从 272 改到 544 就是一次实例）。 */
+    // 内核栈水位自检 —— trap 栈够用这件事的守门人。
+    // `execve` 是内核里最深的一条调用链：到这里为止已经压了
+    // `arch_trap_entry` 的 544 B 帧 + `arch_dispatch_trap` 16 B +
+    // `on_user_ecall` 约 2976 B + 本函数的帧 —— 而 trap 栈只有 `Trap_stack_pages` 页。
+    // 这不是"探测症状"，而是把"trap 栈够用"变成每次 execve 都检查的不变式：
+    // 真不够时立刻死在这里，而不是悄悄地改写下面那一帧（可能是页表）。
+    // 判据写成 `+ sizeof(arch::Trap_frame)` 而不是写死字节数，是为了让帧再变大时
+    // 这个账自动跟着走 —— 帧从 272 改成 544 字节就是一次实例。
+    // @see ADR-0020
     KASSERT(arch::read_sp() >= snap.value().frame_va + sizeof(arch::Trap_frame)
                                   - proc::Trap_stack_pages * vm::PAGE_SIZE);
 
-    /* ★ **先切 `satp`，再回收旧地址空间。**
-     *   `free_user_pages` 现在连旧空间的**根表**一起还回帧池（不还的话每个进程
-     *   永久泄漏 3 张页表帧，帧池前沿被抬高 ⇒ 下一个 clone 的 trap 栈地址漂移），
-     *   因此不能留下"`satp` 仍指向已归还的帧"这种窗口 —— 哪怕期间恰好不分配。 */
+    // 顺序必须先切 `satp`，再回收旧地址空间，两步之间不能有别的动作。
+    // `free_user_pages` 连旧空间的根表一起还回帧池（不还的话每个进程永久泄漏
+    // 3 张页表帧，帧池前沿被抬高，下一个 clone 的 trap 栈地址就会漂移），
+    // 因此不能留下"`satp` 仍指向已归还的帧"这种窗口 —— 哪怕期间恰好不分配内存。
     auto old_as = snap.value().as;
 
     auto s = snap.value();
@@ -387,32 +466,41 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
     f.sepc = loaded.value().entry;
 
-    /* ★★ **ADR-0020 / POSIX：`execve` 必须重置浮点环境。**
-     *   现在整份 `Trap_frame`（含 f0–f31 与 fcsr）就是"进程上下文"，`sret` 会把
-     *   它恢复出去 —— 不复位的话，新映像会**继承上一个映像的 F 寄存器与舍入模式**
-     *   （Linux 的 `flush_thread()` 做的正是清零整个 FP 状态）。
-     *   这一处漏掉，症状是"exec 之后浮点值诡异"，且**只在 FP 上看得见**，极难归因。 */
+    // POSIX 与浮点上下文那条 ADR 都要求：`execve` 必须重置浮点环境（不复位就是脏状态）。
+    // 整份 `Trap_frame`（含 f0–f31 与 fcsr）就是"进程上下文"，`sret` 会把它们恢复出去，
+    // 不复位的话新映像会继承上一个映像的 F 寄存器与舍入模式。
+    // Linux 的 `flush_thread()` 做的正是清零整个浮点状态。
+    // 这一处漏掉的症状是"exec 之后浮点值诡异"，而且只在 FP 上看得见，极难归因。
     for (lib::u64 i = 0; i < 32; ++i) { f.f[i] = 0; }
     f.fcsr = 0;
 
-    /* ★ P0-2：`auxv` 的来源就是这一次 `load_elf` 的结果（`AT_PHDR/PHNUM/PHENT/ENTRY`）。 */
+    // auxv 的来源就是这一次 `load_elf` 的结果（`AT_PHDR`/`PHNUM`/`PHENT`/`ENTRY`
+    // 都由装载器给出）；`AT_RANDOM` 与 `AT_EXECFN` 由 `push_arg_block` 补。
     vm::Auxv_inputs aux_in{};
     aux_in.phdr  = loaded.value().phdr;
     aux_in.phent = loaded.value().phent;
     aux_in.phnum = loaded.value().phnum;
     aux_in.entry = loaded.value().entry;
 
-    /* ★ B1：真的摆 argv/envp + auxv**（原来这里写死 `argc = 0`） */
+    // 真的摆 argv/envp + auxv —— 旧实现这里写死 `argc = 0`，于是 exec 出来的程序
+    // 一个参数都收不到（`argv[0]` 乱码那条门禁就是靠这一步才成立的）。
     if (!push_arg_block(stop.value(), args, envs, aux_in, f)) { return false; }
 
     return true;
 }
 
-/* 在"要回用户态"之前投递一个信号。
+/**
+ * @brief 在"要回用户态"之前投递一个信号。
  *
- * **按进程自己的 trap 帧操作**（`snapshot.frame_va`），所以它只需要 pid ——
- * 调用点可以是调度切换钩子，也可以是系统调用的收尾。
- * 返回 `false` 表示进程已被这个信号终止（调用方要处理它的执行体）。 */
+ * @param[in] pid 目标进程（除它之外不需要别的上下文 —— 见下）。
+ * @return `false` 表示进程已被这个信号终止，调用方要处理它的执行体（`sched::exit_current`）；
+ *         返回 `true` 表示"没有待决信号 / 被忽略 / 默认动作不终止"或处理器已装好。
+ *
+ * @note 按进程自己的 trap 帧操作（`snapshot.frame_va`），所以它只需要 pid：
+ *       调用点可以是调度切换钩子，也可以是系统调用的收尾。
+ * @note `Sig_ign` 与"默认动作不终止"（如 `SIGCHLD`）在这里直接返回：它们不改任何上下文，
+ *       但已经消费掉待决位（`take_pending`），所以不会在下次调用里重复出现。
+ */
 [[nodiscard]] bool deliver_signal(proc::Pid pid) noexcept
 {
     const auto snap = proc::get(pid);
@@ -424,8 +512,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     lib::u64 h = 0, flags = 0;
     proc::handler_of(pid, sig, h, flags);
 
-    if (h == proc::Sig_ign) { return true; }                 // 忽略
-
+    if (h == proc::Sig_ign) { return true; }                 // 显式忽略：什么都不做
     if (h == proc::Sig_dfl) {
         if (!proc::sig_default_terminates(sig)) { return true; }   // 默认忽略（SIGCHLD 等）
         lib::kprintf("[m0] sig: pid=%u terminated by signal %u (default action)\n",
@@ -434,33 +521,37 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         return false;
     }
 
-    /* ---- 调用处理器 ----
-     * 把**当前上下文**（`sizeof(Trap_frame)` = 544 字节，含 FP）压到用户栈上，
-     * 然后让 `sret` 落到处理器；`ra` 指向内核提供的蹦床页（`USER_TRAMPOLINE`），
-     * 它 `ecall rt_sigreturn`。用户侧没有蹦床 —— musl 的内核结构里没有
-     * `sa_restorer` 字段（信号蹦床 的实测），所以 `ra` 只能由内核给。 */
+    // ---- 调用处理器 ----
+    // 把当前上下文（`sizeof(Trap_frame)` = 544 字节，含 FP）压到用户栈上，
+    // 然后让 `sret` 落到处理器；`ra` 指向内核提供的蹦床页（`USER_TRAMPOLINE`），
+    // 它执行 `ecall rt_sigreturn`。
+    // 为什么用户侧没有蹦床：musl 传过来的内核信号结构里没有 `sa_restorer` 字段
+    // （实测得来），所以 `ra` 只能由内核给。
+
     const lib::u64 fv = snap.value().frame_va;
     const lib::u64 old_sp = arch::load_u64(fv + 16);
+    // 新栈顶 = 旧 sp 之下留出整份上下文，再向下对齐到 16 字节 —— 上下文本身
+    // 必须是 8 字节对齐的整块，而 psABI 要求过程入口的 sp 16 字节对齐。
     const lib::u64 new_sp = (old_sp - sizeof(arch::Trap_frame)) & ~0xFull;   // 16 字节对齐
 
     lib::u8 ctx[sizeof(arch::Trap_frame)]{};
     for (lib::u64 i = 0; i < sizeof(arch::Trap_frame) / 8; ++i) {
         wr_le64(ctx + i * 8, arch::load_u64(fv + i * 8));
     }
-    /* ★ P0-6：信号帧要写进**用户栈**，先校验那一段；用户把 sp 掰到不可写处时
-     *   不能由内核替它写坏内存（旧实现直接 `copy_to_user`）。 */
+    // 信号帧要写进用户栈，所以先校验那一段。用户把 sp 掰到不可写处时，
+    // 内核不能替它写坏内存 —— 旧实现直接 `copy_to_user`，那就是一条系统调用打死内核。
     if (!vm::user_ok(new_sp, sizeof(ctx), true)) {
         lib::kprintf("[m0] sig: pid=%u 的用户栈不可写（sp=0x%x），按默认动作终止\n",
                      static_cast<unsigned long>(pid), static_cast<unsigned long>(old_sp));
         proc::mark_signalled(pid, sig);
         return false;
     }
-    arch::copy_to_user(new_sp, ctx, sizeof(ctx));            // 存到**用户栈**
+    arch::copy_to_user(new_sp, ctx, sizeof(ctx));            // 存到用户栈
 
     arch::store_u64(fv + 16, new_sp);                        // sp  = 上下文之上
     arch::store_u64(fv + 80, sig);                           // a0  = 信号号
-    /* ra = 蹦床页的地址。这一点是信号蹦床的要害：用户给的蹦床在 musl 上不存在，
-     * 设成 0 或用户结构里的垃圾  处理器一 `ret` 就飞进未映射地址。 */
+    // ra = 蹦床页的地址。这一点是信号返回的要害：用户给的蹦床在 musl 上不存在，
+    // 设成 0 或用户结构里的垃圾，处理器一 `ret` 就飞进未映射地址。
     arch::store_u64(fv + 8, vm::USER_TRAMPOLINE);            // ra  = 内核蹦床
     arch::store_u64(fv + 256, h);                            // sepc = 处理器
     lib::kprintf("[m0] sig: pid=%u -> handler 0x%x (sig %u, ra=trampoline 0x%x, flags 0x%x)\n",
@@ -471,9 +562,16 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return true;
 }
 
-/* ★ B3 §0.3 / §8.1：让 `ENOSYS` 日志**自解释**。
- * 只印编号的话，读日志的人还要回去查表 —— 而 B3 整条方法链就是"读日志决定下一个做什么"。
- * 表里是本任务单点过名的那些编号（承诺集 + 范围外但实测有位点的）。 */
+/**
+ * @brief 让 `ENOSYS` 日志自解释：编号翻译成人能读的名字。
+ *
+ * @param[in] nr 系统调用编号。
+ * @return 名字；表里没有的返回 `"?"`。
+ *
+ * @note 只印编号的话，读日志的人还要回去查表 —— 而"读日志决定下一个做什么"
+ *       正是本内核补系统调用的方法。表里是被点过名的那些编号
+ *       （承诺集，以及范围外但实测确有调用点的）。
+ */
 [[nodiscard]] const char* syscall_name(lib::u64 nr) noexcept
 {
     switch (nr) {
@@ -513,18 +611,27 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     }
 }
 
-/* ================= ★ V14/B3-1：可复用的 fd 读写与 stat =================
+/* ================= 可复用的 fd 读写与 stat =================
  *
- * `write`/`read` 与 `writev`/`readv` 必须**共用同一份语义**（短写、分块、管道/文件/控制台
- * 三条分派、能力运行期检查）—— 复制第二份就是"第二份真相"，本项目反复踩过。
- * 这两个 helper 返回"写了/读了多少字节"，或**负的 errno**。 */
+ * `write`/`read` 与 `writev`/`readv` 必须共用同一份语义（短写、分块、
+ * 管道/文件/控制台三条分派、能力运行期检查）—— 复制第二份就是"第二份真相"，
+ * 本项目反复踩过。这两个 helper 返回"写了/读了多少字节"，或负的 errno。 */
 
-/* 这条通道还有活着的写端吗？跨进程看，而且只认 `Live` 进程 ——
- * 僵尸进程的 fd 表还没回收，但它的写端已经等于关了。
+/**
+ * @brief 这条通道还有活着的写端吗？（跨进程看，而且只认 `Live` 进程）
  *
- * 为什么要问这个：shell 的 `$( )` 与 `a | b` 都靠"读到 0 表示写端关完"来判断
- * 子进程写完了。本内核原来的通道读是**非阻塞**的（空就回 0），于是命令替换在
- * 子进程写入之前就拿到 0，`$( )` 永远取到空串。把它们分开需要这一句查询。 */
+ * @param[in] me 调用者自己：它自己那个 fd 不参与计数（否则自己就是写端）。
+ * @param[in] fd 调用者要排除的 fd（配合 `me` 一起用）。
+ * @param[in] ch 通道号。
+ * @return 还有别的活进程持有它的 `Send` 端则 `true`。
+ *
+ * @note 僵尸进程的 fd 表还没回收，但它的写端已经等于关了 —— 所以状态必须是 `Live`。
+ * @note 为什么要问这个：shell 的 `$( )` 与 `a | b` 都靠"读到 0 表示写端关完"来判断
+ *       子进程写完了。通道读本身是非阻塞的（空就回 0），若不区分"空"与"写端已关"，
+ *       命令替换会在子进程写入之前就拿到 0，`$( )` 永远取到空串。
+ * @note 还要过能力运行期检查（`usable_raw`）：光有表项不算有写端，
+ *       权利被收窄掉的表项写不进去，不能算活着。
+ */
 [[nodiscard]] bool channel_has_writer(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept
 {
     for (lib::u64 p = 1; p <= proc::Max_procs; ++p) {
@@ -546,9 +653,18 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return false;
 }
 
-/* 这条通道还有活着的读端吗？与 `channel_has_writer` 同一套口径（跨进程、只认
- * 活着的进程）。`write` 靠它判"SIGPIPE 该不该投"：向一个没有读者的管道写
- * 是错误（POSIX 回 `-EPIPE` 并投 `SIGPIPE`），而不是"写进去了但没人收"。 */
+/**
+ * @brief 这条通道还有活着的读端吗？与 `channel_has_writer` 同一套口径
+ *        （跨进程、只认活着的进程、还要过能力运行期检查）。
+ *
+ * @param[in] me 调用者自己：它自己那个 fd 不参与计数。
+ * @param[in] fd 调用者要排除的 fd。
+ * @param[in] ch 通道号。
+ * @return 还有别的活进程持有它的 `Recv` 端则 `true`。
+ *
+ * @note `write` 靠它判"SIGPIPE 该不该投"：向一个没有读者的管道写是错误
+ *       （POSIX 回 `-EPIPE` 并投 `SIGPIPE`），而不是"写进去了但没人收"。
+ */
 [[nodiscard]] bool channel_has_reader(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept
 {
     for (lib::u64 p = 1; p <= proc::Max_procs; ++p) {
@@ -570,23 +686,47 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return false;
 }
 
-/* 通道创建失败的 errno，并且说清是哪一侧不够。
+/**
+ * @brief 通道创建失败的 errno，并且说清是哪一侧不够。
  *
- * `Max_channels` 用完与"本进程 fd 表满"是两件不同的事：前者是系统级资源
- * （`-ENFILE`），后者是每进程资源（`-EMFILE`）。回同一个 errno 就等于把
- * "通道表满"这条本来最该被看见的边界症状藏起来 —— 而它正是要判的那条语义。 */
+ * @param[in] what 调用点名字（用来打日志：`pipe2` / `socketpair`）。
+ * @return 通道槽位耗尽返回 `-ENFILE`；仍有空槽位则返回 `-EMFILE`。
+ *
+ * @note `Max_channels` 用完与"本进程 fd 表满"是两件不同的事：前者是系统级资源
+ *       （`-ENFILE`），后者是每进程资源（`-EMFILE`）。回同一个 errno 就等于把
+ *       "通道表满"这条本来最该被看见的边界症状藏起来 —— 而它正是要判的那条语义。
+ */
 [[nodiscard]] lib::i64 channel_full_errno(const char* what) noexcept
 {
     if (ipc::channels_free() == 0) {
-        lib::kprintf("[m0] %s: 通道表满（Max_channels=%u 个槽位全在用）⇒ -ENFILE(-23)\n",
+        // 两个 errno 都留日志：看不到日志时，"通道表满"与"fd 表满"长得一模一样。
+        lib::kprintf("[m0] %s: 通道表满（Max_channels=%u 个槽位全在用）则 -ENFILE(-23)\n",
                      what, static_cast<unsigned long>(ipc::Max_channels));
         return -23;                                                  // -ENFILE
     }
-    lib::kprintf("[m0] %s: 通道创建失败（仍有空槽位，见 cap::Space 的槽位上限）⇒ -EMFILE(-24)\n",
+    lib::kprintf("[m0] %s: 通道创建失败（仍有空槽位，见 cap::Space 的槽位上限）则 -EMFILE(-24)\n",
                  what);
     return -24;                                                      // -EMFILE
 }
 
+/**
+ * @brief `write(2)` 的实现主体：按 fd 的后端分派到管道 / 文件 / 控制台。
+ *
+ * @param[in] me 调用者 pid。
+ * @param[in] fd 文件描述符（0/1/2 也可以是真表项）。
+ * @param[in] uva 用户缓冲地址。
+ * @param[in] len 请求写入的字节数。
+ * @return 已写入的字节数（允许短写），或负 errno：
+ *         `-EFAULT`（缓冲不可写）、`-EBADF`（表里没有这个 fd / 缺 Send 权利）、
+ *         `-EPIPE`（管道没有读者，同时挂上 SIGPIPE）、`-EACCES`（fd 的授权上限里没有写）、
+ *         `-EROFS`（目标是只读的归档条目）、`-EFBIG`/`-EIO`（存储层拒绝）。
+ *
+ * @pre  `uva` 指向的 `len` 字节要么完全在用户映射内，要么 `vm::user_ok` 会否掉它。
+ * @note 顺序是"先整体校验用户范围、再分块搬运"：分块只在内核与通道/存储之间，
+ *       用户可见的语义仍然是"一次调用"。
+ * @note `writev` 共用它，语义因此只有一份（第二份真相是本项目反复踩过的坑）。
+ * @see docs/adr/0021-代码注释规范.md
+ */
 [[nodiscard]] lib::i64 fd_write(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -595,10 +735,12 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     const auto d = proc::fd_get(me, fd);
     const bool table_used = d.has_value() && d.value().used;
 
-    /* ★ V14：**先看 fd 表**。0/1/2 可以是真表项（`dup3` 把文件/管道接上去），
-     *   只有"表里没有"时才回落到"1/2 = 控制台"这个 v1 默认。
-     *   （B3-2 的"fd 0/1/2 成为真表项"正是这一步；重定向 `> file` 依赖它。） */
+    // 先看 fd 表：0/1/2 可以是真表项（`dup3` 把文件/管道接上去），
+    // 只有"表里没有"时才回落到"1/2 = 控制台"这个 v1 默认。
+    // （"fd 0/1/2 成为真表项"正是这一步；重定向 `> file` 依赖它。）
     if (table_used && d.value().kind == 2) {
+        // 先过通道的权利，再看读者：缺 `Send` 是 `-EBADF`（这个 fd 根本不能写），
+        // 而"能写但没有读者"才是 `-EPIPE`。两个 errno 不能合并。
         if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
                                            static_cast<lib::u16>(ipc::Channel::R::Send),
                                            lib::GAll.mask)) {
@@ -610,7 +752,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
          * 信号在此刻只是挂上待决位，真正的投递在系统调用的收尾（`deliver_signal`）。 */
         if (!channel_has_reader(me, fd, d.value().object)) {
             lib::kprintf("[m0] write: pid=%u 向无读者的通道 %u 写 %u 字节"
-                         " ⇒ 投 SIGPIPE(13) 并回 -EPIPE(-32)\n",
+                         " 则 投 SIGPIPE(13) 并回 -EPIPE(-32)\n",
                          static_cast<unsigned long>(me),
                          static_cast<unsigned long>(d.value().object),
                          static_cast<unsigned long>(len));
@@ -639,7 +781,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
                                            lib::GAll.mask)) {
             return -13;                                                // -EACCES
         }
-        /* 归档条目在内核镜像里，改它就是改代码段 ⇒ `-EROFS`（不是 ENOSYS，也不是假成功）。 */
+        // 归档条目在内核镜像里，改它就是改代码段 —— 所以是 `-EROFS`，
+        // 不是 ENOSYS，更不是假成功。
         if (!fs::overlay_is(d.value().object)) { return -30; }         // -EROFS
 
         const auto ofd = proc::ofd_get(me, d.value().ofd);
@@ -653,14 +796,16 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
             const auto w = fs::overlay_write(d.value().object, start + done, chunk,
                                              static_cast<lib::usize>(n));
             if (!w.has_value()) {
-                /* 一次都没写进去时把 errno 透出去（容量上限是 `-EFBIG`）；
-                 * 已经写了若干字节就是短写，按 POSIX 返回累计值。 */
+                // 一次都没写进去时把 errno 透出去（容量上限是 `-EFBIG`）；
+                // 已经写了若干字节就是短写，按 POSIX 返回累计值。
                 if (done > 0) { break; }
                 return (w.error() == fs::Fs_err::Too_big) ? -27 : -5;  // -EFBIG / -EIO
             }
             done += w.value();
             if (w.value() < n) { break; }                              // 短写
         }
+        // 偏移只在真的写了东西时才推进，而且推进量与返回值一致 ——
+        // 短写时如果按请求长度推进，下一次写就会跳过一段没写过的位置。
         if (done > 0) {
             if (ofd.has_value()) {
                 auto o = ofd.value();
@@ -674,7 +819,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         }
         return static_cast<lib::i64>(done);
     }
-    /* ★ t13/G2：控制台（fd 0/1/2 的真表项）—— `write` 打到串口 */
+    // 控制台（fd 0/1/2 的真表项）：`write` 打到串口。
+    // 逐字节 `putc`，不整块搬 —— 串口没有 DMA，块搬只会让输出与别的进程交错得更碎。
     if (table_used && d.value().kind == proc::Fd_kind_console) {
         lib::u8 chunk[kChunk]{};
         lib::u64 done = 0;
@@ -686,20 +832,38 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         }
         return static_cast<lib::i64>(done);
     }
-    /* ★ t13/G2：**不再**"表里没有也往控制台写"。0/1/2 现在有真表项，
-     * 所以 `close(1)` 之后 `write(1, …)` 必须回 `-EBADF`（Linux 语义），
-     * 而不是悄悄写到串口（那会让"关掉了还能写"变成一个假成功）。 */
+    // 不再"表里没有也往控制台写"。0/1/2 现在有真表项，所以 `close(1)` 之后
+    // `write(1, …)` 必须回 `-EBADF`（Linux 语义），而不是悄悄写到串口 ——
+    // 那会让"关掉了还能写"变成一个假成功。
     return -9;                                                         // -EBADF
 }
 
-/* 通道读在"空 + 写端仍活着"时的墙钟上限（`time` CSR = 10 MHz）。
+/**
+ * @brief 通道读在"空 + 写端仍活着"时的墙钟上限（`time` CSR = 10 MHz）。
  *
- * 为什么是墙钟而不是"让出次数"：次数与真实时间不成比例（实测 20'000 次让出只够几毫秒，
- * 而 `sleep 1` 要 1 秒），于是慢生产者的数据会被上界当成 EOF 丢掉。
- * 30 秒是"比任何合法生产者都长、又不至于让测试挂死"的值；超时打日志并回 `-EAGAIN`。 */
+ * @note 为什么是墙钟而不是"让出次数"：次数与真实时间不成比例（实测 20'000 次让出
+ *       只够几毫秒，而 `sleep 1` 要 1 秒），于是慢生产者的数据会被上界当成 EOF 丢掉。
+ *       30 秒是"比任何合法生产者都长、又不至于让测试挂死"的值；
+ *       超时打日志并回 `-EAGAIN`（明确错误），不假装成 EOF。
+ */
 inline constexpr lib::u64 kChannel_read_wait_secs = 30;
 inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 10'000'000ull;
 
+/**
+ * @brief `read(2)` 的实现主体：按 fd 的后端分派到控制台 / 管道 / 目录 / 文件。
+ *
+ * @param[in] me 调用者 pid。
+ * @param[in] fd 文件描述符；0/1/2 必须也是真表项，表里没有就是 `-EBADF`。
+ * @param[in] uva 用户缓冲地址。
+ * @param[in] len 请求读取的字节数。
+ * @return 已读到的字节数（0 表示 EOF），或负 errno：
+ *         `-EFAULT`、`-EBADF`、`-EISDIR`、`-EAGAIN`（管道等不到数据但写端还活着）、
+ *         `-EIO`（通道读失败）。
+ *
+ * @note 控制台（fd 0）回 `0`（EOF）而不是 `-EBADF`：v1 没有输入源，而"fd 没打开"
+ *       是一种非 Linux 语义，busybox 会因此走错分支。
+ * @note `readv` 共用它，语义只有一份。
+ */
 [[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -710,10 +874,10 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
 
     lib::u8 buf[kChunk]{};
     if (d.value().kind == 3) { return -21; }                           // -EISDIR
+    // fd 0 是"控制台输入"，而 v1 没有输入源，所以回 `0`（EOF）。
+    // 不能回 `-EBADF`：那会让 `read(0)` 变成"fd 没打开"这种非 Linux 语义，
+    // 也是 busybox 的 `rm -r` 在没有 tty 时静默取默认答案的原因之一。
     if (d.value().kind == proc::Fd_kind_console) {
-        /* ★ F6（t8）：fd 0 是"控制台输入"，而 v1 **没有输入源** ⇒ 回 `0`（EOF），
-         * 而不是旧行为的 `-EBADF`（那会让 `read(0)` 变成"fd 没打开"这种非 Linux 语义，
-         * 也是 busybox 的 `rm -r` 在没有 tty 时静默取默认答案的原因之一）。 */
         return 0;
     }
     if (d.value().kind == 2) {
@@ -723,16 +887,16 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
             return -9;
         }
         const lib::u64 n = (len < kChunk) ? len : kChunk;
-        /* 空且仍有活着的写端时等到有数据；写端全没了才是 EOF（POSIX）。
-         *
-         * 修前这里是"最多让出 20'000 次，到上界就按 EOF 返回 0"，慢生产者的输出因此被
-         * 静默丢掉（实测 `X=$(busybox sleep 1; echo abc)` 打出 `S4=[]`；系统调用层里写者
-         * 延后 40'000 次让出就收不到数据）。0 是 EOF 的意思，用它表示"还没等到"是把谎话
-         * 说成流结束。
-         *
-         * 现在：上界换成墙钟（30 秒），超时打一条日志并回 `-EAGAIN`（明确错误，不再回 0）。
-         * 判据顺序不变：先判"写端已关"就立刻回 0（僵尸写端不算活写端，见
-         * `channel_has_writer`），既不挂住也不误判。 */
+        // 空且仍有活着的写端时等到有数据；写端全没了才是 EOF（POSIX）。
+        //
+        // 曾经这里是"最多让出 20'000 次，到上界就按 EOF 返回 0"，慢生产者的输出因此被
+        // 静默丢掉（实测 `X=$(busybox sleep 1; echo abc)` 打出 `S4=[]`；系统调用层里写者
+        // 延后 40'000 次让出就收不到数据）。0 是 EOF 的意思，用它表示"还没等到"
+        // 就是把谎话说成流结束。
+        //
+        // 所以上界换成墙钟（30 秒），超时打一条日志并回 `-EAGAIN`（明确错误，不再回 0）。
+        // 判据顺序不变：先探一次读，再判"写端已关"就立刻回 0（僵尸写端不算活写端，
+        // 见 `channel_has_writer`），既不挂住也不误判。
         const lib::u64 deadline = arch::read_time() + kChannel_read_wait_ticks;
         for (;;) {
             const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
@@ -742,9 +906,11 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
                 arch::copy_to_user(uva, buf, r.value());
                 return static_cast<lib::i64>(r.value());
             }
+            // 顺序要紧：先判写端是否已关，再判超时。反过来的话，写端刚关的那一瞬间
+            // 会被当成超时而回 EAGAIN，读循环就永远收不到 EOF。
             if (!channel_has_writer(me, fd, d.value().object)) { return 0; }   // 真 EOF
             if (arch::read_time() >= deadline) {
-                lib::kprintf("[m0] read: 通道读等待超时（写端仍活着、%u 秒无数据）⇒ -EAGAIN，"
+                lib::kprintf("[m0] read: 通道读等待超时（写端仍活着、%u 秒无数据）则 -EAGAIN，"
                              "不当作 EOF（fd=%u ch=%u）\n",
                              static_cast<unsigned long>(kChannel_read_wait_secs),
                              static_cast<unsigned long>(fd),
@@ -760,12 +926,15 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
                                        lib::GAll.mask)) {
         return -9;
     }
-    /* ★ F3（t8）：偏移的**真正宿主**是打开文件描述。`dup` 出来的 fd 与原来那个
-     * 共享同一个 `ofd` ⇒ 在任一边 `read`/`lseek` 都会移动另一个 fd 看到的偏移（POSIX）。
-     * `ofd == 0` 时退回 fd 的私有偏移（SCM_RIGHTS 传进来的 fd、或表满的降级路径）。 */
+    // 偏移的真正宿主是打开文件描述（ofd）。`dup` 出来的 fd 与原来那个共享同一个
+    // `ofd`，所以在任一边 `read`/`lseek` 都会移动另一个 fd 看到的偏移（POSIX）。
+    // `ofd == 0` 时退回 fd 的私有偏移：那是 SCM_RIGHTS 传进来的 fd，
+    // 或"ofd 表满"时的降级路径，两者都不共享偏移。
     const auto ofd = proc::ofd_get(me, d.value().ofd);
     const lib::u64 start = ofd.has_value() ? ofd.value().offset : d.value().offset;
 
+    // 读循环与写循环同构：中途失败但已经读到东西就是短读，按 POSIX 返回累计值；
+    // 一次都没读到才把 `-EIO` 透出去。`r == 0` 是 EOF，读循环在这里正常结束。
     lib::u64 done = 0;
     while (done < len) {
         const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
@@ -793,10 +962,20 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
 
 /* ---- 路径解析的小工具（只做字符串，不做授权）----
  *
- * 授权在 `openat` 里按目录能力判定，这里只负责把用户给的一串字节变成
- * "一个规范化的绝对路径"，再拆成父目录与最后一段。 */
+ * 授权按目录能力判定，在各自的调用点（`openat`/`resolve_path`）里做；
+ * 这一组只负责把用户给的一串字节变成"一个规范化的绝对路径"，再拆成父目录与最后一段。 */
 
-/* 把 `src` 规范化进 `dst`：去掉结尾的斜杠（根除外）。 */
+/**
+ * @brief 把 `src` 规范化进 `dst`：去掉结尾的斜杠。
+ *
+ * @param[in]  src 输入路径。
+ * @param[out] dst 输出缓冲。
+ * @param[in]  cap `dst` 的容量。
+ * @return 装得下返回 `true`；空串或超容量返回 `false`。
+ *
+ * @note 根路径 `/` 是例外，不被削成空串 —— 削掉之后它就变成一个非法路径了。
+ *       父目录与文件名的比较全靠这个不变式（`/` 与 `/` 相等）。
+ */
 [[nodiscard]] bool path_norm(const char* src, char* dst, lib::usize cap) noexcept
 {
     lib::usize n = 0;
@@ -808,7 +987,18 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     return true;
 }
 
-/* 把 `rel` 接到目录 `dir` 之后；`rel` 是绝对路径时直接规范化它。 */
+/**
+ * @brief 把 `rel` 接到目录 `dir` 之后；`rel` 是绝对路径时直接规范化它。
+ *
+ * @param[in]  dir 起始目录（已规范化的绝对路径）。
+ * @param[in]  rel 相对路径或绝对路径。
+ * @param[out] dst 输出缓冲。
+ * @param[in]  cap `dst` 的容量。
+ * @return 装得下返回 `true`；超容量返回 `false`（调用点回 `-ENAMETOOLONG`）。
+ *
+ * @note 结果统一再走一次 `path_norm`（原地去尾斜杠），所以"`/d1/` + `f`"与
+ *       "`/d1` + `f`"得到同一个路径 —— 否则同一份目录能力会因为写法的不同而分叉。
+ */
 [[nodiscard]] bool path_join(const char* dir, const char* rel, char* dst, lib::usize cap) noexcept
 {
     if (rel[0] == '/') { return path_norm(rel, dst, cap); }
@@ -818,6 +1008,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     while (d > 1 && dir[d - 1] == '/') { --d; }
 
     lib::usize w = 0;
+    // 起始目录是根时不要再写那个 `/`（否则得到 `//x`，与 `/x` 是两个字符串）。
     if (!(d == 1 && dir[0] == '/')) {
         for (lib::usize i = 0; i < d; ++i) { if (w + 1 >= cap) { return false; } dst[w++] = dir[i]; }
     }
@@ -831,7 +1022,18 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     return path_norm(dst, dst, cap);
 }
 
-/* 拆出父目录与最后一段。`abs` 必须是规范化的绝对路径；`/` 的父与最后一段都是它自己。 */
+/**
+ * @brief 拆出父目录与最后一段。
+ *
+ * @param[in]  abs   必须是规范化的绝对路径。
+ * @param[out] parent 父目录。
+ * @param[in]  pcap   `parent` 的容量。
+ * @param[out] base  最后一段。
+ * @param[in]  bcap   `base` 的容量。
+ * @return 成功返回 `true`；不是绝对路径或缓冲不够返回 `false`。
+ *
+ * @note `/` 的父与最后一段都是它自己（这样"在根里创建/删除"不需要一条特例路径）。
+ */
 [[nodiscard]] bool path_split(const char* abs, char* parent, lib::usize pcap,
                               char* base, lib::usize bcap) noexcept
 {
@@ -858,7 +1060,16 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     return true;
 }
 
-/* 目录路径对应的目录号（与 `dir_path` 的枚举口径一致）。 */
+/**
+ * @brief 目录路径对应的目录号。
+ *
+ * @param[in]  path 规范化的绝对目录路径。
+ * @param[out] out  目录号（`fs::dir_path` 的枚举下标）。
+ * @return 找到返回 `true`，否则 `false`（调用点回 `-ENOENT`）。
+ *
+ * @note 枚举口径必须与 `dir_path` 一致 —— 目录号是下标，
+ *       对不上就会把 fd 指向另一个目录，而且看起来完全合法。
+ */
 [[nodiscard]] bool dir_id_of(const char* path, lib::u64* out) noexcept
 {
     char d[fs::Cpio_max_name]{};
@@ -868,12 +1079,20 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     return false;
 }
 
-/* `chdir` 落地的当前工作目录，写进调用者给的缓冲并返回它。
+/**
+ * @brief 取当前工作目录（`chdir` 落地的那个），写进调用者给的缓冲并返回它。
  *
- * 有意不返回"指向 `Snapshot` 内部的指针"：`proc::get` 是按值返回的，
- * 那个临时量在本函数一返回就没了，指针会变成悬垂（旧版本正是这样写的，
- * 只是那几字节恰好还没被覆盖）。`noinline` 还有第二个理由：它内部那份
- * `Optional<Snapshot>` 有近 1 KiB，内联进 `on_user_ecall` 会直接顶爆帧上限。 */
+ * @param[in]  me  进程 pid。
+ * @param[out] out 调用者的缓冲。
+ * @param[in]  cap `out` 的容量。
+ * @return 永远是 `out` 本身（方便直接当参数用）。
+ *
+ * @post `out` 是一个以 NUL 结尾的绝对路径。
+ * @note 有意不返回"指向 `Snapshot` 内部的指针"：`proc::get` 是按值返回的，
+ *       那个临时量在本函数一返回就没了，指针会变成悬垂。
+ * @note `noinline` 的第二个理由：它内部那份 `Optional<Snapshot>` 有近 1 KiB，
+ *       内联进 `on_user_ecall` 会直接顶爆 `-Wframe-larger-than` 的帧上限。
+ */
 [[nodiscard, gnu::noinline]] const char* cwd_into(proc::Pid me, char* out,
                                                    lib::usize cap) noexcept
 {
@@ -884,32 +1103,42 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     return out;
 }
 
-/* 一次路径解析的全部结果（解析 + 该有的权利）。
+/**
+ * @brief 一次路径解析的全部结果（解析 + 该有的权利）。
  *
- * 抽出它是因为"从哪个目录开始解析"与"用谁的能力去授权"这两件事在
- * `openat`/`mkdirat`/`unlinkat`/`renameat2`/`utimensat` 里必须一字不差 ——
- * 各处各写一遍，迟早出现"能 open 但不能 mkdir"这类说不清的差。
- *
- * 授权口径（`Dir` 的派生基线）：从根能力出发的同一个目录里，权利照原样；一旦
- * 跨进子目录（或者起点本身就是子目录，例如 `chdir` 之后的相对路径），拿到的只是
- * 派生的目录能力（`Lookup`+`Read`） 在那里创建/改写会被拒。
- * `err` 非 0 表示失败，值是负 errno。 */
+ * @note 抽出它，是因为"从哪个目录开始解析"与"用谁的能力去授权"这两件事在
+ *       打开、创建目录、删除、改名、改时间戳这几个入口里必须一字不差 ——
+ *       各处各写一遍，迟早出现"能 open 但不能 mkdir"这类说不清的差。
+ * @note 授权口径（目录能力的派生基线）：从根能力出发，在同一个目录里权利照原样；
+ *       一旦跨进子目录（或者起点本身就是子目录，例如 `chdir` 之后的相对路径），
+ *       拿到的只是派生的目录能力（`Lookup` + `Read`），在那里创建/改写会被拒。
+ */
 struct Path_res {
-    char       full[fs::Cpio_max_name]{};
-    char       parent[fs::Cpio_max_name]{};
-    char       base[fs::Cpio_max_name]{};
-    lib::Slot_id parent_cap{};
-    bool       lookup  = false;
-    bool       write   = false;
-    bool       create  = false;
-    bool       unlink  = false;
-    bool       rn_src  = false;
-    bool       rn_tgt  = false;
-    lib::i64   err     = 0;
+    char       full[fs::Cpio_max_name]{};   // 规范化后的绝对路径
+    char       parent[fs::Cpio_max_name]{}; // 父目录
+    char       base[fs::Cpio_max_name]{};   // 最后一段
+    lib::Slot_id parent_cap{};   // 给父目录授权用的能力槽位
+    bool       lookup  = false;  // 父目录上有 Lookup
+    bool       write   = false;  // 父目录上有 Write（且没跨目录降级）
+    bool       create  = false;  // 父目录上有 Create（同上）
+    bool       unlink  = false;  // 父目录上有 Unlink（同上）
+    bool       rn_src  = false;  // 父目录上有 RenameSource（同上）
+    bool       rn_tgt  = false;  // 父目录上有 RenameTarget（同上）
+    lib::i64   err     = 0;      // 非 0 表示失败，值是负 errno
 };
 
-/* 解析 `dirfd` + `rel` 到父目录，并把父目录上那几项权利算出来。
- * 返回 false 表示失败（`out.err` 是负 errno）。 */
+/**
+ * @brief 解析 `dirfd` + `rel` 到父目录，并把父目录上那几项权利算出来。
+ *
+ * @param[in]  me    调用者 pid。
+ * @param[in]  dirfd 起始目录（`AT_FDCWD` 或一个目录 fd）；`rel` 是绝对路径时被忽略。
+ * @param[in]  rel   用户给的相对（或绝对）路径。
+ * @param[out] out   解析结果与权利。
+ * @return 成功返回 `true`；失败返回 `false`，此时 `out.err` 是负 errno。
+ *
+ * @pre  `rel` 已经在调用方那边从用户内存拷进内核（本函数不再读用户内存）。
+ * @post 成功时 `out.full` 是规范化的绝对路径，`out.base` 是最后一段。
+ */
 [[nodiscard, gnu::noinline]] bool resolve_path(proc::Pid me, lib::u64 dirfd,
                                                const char* rel, Path_res& out) noexcept
 {
@@ -922,8 +1151,9 @@ struct Path_res {
     if (dirfd == static_cast<lib::u64>(-100) || rel[0] == '/') {          // AT_FDCWD 或绝对路径
         base_dir[0] = '/'; base_dir[1] = 0;
         if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-        /* 相对路径从当前工作目录开始。它不在根上时按派生口径授权 ——
-         * 与"直接写绝对路径 `/d1/f`"的判定必须一致，否则 `cd` 就成了一条提权路。 */
+        // 相对路径从当前工作目录开始。它不在根上时按派生口径授权 ——
+        // 与"直接写绝对路径 `/d1/f`"的判定必须一致，否则 `cd` 就成了一条提权路：
+        // 先 `cd /d1`，再用裸文件名，就能绕开 `/d1/f` 上本该有的拒绝。
         if (rel[0] != '/') {
             char cbuf[fs::Cpio_max_name]{};
             const char* c = cwd_into(me, cbuf, sizeof(cbuf));
@@ -947,7 +1177,9 @@ struct Path_res {
                     out.base, sizeof(out.base))) { out.err = -36; return false; }
     if (!fs::is_dir(out.parent)) { out.err = -2; return false; }                   // -ENOENT
 
-    /* ---- 2. 用父目录的能力去授权 ---- */
+    /* ---- 2. 用父目录的能力去授权 ----
+     * 为什么是父目录而不是目标：创建/删除/改名改的都是"目录里的一项"，
+     * 所以权利落在父目录上。目标本身只被读（`lookup`）。 */
     auto& sp = proc::space_of(me);
     const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
         return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), lib::GAll.mask);
@@ -956,6 +1188,10 @@ struct Path_res {
     const bool parent_root = str_eq(out.parent, "/");
     lib::Slot_id parent_cap = dir_cap;
     bool derived = base_derived;
+    // 父目录与起点不同 则 路径跨了一层。跨层之后只剩派生能力（`Lookup`+`Read`），
+    // 所以下面那些需要写权利的动作一律被否掉 —— 这就是"读子目录里的文件可以、
+    // 在子目录里创建或改写不可以"的落点。唯一的例外是"父目录是根、起点也没走偏"：
+    // 那时父目录就是根能力本身，权利照原样。
     if (!same_dir) {
         if (parent_root && snap.has_value() && !base_derived) {
             parent_cap = snap.value().root_dir_cap;
@@ -973,11 +1209,24 @@ struct Path_res {
     return true;
 }
 
-/* 铸造一个能力并把它装进一个最小可用的 fd。返回 0 表示失败。
+/**
+ * @brief 铸造一个能力并把它装进一个最小可用的 fd（下标从 3 起）。
  *
- * 失败路径必须是"什么都不留下"：能力表的槽位在任一后续步骤失败时都归还，
- * 否则反复失败的 `openat` 会把能力表耗光（那就是一条能把进程表拖死的泄漏）。
- * `use_ofd` 为真时分配打开文件描述（`dup` 之后偏移才按 POSIX 共享）。 */
+ * @note 模板参数 `T` 是能力对象的类型（`fs::File_obj` / `fs::Dir_obj` 等）。
+ * @note 模板参数 `S` 是铸造时的权利上界（编译期常量，见能力模型的 `Cap` 形态）。
+ * @param[in] me          进程 pid。
+ * @param[in] kind        fd 的后端种类（文件 / 目录 / 通道）。
+ * @param[in] object      后端对象标识（文件条目号 / 目录号 / 通道号）。
+ * @param[in] cloexec     初始的 `FD_CLOEXEC` 位。
+ * @param[in] init_offset 初始偏移（`O_APPEND` 时是文件当前大小）。
+ * @param[in] use_ofd     为真时同时分配打开文件描述（`dup` 之后偏移才按 POSIX 共享）。
+ * @return 新的 fd（0/1/2 之外的最小可用值）；失败返回 `0`。
+ *
+ * @post 失败时什么都不留下：能力表的槽位在任一后续步骤失败时都归还，
+ *       否则反复失败的 `openat` 会把能力表耗光（那就是一条能把进程表拖死的泄漏）。
+ * @note 0/1/2 有意留给标准流：`dup3` 之外没有任何路径自动占用它们，
+ *       所以"重定向到 fd 1"永远是显式动作。
+ */
 template <class T, auto S>
 [[nodiscard]] lib::u64 install_fd(proc::Pid me, lib::u8 kind, lib::u64 object, bool cloexec,
                                   lib::u64 init_offset, bool use_ofd) noexcept
@@ -991,8 +1240,10 @@ template <class T, auto S>
         const auto d = proc::fd_get(me, k);
         if (d.has_value() && !d.value().used) { fd = k; break; }
     }
-    if (fd == 0) { (void)sp.release(minted.value().id()); return 0; }
+    if (fd == 0) { (void)sp.release(minted.value().id()); return 0; }   // fd 表满：归还刚铸的能力
 
+    // 先全部装好 `File_desc` 再一次性 `fd_set`：中途失败就归还能力与 ofd，
+    // 不让"半个表项"在 fd 表里存活 —— 那会让 close_fd 释放一个没配过对的能力。
     proc::File_desc nd{};
     nd.used    = true;
     nd.kind    = kind;
@@ -1011,30 +1262,46 @@ template <class T, auto S>
     return fd;
 }
 
-/* ★ t13/G2：`File_desc` 有没有**后端能力**？控制台（`kind == 4`）没有 —— 它由内核自带，
- * 不是能力空间里的槽位。凡是 `release`/`duplicate_slot`/`usable_raw` 之前都必须先问这一句，
- * 否则会拿空的 `Slot_id{0,0}` 去动能力表的**第 0 号槽位**（那是个真实槽位）。 */
+/**
+ * @brief 这个 `File_desc` 有没有后端能力？
+ *
+ * @param[in] d 要查的 fd 表项。
+ * @return 文件/通道/目录返回 `true`；控制台返回 `false`。
+ *
+ * @warning 控制台由内核自带，不是能力空间里的槽位。凡是 `release`/`duplicate_slot`/
+ *          `usable_raw` 之前都必须先问这一句，否则会拿空的 `Slot_id{0,0}` 去动能力表的
+ *          第 0 号槽位 —— 那是一个真实存在的槽位，动它就是在破坏别人持有的能力。
+ */
 [[nodiscard]] bool fd_has_cap(proc::File_desc const& d) noexcept
 {
     return d.kind == proc::Fd_kind_file || d.kind == proc::Fd_kind_channel
         || d.kind == proc::Fd_kind_dir;
 }
 
-/* ★ t13/G1：关闭一个 fd 的**统一收尾** —— 能力、通道引用计数、打开文件描述（ofd）三件事。
- * `close`、`dup3` 覆盖目标、`execve` 的 `FD_CLOEXEC` 三处共用它：t10 的 `dup3` 正是漏了
- * 第三件（ofd）⇒ 反复覆盖会耗光 `Max_ofds=32` 并让 `dup` 静默失去 POSIX 共享语义。 */
+/**
+ * @brief 关闭一个 fd 的统一收尾：能力、通道引用计数、打开文件描述（ofd）三件事。
+ *
+ * @param[in] me 进程 pid。
+ * @param[in] fd 要关闭的 fd（表里没有就什么都不做）。
+ *
+ * @post fd 表项被清成"没用"（`used = false`），三样引用各减一，最后一个是引用者的
+ *       资源被回收。
+ * @note `close`、`dup3` 覆盖目标、`execve` 的 `FD_CLOEXEC` 三处共用它。
+ *       只做前两件（漏掉 ofd）会导致反复覆盖耗光 `Max_ofds`，
+ *       并让 `dup` 静默失去 POSIX 的共享偏移语义。
+ */
 void close_fd(proc::Pid me, lib::u64 fd) noexcept
 {
     const auto d = proc::fd_get(me, fd);
     if (!d.has_value() || !d.value().used) { return; }
     if (fd_has_cap(d.value())) { (void)proc::space_of(me).release(d.value().cap); }
 
-    /* 若是管道/套接字端，且**没有别的 fd** 还指着同一个通道，就回收通道。 */
+    /* 若是管道/套接字端，且没有别的 fd 还指着同一个通道，就回收通道。 */
     if (d.value().kind == proc::Fd_kind_channel) {
         const lib::u64 ch = d.value().object;
-        /* 引用计数必须跨进程看：管道的两端常常分处两个进程（shell 的管道
-         * 就是这样），只看本进程的 fd 表会在 shell 关掉自己那一份时把整条通道
-         * 回收掉，另一端的 read/write 随即拿到 EIO。 */
+        // 引用计数必须跨进程看：管道的两端常常分处两个进程（shell 的管道就是这样），
+        // 只看本进程的 fd 表会在 shell 关掉自己那一份时把整条通道回收掉，
+        // 另一端的 read/write 随即拿到 EIO —— 表现为"管道偶尔断在中间"。
         bool still = false;
         for (lib::u64 p = 1; p <= proc::Max_procs && !still; ++p) {
             const auto pid = static_cast<proc::Pid>(p);
@@ -1047,7 +1314,8 @@ void close_fd(proc::Pid me, lib::u64 fd) noexcept
         }
         if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
     }
-    /* 打开文件描述：最后一个引用者消失时回收 */
+    // 打开文件描述：只在最后一个引用者消失时才回收。
+    // 早了会让 `dup` 出来的另一个 fd 失去共享偏移；晚了就是泄漏槽位。
     if (d.value().ofd != 0) {
         bool still = false;
         for (lib::u64 k = 0; k < proc::Max_fds && !still; ++k) {
@@ -1060,8 +1328,15 @@ void close_fd(proc::Pid me, lib::u64 fd) noexcept
     proc::fd_set(me, fd, proc::File_desc{});          // used = false
 }
 
-/* ★ t13/G5：`execve` 兑现 `FD_CLOEXEC`（POSIX）。**只在 exec_into 成功之后**调用 ——
- * 失败的 execve 不能关掉任何 fd（Linux 也是这么定义的）。 */
+/**
+ * @brief `execve` 兑现 `FD_CLOEXEC`（POSIX）。
+ *
+ * @param[in] me 进程 pid。
+ *
+ * @warning 只在 `exec_into` 成功之后调用 —— 失败的 `execve` 不能关掉任何 fd
+ *          （Linux 也是这么定义的）。调用顺序错了，一次失败的 exec 就会把
+ *          调用者的 fd 全带走。
+ */
 void close_cloexec_fds(proc::Pid me) noexcept
 {
     for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
@@ -1070,11 +1345,16 @@ void close_cloexec_fds(proc::Pid me) noexcept
     }
 }
 
-/* 把一个进程的 fd 全部收掉（`exit` 与 `reap` 共用）。
- * 作用不只是"释放 fd 槽位"：通道的回收只挂在 `close` 这一条路径上，
- * 而退出/被杀的进程不会再自己 `close`。少了这一步，一个持有管道端的子进程死掉
- * 就等于永久吃掉一个通道槽位（`channel_others_refer` 看的是 fd 表，
- * 不看进程是否还活着 —— 见 `channel_has_writer` 里"僵尸写端不算活写端"的口径）。 */
+/**
+ * @brief 把一个进程的 fd 全部收掉（`exit` 与 `reap` 共用）。
+ *
+ * @param[in] me 进程 pid。
+ *
+ * @note 作用不只是"释放 fd 槽位"：通道的回收只挂在 `close` 这一条路径上，
+ *       而退出/被杀的进程不会再自己 `close`。少了这一步，一个持有管道端的子进程
+ *       死掉就等于永久吃掉一个通道槽位 —— 通道的引用查询看的是 fd 表，
+ *       不看进程是否还活着（见 `channel_has_writer` 里"僵尸写端不算活写端"的口径）。
+ */
 void release_all_fds(proc::Pid me) noexcept
 {
     for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
@@ -1083,7 +1363,16 @@ void release_all_fds(proc::Pid me) noexcept
     }
 }
 
-/* 找一个**最小可用**的 fd（`from` 起）。0 表示没有空位。 */
+/**
+ * @brief 找一个最小可用的 fd（从 `from` 起）。
+ *
+ * @param[in] me   进程 pid。
+ * @param[in] from 起始下标（`dup` 传 3，`F_DUPFD` 传调用者给的下界）。
+ * @return 可用的 fd；没有空位返回 `0`。
+ *
+ * @note "最小可用"是 POSIX 的可判别要求（`dup` 的返回值必须是当前最小空闲 fd），
+ *       也是 shell 保存/恢复 fd 时能对上号的前提。
+ */
 [[nodiscard]] lib::u64 alloc_fd(proc::Pid me, lib::u64 from) noexcept
 {
     for (lib::u64 k = from; k < proc::Max_fds; ++k) {
@@ -1093,9 +1382,22 @@ void release_all_fds(proc::Pid me) noexcept
     return 0;
 }
 
-/* `struct stat`（asm-generic/riscv64 的布局）——`fstat` 与 `newfstatat` 共用。
- * 偏移依据：dev@0 ino@8 mode@16 nlink@20 uid@24 gid@28 rdev@32 pad@40
- *           size@48 blksize@56 pad2@60 blocks@64 atime@72 mtime@88 ctime@104 */
+/**
+ * @brief 填一份 `struct stat`（asm-generic/riscv64 的布局），`fstat` 与 `newfstatat` 共用。
+ *
+ * @param[out] st        128 字节的输出缓冲（用户内存的内核侧镜像）。
+ * @param[in]  ino       对象标识。
+ * @param[in]  mode      类型与权限位。
+ * @param[in]  nlink     链接数。
+ * @param[in]  size      大小。
+ * @param[in]  mtime_sec 修改时间（秒）。
+ *
+ * @note 偏移依据（不许改）：dev@0 ino@8 mode@16 nlink@20 uid@24 gid@28 rdev@32
+ *       pad@40 size@48 blksize@56 pad2@60 blocks@64
+ *       atime@72 mtime@88 ctime@104。
+ * @note 先把整块清零：未填的字段必须是 0 而不是上一批用户内存的残值 ——
+ *       那些字节会直接回给用户态。
+ */
 void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
                lib::u64 size, lib::u64 mtime_sec) noexcept
 {
@@ -1108,9 +1410,9 @@ void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
     wr_le64(st + 48, size);
     wr_le32(st + 56, 4096);                    // st_blksize
     wr_le64(st + 64, (size + 511) / 512);      // st_blocks
-    /* 三个时间戳取同一个值：本内核没有区分 atime/mtime/ctime 的语义，
-     * 但必须与"条目上记着的那个时间"一致 —— 否则 `utimensat` 就成了假成功
-     * （写进去、读不回来）。 */
+    // 三个时间戳取同一个值：本内核没有区分 atime/mtime/ctime 的语义，
+    // 但必须与"条目上记着的那个时间"一致 —— 否则 `utimensat` 就成了假成功
+    // （写进去、读不回来，症状与"写到 0"是同一种病）。
     const lib::u64 t = mtime_sec;
     for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, t); }   // atime/mtime/ctime（秒）
 }
@@ -1118,14 +1420,16 @@ void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
 constinit bool     g_exited = false;
 constinit lib::u64 g_exit_code = 0;
 
-/* 旧的 `user_range_ok(uva,len)`（P0-6 之前）只查"数值在用户窗口内"，
+/* 用户指针校验的历史口径（保留结论，防止回退）：
+ * 早期版本的 `user_range_ok(uva,len)` 只查"数值在用户窗口内"，
  * 于是 `read(fd, 0x4000_0000 以外的未映射地址, n)` 直接把内核写坏（U=0 的内核页
- * 本来就允许 S 模式访问，`SUM` 拦不住它）。它已被 `vm::user_ok(uva,len,write)` 取代：
- * **逐页查叶 PTE，要求 U=1**（写访问还要可写）。 */
+ * 本来就允许 S 模式访问，`SUM` 拦不住它）。
+ * 现在一律走 `vm::user_ok(uva,len,write)`：逐页查叶 PTE，要求 U=1，
+ * 写访问还要求可写。不要在任何新代码里退回窗口范围检查。 */
 
-/* ================= 本轮 第三波：目录面 / 页权限 / 线程信号的实现 =================
+/* ================= 目录面 / 页权限 / 线程信号的实现 =================
  *
- * 这六条没有内联进 `on_user_ecall` 的 `switch` —— 它们的局部量各有一个
+ * 这几条没有内联进 `on_user_ecall` 的 `switch` —— 它们的局部量各有一个
  * `Path_res`（三个 256 字节的路径缓冲），内联之后那一个函数的栈帧直接越过
  * `-Wframe-larger-than=4096`（实测 4784 B）。`switch` 的分支共享同一帧，
  * 所以"帧最大"由最大的那个分支决定；把它拆出来是唯一不靠调大限制的解法。 */
@@ -1168,7 +1472,7 @@ constinit lib::u64 g_exit_code = 0;
     const bool exists = str_eq(pr.full, "/") || fs::is_dir(pr.full)
                         || fs::archive_has(pr.full) || fs::overlay_lookup(pr.full, nullptr);
     if (exists) {
-        lib::kprintf("[m0] mkdirat: %s 已存在 ⇒ -EEXIST(-17)\n", pr.full);
+        lib::kprintf("[m0] mkdirat: %s 已存在 则 -EEXIST(-17)\n", pr.full);
         return -17;
     }
     if (!pr.create) { return -13; }                                          // -EACCES
@@ -1176,7 +1480,7 @@ constinit lib::u64 g_exit_code = 0;
     const auto made = fs::overlay_mkdir(pr.full, static_cast<lib::u32>(mode), now);
     if (!made.has_value()) {
         const lib::i64 code = (made.error() == fs::Fs_err::No_space) ? -28 : -5;   // -ENOSPC
-        lib::kprintf("[m0] mkdirat: %s 失败 err=%u ⇒ %d\n", pr.full,
+        lib::kprintf("[m0] mkdirat: %s 失败 err=%u 则 %d\n", pr.full,
                      static_cast<unsigned long>(static_cast<unsigned>(made.error())),
                      static_cast<long>(code));
         return code;
@@ -1189,7 +1493,7 @@ constinit lib::u64 g_exit_code = 0;
     char rel[fs::Cpio_max_name]{};
     if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }
     if (flags != 0) {
-        lib::kprintf("[m0] unlinkat: flags=0x%x 未支持（AT_REMOVEDIR=0x200）⇒ -EINVAL(-22)\n",
+        lib::kprintf("[m0] unlinkat: flags=0x%x 未支持（AT_REMOVEDIR=0x200）则 -EINVAL(-22)\n",
                      static_cast<unsigned long>(flags));
         return -22;
     }
@@ -1201,14 +1505,14 @@ constinit lib::u64 g_exit_code = 0;
     if (!ov.has_value()) {
         /* 归档条目删不掉：它在内核镜像里，改它就是改代码段。 */
         if (fs::archive_has(pr.full)) {
-            lib::kprintf("[m0] unlinkat: %s 在只读归档里 ⇒ -EROFS(-30)\n", pr.full);
+            lib::kprintf("[m0] unlinkat: %s 在只读归档里 则 -EROFS(-30)\n", pr.full);
             return -30;
         }
-        lib::kprintf("[m0] unlinkat: %s 不存在 ⇒ -ENOENT(-2)\n", pr.full);
+        lib::kprintf("[m0] unlinkat: %s 不存在 则 -ENOENT(-2)\n", pr.full);
         return -2;
     }
     if (!pr.unlink) {
-        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink ⇒ -EACCES(-13)\n", pr.full);
+        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink 则 -EACCES(-13)\n", pr.full);
         return -13;
     }
     const auto del = fs::overlay_unlink(pr.full);
@@ -1226,7 +1530,7 @@ constinit lib::u64 g_exit_code = 0;
         return -14;
     }
     if (flags != 0) {
-        lib::kprintf("[m0] renameat2: flags=0x%x 未支持 ⇒ -EINVAL(-22)\n",
+        lib::kprintf("[m0] renameat2: flags=0x%x 未支持 则 -EINVAL(-22)\n",
                      static_cast<unsigned long>(flags));
         return -22;
     }
@@ -1236,13 +1540,13 @@ constinit lib::u64 g_exit_code = 0;
     if (!resolve_path(me, newfd, rnew, pn)) { return pn.err; }
 
     if (!str_eq(po.parent, pn.parent)) {
-        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 ⇒ -EXDEV(-18)\n", po.full, pn.full);
+        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 则 -EXDEV(-18)\n", po.full, pn.full);
         return -18;
     }
     if (fs::is_dir(po.full)) { return -21; }                                 // -EISDIR
     if (!fs::overlay_open(po.full).has_value()) {
         if (fs::archive_has(po.full)) {
-            lib::kprintf("[m0] renameat2: %s 在只读归档里 ⇒ -EROFS(-30)\n", po.full);
+            lib::kprintf("[m0] renameat2: %s 在只读归档里 则 -EROFS(-30)\n", po.full);
             return -30;
         }
         return -2;                                                           // -ENOENT
@@ -1254,7 +1558,7 @@ constinit lib::u64 g_exit_code = 0;
     const auto mv = fs::overlay_rename(po.full, pn.full);
     if (!mv.has_value()) {
         const lib::i64 code = (mv.error() == fs::Fs_err::Exists) ? -17 : -5;
-        lib::kprintf("[m0] renameat2: %s -> %s 失败 err=%u ⇒ %d\n", po.full, pn.full,
+        lib::kprintf("[m0] renameat2: %s -> %s 失败 err=%u 则 %d\n", po.full, pn.full,
                      static_cast<unsigned long>(static_cast<unsigned>(mv.error())),
                      static_cast<long>(code));
         return code;
@@ -1326,7 +1630,7 @@ constinit lib::u64 g_exit_code = 0;
     auto ns = snap.value();
     const auto r = vm::brk_set(ns.as, new_brk);
     if (!r.has_value()) {
-        lib::kprintf("[m0] brk(0x%x) 失败 err=%u ⇒ 断点保持原值 0x%x\n",
+        lib::kprintf("[m0] brk(0x%x) 失败 err=%u 则 断点保持原值 0x%x\n",
                      static_cast<unsigned long>(new_brk),
                      static_cast<unsigned long>(static_cast<unsigned>(r.error())),
                      static_cast<unsigned long>(ns.as.brk));
@@ -1376,7 +1680,7 @@ constinit lib::u64 g_exit_code = 0;
     if (!r.has_value()) {
         /* 段里有一页没有映射  Linux 也回 ENOMEM（不是 EFAULT）。 */
         const lib::i64 code = (r.error() == vm::Map_err::Not_mapped) ? -12 : -22;
-        lib::kprintf("[m0] mprotect: 0x%x len=0x%x prot=0x%x 失败 err=%u ⇒ %d\n",
+        lib::kprintf("[m0] mprotect: 0x%x len=0x%x prot=0x%x 失败 err=%u 则 %d\n",
                      static_cast<unsigned long>(addr), static_cast<unsigned long>(plen),
                      static_cast<unsigned long>(prot),
                      static_cast<unsigned long>(static_cast<unsigned>(r.error())),
@@ -1438,7 +1742,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto span = fs::entry_span(e.value());
         if (!span.has_value()) { f.x[10] = static_cast<u64>(-8); break; }     // -ENOEXEC
 
-        /* ★ B1：真的把 `argv`/`envp` 读进来 —— 必须**趁现在**（旧地址空间还在）
+        /* B1：真的把 `argv`/`envp` 读进来 —— 必须趁现在（旧地址空间还在）
          *
          * `too_big` 覆盖两条静默截断（单条字符串超 `Arg_max_len`、条数超 `Max_args`）。
          * 修前两者都只表现为"多出来的部分不见了"，用户侧拿不到任何信号；这里按 Linux 回
@@ -1460,7 +1764,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
              * 两种越界的修法完全不同，而读日志的人看不到用户的那块内存。 */
             const bool mny = args_big ? args_many : envs_many;
             lib::kprintf("[m0] execve: %s 超限（%s）：已读 %u 条、条数上限 %u；单条上限 %u 字节"
-                         " ⇒ -E2BIG(-7)（不静默截断）\n",
+                         " 则 -E2BIG(-7)（不静默截断）\n",
                          args_big ? "argv" : "envp",
                          mny ? "条数太多" : "单条太长",
                          static_cast<unsigned long>(args_big ? args.count : envs.count),
@@ -1471,10 +1775,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
 
         if (!exec_into(span.value(), f, args, envs)) { f.x[10] = static_cast<u64>(-8); break; }
-        /* ★ t13/G5：execve **成功之后**兑现 `FD_CLOEXEC`（POSIX）。
-         * 失败路径不关任何 fd —— 与 Linux 一致。 */
+        // 兑现 `FD_CLOEXEC`（POSIX）：只在成功之后。
+        // 失败路径不关任何 fd —— 与 Linux 一致，否则一次失败的 exec 会带走调用者的 fd。
         close_cloexec_fds(proc::current());
-        /* 自解释日志（B3 §8.1）：哪条路径被 exec、进了哪个入口、argc 是多少。 */
+        // 自解释日志：哪条路径被 exec、进了哪个入口、argc 是多少。
         lib::kprintf("[m0] execve: pid=%u -> %s (entry=0x%x argc=%u)\n",
                      static_cast<unsigned long>(proc::current()), path,
                      static_cast<unsigned long>(f.sepc),
@@ -1483,14 +1787,14 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_write: {
-        /* a0 = fd、a1 = buf、a2 = count
-         * ★ P0-5：分块流式（不再有"256 字节上限 ⇒ EFAULT"的语义错误）
-         * ★ P0-6：整段 `vm::user_ok` 校验 */
+        // a0 = fd、a1 = buf、a2 = count。
+        // 分块流式（不再有"256 字节上限就回 EFAULT"的语义错误），
+        // 并且先做整段 `vm::user_ok` 校验；细节全在 `fd_write` 里。
         f.x[10] = static_cast<u64>(fd_write(proc::current(), a0, a1, a2));
         break;
     }
     case Nr_writev: {
-        /* writev(fd, iov, iovcnt) —— 逐项写，返回**累计**字节数（POSIX 允许短写） */
+        /* writev(fd, iov, iovcnt) —— 逐项写，返回累计字节数（POSIX 允许短写） */
         const auto me = proc::current();
         if (a2 > 8) { f.x[10] = static_cast<u64>(-22); break; }              // -EINVAL
         lib::i64 total = 0;
@@ -1531,7 +1835,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_mmap:
-        /* mmap(addr, len, prot, flags, fd, off) —— v1 只做**匿名**映射：
+        /* mmap(addr, len, prot, flags, fd, off) —— v1 只做匿名映射：
          * 其余参数一律忽略（没有文件映射、没有共享）。 */
         f.x[10] = static_cast<u64>(do_mmap(a1));
         break;
@@ -1544,8 +1848,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* clone(flags, stack, ptid, tls, ctid) —— v1 只接受 `clone(SIGCHLD, 0)`：
          * `flags` 一律忽略（无线程、无命名空间、无 `CLONE_VFORK`）。
          *
-         * ★ **fork 语义**：子进程从**同一个 `ecall` 之后**继续跑，但 `a0 = 0`。
-         *   所以复制的是**当前陷入帧**，只把 `x[10]` 改 0 ——
+         * fork 语义：子进程从同一个 `ecall` 之后继续跑，但 `a0 = 0`。
+         *   所以复制的是当前陷入帧，只把 `x[10]` 改 0 ——
          *   不能指向 ELF 入口（那会让子进程从程序开头重跑）。 */
         const auto me = proc::current();
         auto ms = proc::get(me);
@@ -1555,8 +1859,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
         auto s0 = ms.value();
 
-        /* 复制用户页（**含栈**）⇒ 子进程的栈已经是副本了，
-         * 不能再 `map_user_stack`：那会往同一个 `USER_STACK_BASE` 再映射一次，必然失败。 */
+        // 复制用户页（含栈），因此子进程的栈已经是副本了，不能再 `map_user_stack`：
+        // 那会往同一个 `USER_STACK_BASE` 再映射一次，必然失败（Already_mapped）。
         auto as = proc::copy_user_pages(s0.as);
         if (!as.has_value()) {
             lib::kprintf("[m0] clone: 复制用户页失败（frames_free=%u）\n",
@@ -1564,11 +1868,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = static_cast<u64>(-12); break;                          // -ENOMEM
         }
 
-        /* 子进程的 trap 栈：**`Trap_stack_pages` 页连续帧**，帧放在栈顶之下
+        /* 子进程的 trap 栈：`Trap_stack_pages` 页连续帧，帧放在栈顶之下
          * `sizeof(Trap_frame)` 字节。（1 页不够：execve 路径实测要 ≈5400 B，见 `proc.hpp`。） */
         const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
-    /* ★ 清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
-     *   会是**上一个使用者**的残值（防御性清零，代价 2 页）。 */
+    /* 清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
+     *   会是上一个使用者的残值（防御性清零，代价 2 页）。 */
     if (tstack.has_value()) {
         for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
             arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
@@ -1577,24 +1881,25 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (!tstack.has_value()) {
             lib::kprintf("[m0] clone: trap 栈分配失败（frames_free=%u）\n",
                          static_cast<unsigned long>(vm::frames_free()));
-            proc::free_user_pages(as.value());       // ★ 刚复制出来的地址空间不能泄漏
+            proc::free_user_pages(as.value());       // 刚复制出来的地址空间不能泄漏
             f.x[10] = static_cast<u64>(-12); break;
         }
         const u64 ttop     = proc::trap_stack_top(tstack.value());
         const u64 frame_va = ttop - sizeof(arch::Trap_frame);
 
-        /* 把**当前帧**整份抄到子进程的 trap 栈上，再把 `a0` 改成 0。
-         * ★ ADR-0020：抄的是 `sizeof(Trap_frame)` 字节（68 个字），**不再只抄 34 个字** ——
-         *   fork 必须**继承** FP 状态（POSIX），只抄到 `sstatus` 就会让子进程的
-         *   f0–f31 全是**它自己那块新帧的残值**。 */
+        // 把当前帧整份抄到子进程的 trap 栈上，再把 `a0` 改成 0。
+        // 抄的必须是 `sizeof(Trap_frame)` 字节（68 个字）而不是只抄到 `sstatus`：
+        // fork 要继承 FP 状态（POSIX），少抄那 34 个字会让子进程的 f0–f31
+        // 全是它自己那块新帧的残值。
+        // @see ADR-0020
         for (lib::u64 k = 0; k < sizeof(arch::Trap_frame) / 8; ++k) {
             arch::store_u64(frame_va + k * 8, arch::load_u64(s0.frame_va + k * 8));
         }
-        arch::store_u64(frame_va + 80, 0);              // a0 = 0 ⇒ 子进程从 clone 返回 0
-        /* ★★ **子进程必须从 `ecall` 的**下一条**指令恢复。**
+        arch::store_u64(frame_va + 80, 0);              // a0 = 0 则 子进程从 clone 返回 0
+        /* 子进程必须从 `ecall` 的下一条指令恢复。
          * 陷入时硬件把 `sepc` 设成 `ecall` 自己的地址；收尾的 `f.sepc += 4` 发生在
-         * 这次复制**之后**，所以父帧里的 `sepc` 还指向 `ecall`。
-         * 照抄的话子进程会**把 `clone` 再执行一遍** —— 症状就是"每个进程都在 fork"、
+         * 这次复制之后，所以父帧里的 `sepc` 还指向 `ecall`。
+         * 照抄的话子进程会把 `clone` 再执行一遍 —— 症状就是"每个进程都在 fork"、
          * 进程表被占满、所有进程都在同一个通道上发消息（M0-20 实测踩到）。 */
         arch::store_u64(frame_va + 256, f.sepc + 4);
 
@@ -1628,10 +1933,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
         const auto ent = sched::spawn(&user_entry_fn, "user");
         if (!ent.has_value()) {
-            /* ★★ **不能就这么 `break`**：子进程已经登记好了（pid 槽位、地址空间、
-             *   trap 栈、能力空间都建好了），直接返回会**永久**泄漏它们；
-             *   更糟的是 `has_children(me)` 恒为真 ⇒ 父进程的 `wait4` 会一直空转。
-             *   `abandon` 把这条路径上的东西全部收回来。 */
+            // 不能就这么 `break`：子进程已经登记好了（pid 槽位、地址空间、trap 栈、
+            // 能力空间都建好了），直接返回会永久泄漏它们；更糟的是
+            // 父进程永远看得见"还有子进程"，于是它的等待循环一直空转。
+            // `abandon` 把这条路径上的东西全部收回来。
             lib::kprintf("[m0] clone: sched::spawn 失败（在册 %u/%u，峰 %u）\n",
                          static_cast<unsigned long>(sched::entities_in_use()),
                          static_cast<unsigned long>(sched::Max_entities),
@@ -1641,10 +1946,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
         proc::bind(ent.value(), cpid);
 
-        /* ★ **fd 表随 fork 一起过去**（POSIX 语义）。
-         *   能力的继承已由 `inherit_caps` 做过，且**保持槽位下标**，
-         *   所以复制 fd 描述符就等于让子进程拿到了同样的视图。
-         *   —— 这里**不要求 `Transfer`**：那是 ADR-0012 的另一半（继承 = C2 途径 ①）。 */
+        // fd 表随 fork 一起过去（POSIX 语义）。
+        // 能力的继承已由 `inherit_caps` 做过，而且保持槽位下标，
+        // 所以复制 fd 描述符就等于让子进程拿到了同样的视图。
+        // 这里不要求 `Transfer`：它是跨主体传递的闸门，而"继承"走另一条途径。
+        // @see ADR-0012
         for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
             const auto d = proc::fd_get(me, k);
             if (d.has_value() && d.value().used) { proc::fd_set(cpid, k, d.value()); }
@@ -1718,7 +2024,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = static_cast<u64>(-36); break;                           // -ENAMETOOLONG
         }
 
-        /* ---- 2. 父目录必须存在；而且要用**父目录**的能力去授权 ---- */
+        /* ---- 2. 父目录必须存在；而且要用父目录的能力去授权 ---- */
         char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
         if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) {
             f.x[10] = static_cast<u64>(-36); break;
@@ -1731,7 +2037,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         };
 
         /* 路径每走一层就要那一层的能力。起点那份是调用者的（根能力或 dirfd 的能力）；
-         * 一旦跨进子目录，能拿到的只是**派生**出来的目录能力，按派生基线它只有
+         * 一旦跨进子目录，能拿到的只是派生出来的目录能力，按派生基线它只有
          * `Lookup` 与 `Read` —— 于是"读子目录里的文件"可以，"在子目录里创建或改写"
          * 不可以。这条正好是"未持 `Dir::Write` 时写既有文件回 EACCES"的落点。 */
         const bool same_dir    = str_eq(parent, base_dir);
@@ -1763,7 +2069,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
             if (target_is_dir) {
                 if (wr || want_trunc) { f.x[10] = static_cast<u64>(-21); break; }      // -EISDIR
-                /* 目录 fd 拿到的是**派生**的目录能力：派生基线只给 `Lookup` 与 `Read`，
+                /* 目录 fd 拿到的是派生的目录能力：派生基线只给 `Lookup` 与 `Read`，
                  * 于是拿这个 fd 去创建或改写子项会被拒 —— 那正是模型在工作。 */
                 lib::u64 did = 0;
                 if (!dir_id_of(full, &did)) { f.x[10] = static_cast<u64>(-2); break; }
@@ -1832,7 +2138,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
     }
     case Nr_read: {
-        /* a0 = fd、a1 = buf、a2 = count（P0-5 分块 + P0-6 校验，见 `fd_read`） */
+        // a0 = fd、a1 = buf、a2 = count；分块流式与整段用户范围校验都在 `fd_read` 里。
         f.x[10] = static_cast<u64>(fd_read(proc::current(), a0, a1, a2));
         break;
     }
@@ -1852,7 +2158,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             }
         }
         if (fd_r == 0 || fd_w == 0) {
-            lib::kprintf("[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=%u）⇒ -EMFILE(-24)\n",
+            lib::kprintf("[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=%u）则 -EMFILE(-24)\n",
                          static_cast<unsigned long>(proc::Max_fds));
             f.x[10] = static_cast<u64>(-24); break;                              // -EMFILE
         }
@@ -1860,7 +2166,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto ends = ipc::create_pipe(proc::space_of(me));
         if (!ends.has_value()) { f.x[10] = static_cast<u64>(channel_full_errno("pipe2")); break; }
 
-        /* 读端 = `recv` 那一边；写端 = `send` 那一边（管道是**单向**通道） */
+        /* 读端 = `recv` 那一边；写端 = `send` 那一边（管道是单向通道） */
         proc::File_desc dr{};
         dr.used = true; dr.kind = 2; dr.cap = ends.value().recv.id();
         dr.object = ipc::channel_of_slot(proc::space_of(me), ends.value().recv.id());
@@ -1868,7 +2174,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
         proc::File_desc dw{};
         dw.used = true; dw.kind = 2; dw.cap = ends.value().send.id();
-        dw.object = dr.object;                       // 两端指向**同一个**通道
+        dw.object = dr.object;                       // 两端指向同一个通道
         proc::fd_set(me, fd_w, dw);
 
         const lib::u32 pair[2] = { static_cast<lib::u32>(fd_r), static_cast<lib::u32>(fd_w) };
@@ -1949,10 +2255,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                 if (!pd.has_value() || !pd.value().used) {
                     f.x[10] = static_cast<u64>(-9); break;                   // -EBADF
                 }
-                /* ★ G2：控制台没有能力对象 ⇒ 没有东西可传（不能拿空的 Slot_id 去复制槽位 0） */
+                // 控制台没有能力对象，所以没有东西可传：不能拿空的 `Slot_id` 去复制。
                 if (!fd_has_cap(pd.value())) { f.x[10] = static_cast<u64>(-9); break; }
-                /* **复制**一份再送 —— POSIX 的 `SCM_RIGHTS` 是复制语义
-                 *（发送方保留自己的 fd）。`ipc::send_at` 会消耗送出去的那一份。 */
+                // 复制一份再送：POSIX 的 `SCM_RIGHTS` 是复制语义（发送方保留自己的
+                // fd），而 `ipc::send_at` 会消耗送出去的那一份。
                 const auto copy = proc::space_of(me).duplicate_slot(pd.value().cap);
                 if (!copy.has_value()) { f.x[10] = static_cast<u64>(-9); break; }
                 msg.has_cap = true;
@@ -1991,12 +2297,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             lib::u8 tmp[16]{};
             wr_le64(tmp + 0, r.value().w0);
             wr_le64(tmp + 8, r.value().w1);
-            /* ★ P0-6：`iov[0].base` 也要校验（旧实现可写任意内核地址 16 字节） */
+            // `iov[0].base` 也要校验：不校验就等于让用户指定"内核往哪儿写 16 字节"。
             if (!vm::user_ok(rd_le64(iov + 0), 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
             arch::copy_to_user(rd_le64(iov + 0), tmp, 16);
         }
 
-        /* 收到能力 ⇒ 在**接收方**的 fd 表里装一个新 fd —— 这就是 fd 传递 */
+        // 收到能力就在接收方的 fd 表里装一个新 fd —— 这一步就是"fd 传递"的本体。
         if (r.value().has_cap && ctl_ptr != 0 && vm::user_ok(ctl_ptr, 20, true)) {
             lib::u64 fd = 0;
             for (lib::u64 k = 3; k < proc::Max_fds; ++k) {
@@ -2029,8 +2335,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = 0;
         break;
     case Nr_kill: {
-        /* kill(pid, sig) —— **过能力**。S5.3 第 647 行：
-         * "`pid` 只在该调用者已持有的 `Cap<Process>` 中解析；非子进程 → `ESRCH`" */
+        // kill(pid, sig) 也必须过能力：`pid` 只在该调用者已持有的
+        // `Cap<Process>` 里解析，非子进程一律回 `ESRCH`（不靠猜 pid 来授权）。
         const auto me = proc::current();
         const auto target = static_cast<proc::Pid>(a0);
         const auto sig = static_cast<lib::u32>(a1);
@@ -2049,7 +2355,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             if (!c.has_value()) { f.x[10] = static_cast<u64>(-3); break; }
             cap = c.value();
         }
-        /* ★ **运行期**检查：必须真的持有带 `Signal` 的 `Cap<Process>`（C1） */
+        // 运行期检查：必须在槽位层真的持有带 `Signal` 的 `Cap<Process>`
+        // （静态类型只给权利上界；跨主体传过之后，实际授予可能更窄）。
         if (!proc::space_of(me).usable_raw(cap, cap::Kind::Process,
                                            static_cast<lib::u16>(proc::Process_obj::R::Signal),
                                            lib::GAll.mask)) {
@@ -2067,10 +2374,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
          * 一共 24 字节。没有 `sa_restorer` —— 返回地址由内核的蹦床页给。
          *
          * 佐证（`riscv64-elf-objdump -d user/busybox`，`__libc_sigaction` @0xb9bbe）：
-         *   `lw a4,136(a5)`  读**用户态结构**的 sa_flags（136 = 8 + 128 的 sa_mask）
+         *   `lw a4,136(a5)`  读用户态结构的 sa_flags（136 = 8 + 128 的 sa_mask）
          *   `sd a3,0(sp)` / `sd a4,8(sp)` / memcpy(sp+16, a5+8, 8)   内核结构 24 B
          *   `li a3,8`        sigsetsize
-         * 旧实现按 `{handler@0, sa_mask@8, sa_flags@16, sa_restorer@24}` 读 
+         * 旧实现按 `{handler@0, sa_mask@8, sa_flags@16, sa_restorer@24}` 读
          * `sa_flags` 落在掩码中段、`sa_restorer` 是垃圾（handler 的偏移恰好相同，
          * 所以老的信号判据"碰巧过"）。 */
         const auto sig = static_cast<lib::u32>(a0);
@@ -2080,7 +2387,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* `sigsetsize` 必须是 sigset_t 的大小（实测 musl 传 8）。Linux 同样校验，
          * 不校验就等于接受任意布局的指针。 */
         if (a3 != 8) {
-            lib::kprintf("[m0] rt_sigaction: sigsetsize=%u != 8 ⇒ -EINVAL\n",
+            lib::kprintf("[m0] rt_sigaction: sigsetsize=%u != 8 则 -EINVAL\n",
                          static_cast<unsigned long>(a3));
             f.x[10] = static_cast<u64>(-22); break;                                     // -EINVAL
         }
@@ -2128,25 +2435,25 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_rt_sigreturn: {
-        /* ★ **信号返回的唯一路径**（S5.3 第 633 行原文）。
-         *   恢复的上下文**就是一个 `Trap_frame`**（`sizeof` = 544 字节，含 FP），
-         *   所以这里只是整份抄回去 —— 不需要任何地址换算，也没有第二套布局要维护。 */
+        // 信号返回的唯一路径。
+        // 恢复的上下文就是一个 `Trap_frame`（`sizeof` = 544 字节，含 FP），
+        // 所以这里只是整份抄回去 —— 不需要任何地址换算，也没有第二套布局要维护。
         lib::u8 ctx[sizeof(arch::Trap_frame)]{};
-        /* ★ P0-6：上下文指针来自**用户栈上的 `sp`**，先校验（否则用户可以指着内核内存
-         *   让内核替它把 544 字节"恢复"进寄存器）。 */
+        // 上下文指针来自用户栈上的 `sp`，必须先校验：不然用户可以指着内核内存，
+        // 让内核替它把那 544 字节"恢复"进寄存器。
         if (!vm::user_ok(f.x[2], sizeof(ctx), false)) { f.x[10] = static_cast<u64>(-14); break; }
-        arch::copy_from_user(ctx, f.x[2], sizeof(ctx));      // 从**用户栈**读
+        arch::copy_from_user(ctx, f.x[2], sizeof(ctx));      // 从用户栈读
         for (lib::u64 i = 0; i < 32; ++i) { f.x[i] = rd_le64(ctx + i * 8); }
         f.sepc    = rd_le64(ctx + 256);
-        /* ★ **净化 `sstatus`**（t1 审计 §六 的安全项）：只接受"回 U 模式"。
-         *   原样写回的话用户能把 SPP 置 1 ⇒ `sret` 落到 **S 模式** ⇒ 特权逃逸。
-         *   Linux 的 `restore_sigcontext` 同样重整 `mstatus`（只接受用户可见的位）。 */
+        // 净化 `sstatus`：只接受"回 U 模式"这一种结果。
+        // 原样写回的话用户能把 SPP 置 1，于是 `sret` 落到 S 模式，也就是特权逃逸。
+        // Linux 的 `restore_sigcontext` 同样重整 `mstatus`，只接受用户可见的位。
         {
-            /* ★ F10（t8 的纵深防御）：**白名单掩码**，不是"只清 SPP"。
-             *   旧写法 `ss & ~SPP` 会把用户写回的**任意** sstatus 位（例如 `SUM`）照单全收；
-             *   Linux 的 `restore_sigcontext` 只接受用户可见的那几位。这里承诺的子集：
-             *     SPIE(1<<5)、FS(3<<13)、SUM(1<<18)、MXR(1<<19)、UXL(3<<32)。
-             *   `SPP` **不在掩码里** ⇒ 恒为 0 ⇒ `sret` 必回 U 模式（特权逃逸的根因）。 */
+            // 纵深防御：这里是白名单掩码，不是"只清 SPP"。
+            // `ss & ~SPP` 那种写法会把用户写回的任意 sstatus 位（例如 `SUM`）
+            // 照单全收；Linux 的 `restore_sigcontext` 只接受用户可见的那几位。
+            // 这里承诺的子集：SPIE(1<<5)、FS(3<<13)、SUM(1<<18)、MXR(1<<19)、UXL(3<<32)。
+            // `SPP` 不在掩码里，恒为 0，因此 `sret` 必回 U 模式 —— 那是特权逃逸的根因。
             constexpr lib::u64 k_user_visible = (1ull << 5) | (3ull << 13) | (1ull << 18)
                                               | (1ull << 19) | (3ull << 32);
             lib::u64 ss = rd_le64(ctx + 264) & k_user_visible;
@@ -2154,10 +2461,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             ss |= (3ull << 13);                              // FS = Dirty（ADR-0020）
             f.sstatus = ss;
         }
-        /* ★ ADR-0020：FP 也属于"被保存/恢复的上下文"，跟着帧长一起搬。 */
+        // FP 也属于"被保存/恢复的上下文"，跟着帧长一起搬。
+        // @see ADR-0020
         for (lib::u64 i = 0; i < 32; ++i) { f.f[i] = rd_le64(ctx + 272 + i * 8); }
         f.fcsr = rd_le64(ctx + 528);
-        return;                                              // **不推进 sepc**
+        return;                                              // 不推进 sepc
     }
     case Nr_utimensat: {
         /* utimensat(dirfd, path, times[2], flags)。
@@ -2230,7 +2538,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                 if (!str_eq(parent, "/")) { f.x[10] = static_cast<u64>(-13); break; }
                 if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
             }
-            /* 改的是**既有对象**的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
+            /* 改的是既有对象的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
             if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
                                                static_cast<lib::u16>(fs::Dir_obj::R::Write),
                                                lib::GAll.mask)) {
@@ -2255,7 +2563,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_getdents64: {
-        /* getdents64(fd, buf, len) —— 目录项按 `linux_dirent64` 写出 */
+        /* 目录项读取：按 Linux 的 dirent 结构固定布局逐条写出，每条按 8 字节对齐。 */
+        // 每条按 8 字节对齐（内核与 libc 都按这个步长往后走）。
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used || d.value().kind != 3) {
@@ -2333,9 +2642,9 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_close: {
-        /* ★ V14：0/1/2 **也是合法 fd**（重定向靠 `dup3` 把文件/管道接上去，
-         *   接上去之后当然要能 `close`）。旧实现无条件拒绝 `a0 < 3`，于是一旦
-         *   重定向过 fd 1，就再也关不掉了 —— `b3` 的验收程序实测踩到这一条。 */
+        // 0/1/2 也是合法 fd：重定向靠 `dup3` 把文件/管道接上去，
+        // 接上去之后当然要能 `close`。无条件拒绝 `a0 < 3` 会让"重定向过 fd 1"
+        // 变成关不掉的状态 —— 验收程序实测踩到过这一条。
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used) {
@@ -2346,15 +2655,15 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_wait4: {
-        /* ★ F4（t8）：**必须读 a0(pid) 与 a2(options)**。旧实现两个都不读 ⇒
-         *   `wait4(9999)` 会返回别的子进程（实测回到 2）、`WNOHANG` 会阻塞。
-         * 语义（Linux）：
-         *   · `a0 > 0` ⇒ 只等那个 pid；不是自己的孩子 ⇒ `-ECHILD`；已经收过 ⇒ `-ECHILD`；
-         *   · `a0 == -1` 或 `0` ⇒ 任意子进程（v1 没有进程组，`0` 与 `-1` 等价）；
-         *   · `a0 < -1` ⇒ 进程组等待，v1 **不支持** ⇒ `-EINVAL`（不假装支持）；
-         *   · `a2 & WNOHANG(1)` ⇒ 有僵尸立刻收，没有立刻回 `0`（不阻塞）；
-         *     `WUNTRACED(2)`/`WCONTINUED(8)` v1 接受并忽略（我们从不停止/继续子进程，
-         *     语义上等价于"没有可报告的状态变化"）；其它位 ⇒ `-EINVAL`。 */
+        // 必须读第一个参数（pid）与第三个参数（options）：两个都不读的实现会让
+        // 带具体 pid 的等待
+        // 返回别的子进程、让 `WNOHANG` 阻塞。语义（Linux）：
+        //   · `a0 > 0`：只等那个 pid；不是自己的孩子回 `-ECHILD`；已经收过也回 `-ECHILD`；
+        //   · `a0 == -1` 或 `0`：任意子进程（v1 没有进程组，`0` 与 `-1` 等价）；
+        //   · `a0 < -1`：进程组等待，v1 不支持，回 `-EINVAL`（不假装支持）；
+        //   · `a2 & WNOHANG(1)`：有僵尸立刻收，没有立刻回 `0`（不阻塞）；
+        //     `WUNTRACED(2)`/`WCONTINUED(8)` v1 接受并忽略（我们从不停止/继续子进程，
+        //     语义上等价于"没有可报告的状态变化"）；其它位回 `-EINVAL`。
         const auto me = proc::current();
         const auto want = static_cast<lib::i64>(a0);
         const lib::u64 opts = a2;
@@ -2363,13 +2672,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
         const proc::Pid target = (want > 0) ? static_cast<proc::Pid>(want) : proc::No_pid;
         const bool nohang = (opts & 1ull) != 0;
-        /* ★ t11（t8 的 F4 requiredFix 的后半句）：`a2` 的**其它位要在日志里显式登记**，
-         *   而不只是代码注释。`WUNTRACED(2)`/`WCONTINUED(8)` 在 v1 不可能有可报告的
-         *   状态变化（我们从不停止/继续子进程）⇒ 接受并忽略是**语义等价**，
-         *   但它必须在日志里看得见，否则"未支持"与"没有变化"分不清。 */
+        // `a2` 的其它位要在日志里显式登记，而不只是写在代码注释里：
+        // `WUNTRACED(2)`/`WCONTINUED(8)` 在 v1 不可能有可报告的状态变化
+        // （我们从不停止/继续子进程），所以"接受并忽略"是语义等价 ——
+        // 但它必须在日志里看得见，否则"未支持"与"没有变化"就分不清了。
         if ((opts & (2ull | 8ull)) != 0) {
             lib::kprintf("[m0] wait4: options=0x%x（WUNTRACED/WCONTINUED：v1 从不停止子进程"
-                         " ⇒ 无可报告的状态变化，按等价语义处理）\n",
+                         " 则 无可报告的状态变化，按等价语义处理）\n",
                          static_cast<unsigned long>(opts));
         }
         if (target != proc::No_pid && proc::find_child(me, target) == proc::No_pid) {
@@ -2378,8 +2687,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         for (;;) {
             const auto z = proc::find_zombie_child(me, target);
             if (z.has_value()) {
-                /* ★ POSIX 的 wait 状态统一由 `exit_status_of` 给出：
-                 *   正常退出 ⇒ 码在 8..15 位；**被信号杀死 ⇒ 低 7 位是信号号**（WIFSIGNALED）。 */
+                /* POSIX 的 wait 状态统一由 `exit_status_of` 给出：
+                 *   正常退出 则 码在 8..15 位；被信号杀死 则 低 7 位是信号号（WIFSIGNALED）。 */
                 const u64 code = proc::exit_status_of(z.value());
                 if (a1 != 0) {
                     if (!vm::user_ok(a1, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }
@@ -2387,14 +2696,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                                             static_cast<lib::u8>((code >> 8) & 0xFF), 0, 0 };
                     arch::copy_to_user(a1, st, 4);
                 }
-                /* 收尸之前先把它的 fd 收掉：**被信号杀死**的进程走不到 `exit`
+                /* 收尸之前先把它的 fd 收掉：被信号杀死的进程走不到 `exit`
                  * 系统调用（它由 `deliver_signal` 直接 `sched::exit_current`），
                  * 于是它持有的管道端只能在这里回收。 */
                 release_all_fds(z.value());
                 proc::reap(z.value());
-                /* ★ F7（t8）：收尸之后**立刻**回收已死的执行体槽位 ——
-                 *   不然一个批次里 fork 超过 `Max_entities` 就开始失败
-                 *   （t8 实测容量探针卡在第 15 次）。 */
+                // 收尸之后立刻回收已死的执行体槽位：不然一个批次里 fork
+                // 超过 `Max_entities` 就开始失败（容量探针实测卡在第 15 次）。
                 {
                     const lib::usize freed = sched::reclaim_dead();
                     if (freed != 0) {
@@ -2409,12 +2717,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                 break;
             }
             if (!proc::has_children(me)) { f.x[10] = static_cast<u64>(-10); break; }  // -ECHILD
-            if (nohang) { f.x[10] = 0; break; }      // ★ F4：WNOHANG 不阻塞，无事回 0
+            if (nohang) { f.x[10] = 0; break; }      // F4：WNOHANG 不阻塞，无事回 0
             sched::yield();                         // v1 的"阻塞"：让出，稍后再看
         }
         break;
     }
-    /* ================= ★ V14/B3-1：由 busybox 的 ENOSYS 报告驱动补上的一批 ================= */
+    /* ================= 由 busybox 的 ENOSYS 报告驱动补上的一批系统调用 ================= */
 
     case Nr_getpid:
         f.x[10] = proc::current();
@@ -2428,7 +2736,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_set_tid_address:
-        /* ★ 返回**当前 tid**（不是 0）：musl 的 `__init_tp` 把返回值存进 TCB 的 `td->tid`，
+        /* 返回当前 tid（不是 0）：musl 的 `__init_tp` 把返回值存进 TCB 的 `td->tid`，
          *   随后 `raise()` 从 `tp-168` 读它再发 `tkill`。回 0 会让信号路径断掉。 */
         f.x[10] = proc::current();
         break;
@@ -2484,7 +2792,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const lib::u64 nfd = alloc_fd(me, 3);
         if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }        // -EMFILE
         auto nd = d.value();
-        if (fd_has_cap(d.value())) {              // ★ G2：控制台没有能力可复制
+        if (fd_has_cap(d.value())) {              // G2：控制台没有能力可复制
             const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
             if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
             nd.cap = copy.value();
@@ -2496,7 +2804,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_dup3: {
-        /* dup3(oldfd, newfd, flags)：可以**覆盖 0/1/2**（这就是重定向的实现基础） */
+        /* dup3(oldfd, newfd, flags)：可以覆盖 0/1/2（这就是重定向的实现基础） */
         const auto me = proc::current();
         if ((a2 & ~0x8'0000ull) != 0) { f.x[10] = static_cast<u64>(-22); break; }   // -EINVAL
         if (a0 == a1) { f.x[10] = static_cast<u64>(-22); break; }                    // -EINVAL
@@ -2527,7 +2835,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     case Nr_fcntl: {
         /* fcntl(fd, cmd, arg) —— v1 只做与 fd 生命周期有关的那几条（busybox 实测调用 23 次）：
          *   F_DUPFD(0) / F_GETFD(1) / F_SETFD(2) / F_GETFL(3) / F_SETFL(4)；
-         *   其余（F_GETLK/F_SETLK/F_SETLKW/F_GETOWN…）→ `-EINVAL`，不假装支持锁。 */
+         *   其余（F_GETLK/F_SETLK/F_SETLKW/F_GETOWN…）则 `-EINVAL`，不假装支持锁。 */
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
@@ -2591,7 +2899,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto sz = fs::size_of(d.value().object);
         const lib::u64 size = sz.has_value() ? sz.value() : 0;
         const auto off = static_cast<lib::i64>(a1);                                  // 有符号
-        /* ★ F3：`SEEK_CUR` 与结果的落点都必须用**共享的**打开文件描述 */
+        // `SEEK_CUR` 的基准与结果的落点都必须是共享的打开文件描述：
+        // 用 fd 的私有偏移会让 `dup` 出来的另一个 fd 看不到这次移动。
         const auto ofd = proc::ofd_get(me, d.value().ofd);
         const lib::u64 cur = ofd.has_value() ? ofd.value().offset : d.value().offset;
         lib::i64 base = 0;
@@ -2620,7 +2929,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     case Nr_fstat: {
         const auto me = proc::current();
         if (a1 == 0 || !vm::user_ok(a1, 128, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        const lib::u64 now = arch::read_time() / 10'000'000ull;      // 10 MHz ⇒ 秒
+        const lib::u64 now = arch::read_time() / 10'000'000ull;      // 10 MHz 则 秒
         lib::u8 st[128]{};
         const auto d = proc::fd_get(me, a0);
         if (d.has_value() && d.value().used) {
@@ -2636,8 +2945,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                 fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
             }
         } else {
-            /* ★ G2：0/1/2 现在有真表项（`Fd_kind_console`，走上面的 kind 分支）⇒
-             *   这里**不再**给 0/1/2 兜底；没表项就是 `-EBADF`（Linux 语义）。 */
+            /* G2：0/1/2 现在有真表项（`Fd_kind_console`，走上面的 kind 分支）则
+             *   这里不再给 0/1/2 兜底；没表项就是 `-EBADF`（Linux 语义）。 */
             f.x[10] = static_cast<u64>(-9);                          // -EBADF
             break;
         }
@@ -2647,10 +2956,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_ioctl: {
-        /* ★ B3 §6：**白名单**。没列入的一律 `-ENOTTY` 并**留日志** —— A3 是测量项，
+        /* B3 §6：白名单。没列入的一律 `-ENOTTY` 并留日志 —— A3 是测量项，
          *   日志里的 `req=` 就是"busybox 到底要什么"的一手答案。 */
         const auto me = proc::current();
-        /* ★ G2：**所有** fd（含 0/1/2）都必须有真表项 */
+        /* G2：所有 fd（含 0/1/2）都必须有真表项 */
         {
             const auto d = proc::fd_get(me, a0);
             if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
@@ -2709,10 +3018,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_nanosleep: {
-        /* ★ F8（t8）：`busybox sleep 1` 曾以 exit 0 结束且**根本没睡**（`nanosleep` → ENOSYS）。
-         *   这不是"范围外就可以不管"：`sleep` 被用作门禁/节拍时会**静默假通过**。
-         *   v1 的实现是"让出 + 看 `time` CSR"（10 MHz）：它真的等到墙上时间过去，
-         *   而且 `sched::yield()` 让时钟中断/别的进程照常跑（不是忙等独占 hart）。 */
+        // `busybox sleep 1` 曾以 exit 0 结束却根本没睡（`nanosleep` 回了 ENOSYS）。
+        // 这不是"范围外就可以不管"：`sleep` 被用作门禁或节拍时会静默假通过。
+        // v1 的实现是"让出 + 看 `time` CSR"（10 MHz）：它真的等到墙上时间过去，
+        // 而且 `sched::yield()` 让时钟中断与别的进程照常跑（不是忙等独占 hart）。
         if (a0 == 0 || !vm::user_ok(a0, 16, false)) { f.x[10] = static_cast<u64>(-14); break; }
         lib::u8 ts[16]{};
         arch::copy_from_user(ts, a0, sizeof(ts));
@@ -2720,10 +3029,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const lib::u64 nsec = rd_le64(ts + 8);
         /* 上限 1 小时 + nsec 合法域检查：挡住"回绕成 584 年"的输入 */
         if (nsec >= 1'000'000'000ull || sec > 3600ull) { f.x[10] = static_cast<u64>(-22); break; }
-        const lib::u64 ticks = sec * 10'000'000ull + nsec / 100ull;     // 10 MHz ⇒ 100 ns/tick
+        const lib::u64 ticks = sec * 10'000'000ull + nsec / 100ull;     // 10 MHz 则 100 ns/tick
         const lib::u64 until = arch::read_time() + ticks;
         while (arch::read_time() < until) { sched::yield(); }
-        /* 没睡满也回 0？——**不**：v1 不用信号打断睡眠，所以走到这里就是睡满了。
+        /* 没睡满也回 0？——不：v1 不用信号打断睡眠，所以走到这里就是睡满了。
          * `rem`（a1）只在被信号打断时才有意义，这里显式清零。 */
         if (a1 != 0 && vm::user_ok(a1, 16, true)) {
             const lib::u8 z[16]{};
@@ -2734,12 +3043,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_clock_gettime: {
-        /* A7：**没有 RTC**，所以只有一个时间源 —— `time` CSR（10 MHz）。
+        /* A7：没有 RTC，所以只有一个时间源 —— `time` CSR（10 MHz）。
          *   REALTIME 从 0 起（= 1970 纪元），MONOTONIC/BOOTTIME/RAW 同源。 */
         const lib::u64 c = a0;
         if (c != 0 && c != 1 && c != 4 && c != 7) { f.x[10] = static_cast<u64>(-22); break; }  // -EINVAL
         if (a1 == 0 || !vm::user_ok(a1, 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        const lib::u64 ns = arch::read_time() * 100ull;              // 10 MHz ⇒ 100 ns/tick
+        const lib::u64 ns = arch::read_time() * 100ull;              // 10 MHz 则 100 ns/tick
         lib::u8 ts[16]{};
         wr_le64(ts + 0, ns / 1'000'000'000ull);
         wr_le64(ts + 8, ns % 1'000'000'000ull);
@@ -2750,7 +3059,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
     case Nr_uname: {
         /* A7/§9 D3 的"合成视图"：libc 与 applet 用它做显示与分支判断。
-         * ⚠️ 明确标注：这是一份**合成的** utsname（v1 不是 Linux），
+         * ⚠️ 明确标注：这是一份合成的 utsname（v1 不是 Linux），
          *    `sysname` 取 "Linux" 是因为很多 applet 以它分支（与 `AT_UID=0` 同一类）。 */
         if (a0 == 0 || !vm::user_ok(a0, 390, true)) { f.x[10] = static_cast<u64>(-14); break; }
         lib::u8 u[390]{};
@@ -2765,7 +3074,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_prlimit64: {
-        /* prlimit64(pid, res, new, old)：v1 **只读查询**（`new != 0` ⇒ `-EPERM`，不假装能改） */
+        /* 资源上限查询：v1 只做只读，改上限的请求回 `-EPERM`（不假装能改）。 */
+        // `new != 0`（想改上限）回 `-EPERM` —— 不假装能改。
         if (a0 != 0 && a0 != static_cast<lib::u64>(proc::current())) {
             f.x[10] = static_cast<u64>(-3); break;                   // -ESRCH
         }
@@ -2789,7 +3099,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     /* ---- `Deny` 表（06-entry §3 的三态：Route / Deny / Unknown）----
-     * `-EPERM` 而不是 `ENOSYS`：这些调用**永远不会**在本内核里成立，
+     * `-EPERM` 而不是 `ENOSYS`：这些调用永远不会在本内核里成立，
      * 把它们混进 `ENOSYS` 统计会掩盖真缺口，也会让 busybox 走错分支
      * （"系统调用不存在" vs "权限不允许"）。 */
     case 53:   // fchmodat
@@ -2809,16 +3119,16 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_exit_group:
-        /* 单线程 ⇒ 与 `exit` 的语义完全相同（busybox 的 musl 出口走的是这条）。
-         * **必须紧挨着 `case Nr_exit:`** —— 它靠 fallthrough 落到同一份实现上；
-         * 中间隔了别的 case 就会静默变成"返回别的值"（t6 实测踩到过：
-         * 插在了 `case Nr_getpid` 前面，于是 `exit_group` 变成了"返回 pid"，
-         * 症状是子进程永远不退出、父进程的 `wait4` 无限自旋）。 */
+        // 单线程下它与 `exit` 的语义完全相同（busybox 的 musl 出口走的是这条）。
+        // 必须紧挨着 `case Nr_exit:`：它靠 fallthrough 落到同一份实现上，
+        // 中间隔了别的 case 就会静默变成"返回别的值" —— 曾经把它插在
+        // `case Nr_getpid` 前面，于是 `exit_group` 变成了"返回 pid"，
+        // 症状是子进程永远不退出、父进程的等待循环无限自旋。
     case Nr_exit:
         g_exited = true;
         g_exit_code = a0;
         proc::mark_zombie(proc::current(), a0);     // 让父进程的 wait4 能看到
-        /* 退出前把自己的 fd 收干净。**管道端必须在这里回收**：
+        /* 退出前把自己的 fd 收干净。管道端必须在这里回收：
          * `close` 是通道唯一的回收路径，而退出的进程不会再调 `close` ——
          * 不回收的话它持有的每一个管道端都永久占住一个通道槽位
          * （实测：跑完十几条带管道的命令之后 `pipe2` 开始回 `-ENFILE`，
@@ -2828,11 +3138,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                      static_cast<unsigned long>(a0),
                      static_cast<unsigned long>(arch::ecall_count()),
                      static_cast<unsigned long>(arch::exception_count()));
-        sched::exit_current();              // **不返回**
+        sched::exit_current();              // 不返回
         break;
     default:
-        /* ★ **未知编号必须回 `-ENOSYS`**（不能改成 EINVAL/EPERM）：libc 的降级路径
-         *   依赖它（`clone3`→`clone`、`statx`→`newfstatat`、`openat2`→`openat`…）。 */
+        // 未知编号必须回 `-ENOSYS`（不能改成 EINVAL/EPERM）：libc 的降级路径
+        // 依赖它 —— `clone3` 回落到 `clone`、`statx` 回落到 `newfstatat`、
+        // 带版本号或新变体的那些调用会各自回落到更老的一个，都是靠这个信号驱动的。
         lib::kprintf("[m0] user: ENOSYS nr=%u (%s)\n", static_cast<unsigned long>(nr),
                      syscall_name(nr));
         f.x[10] = static_cast<u64>(-38);    // ENOSYS
@@ -2842,53 +3153,53 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     /* `ecall` 是 4 字节指令：不推进 `sepc` 就会原地打转 */
     f.sepc += 4;
 
-    /* ★ **信号的唯一投递点**：系统调用的收尾，且在**所有 `f.x[…]` 写入之后**。
+    /* 信号的唯一投递点：系统调用的收尾，且在所有 `f.x[…]` 写入之后。
      *
-     * 为什么不能放在调度切换钩子里（M0-17 实测踩到）：被投递的进程当时**正停在系统调用中间**，
-     * 它被换回来后会**继续跑完收尾**，那里写 `f.x[10] = <返回值>` —— 把刚设好的
+     * 为什么不能放在调度切换钩子里（M0-17 实测踩到）：被投递的进程当时正停在系统调用中间，
+     * 它被换回来后会继续跑完收尾，那里写 `f.x[10] = <返回值>` —— 把刚设好的
      * `a0 = 信号号` 覆盖掉。症状是处理器收到的信号号变成系统调用的返回值（实测为 0）。
      *
      * 放这里就同时覆盖两种情况：自送信号（同一次系统调用内），
      * 以及被别的进程在挂起期间杀掉（它下次从系统调用返回时在此投递）。 */
     if (!deliver_signal(proc::current())) {
-        sched::exit_current();          // **不返回**
+        sched::exit_current();          // 不返回
     }
 }
 
-/* ★ F1：U 态故障 ⇒ 投信号 + 终止该进程（**不 panic 内核**）。
+/* U 态故障的处理策略：投信号 + 终止该进程，不 panic 内核。
  * 由 `arch` 的 `Fault_hook` 调用（组合根在 `boot_seq` 里注册）。 */
 void on_user_fault(arch::Trap_frame& f, lib::u64 scause, lib::u64 stval) noexcept
 {
     const auto me = proc::current();
 
-    /* Linux 的映射：页错误/访问故障 ⇒ SIGSEGV；非法指令 ⇒ SIGILL；
-     * `ebreak` ⇒ SIGTRAP；未对齐 ⇒ SIGBUS。 */
+    /* Linux 的映射：页错误/访问故障得到 SIGSEGV；非法指令得到 SIGILL；
+     * `ebreak` 得到 SIGTRAP；未对齐得到 SIGBUS。 */
     lib::u32 sig = 11;                                      // SIGSEGV
     switch (scause) {
     case 2:  sig = 4;  break;                               // SIGILL
     case 3:  sig = 5;  break;                               // SIGTRAP
     case 0: case 4: case 6: sig = 7; break;                 // SIGBUS（取指/未对齐）
-    default: sig = 11; break;                               // 12/13/14/15/1/5/7 ⇒ SIGSEGV
+    default: sig = 11; break;                               // 12/13/14/15/1/5/7 则 SIGSEGV
     }
 
     lib::kprintf("[m0] user: pid=%u 的 U 态故障 scause=0x%x stval=0x%x sepc=0x%x"
-                 " ⇒ 投 SIG%u 并终止该进程（内核继续）\n",
+                 " 则 投 SIG%u 并终止该进程（内核继续）\n",
                  static_cast<unsigned long>(me), static_cast<unsigned long>(scause),
                  static_cast<unsigned long>(stval), static_cast<unsigned long>(f.sepc),
                  static_cast<unsigned long>(sig));
 
     proc::mark_signalled(me, sig);      // 父进程的 wait4 会看到"被信号杀死"
-    sched::exit_current();              // **不返回**
+    sched::exit_current();              // 不返回
 }
 
 bool exit_happened() noexcept { return g_exited; }
 lib::u64 last_exit_code() noexcept { return g_exit_code; }
 
-/* 切换执行体时：**只有真的换了地址空间才动 `satp`**。
+/* 切换执行体时：只有真的换了地址空间才动 `satp`。
  * （每次系统调用都 `sfence.vma` 太贵，而且没必要。） */
 void switch_to_process(tcb::Id next) noexcept
 {
-    /* 目标执行体绑定的 pid（内核实体没有 pid ⇒ `No_pid` ⇒ 不动 `satp`） */
+    // 目标执行体绑定的 pid；内核实体没有 pid，于是 `No_pid`、于是不动 `satp`。
     const auto pid = static_cast<proc::Pid>(tcb::user_data(next));
     const auto snap = proc::get(pid);
     if (!snap.has_value()) { return; }
@@ -2903,7 +3214,7 @@ void user_entry_fn() noexcept
     const auto snap = proc::get(pid);
     if (!snap.has_value()) { return; }
     vm::install_user_space(snap.value().as);
-    arch::arch_enter_user(snap.value().frame_va);   // **不返回**
+    arch::arch_enter_user(snap.value().frame_va);   // 不返回
 }
 
 } // namespace kernel::syscall
