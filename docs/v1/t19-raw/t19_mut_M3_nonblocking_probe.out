@@ -1,0 +1,9 @@
+== 探针 t19_blocking ==
+riscv64-elf-ld: warning: build/v14v/user_t19_blocking.elf has a LOAD segment with RWX permissions
+  ✓ initramfs：build/v14v/initramfs.cpio（1068888 字节，11 个条目）
+riscv64-elf-ld: warning: build/v14v/kernel.elf has a LOAD segment with RWX permissions
+  ✓ 变体内核：build/v14v/kernel_variant.bin（1325272 字节）
+  ✓ QEMU 日志：docs/v1/t19-raw/t19_m3_probe.log（165 行）
+[m0] proc: fork inherited 15 slots (dup-only cap present: 0); init exit=1
+PANIC: fork+exec test failed (V10)
+qemu-system-riscv64: terminating on signal 15 from pid 75646 (<unknown process>)

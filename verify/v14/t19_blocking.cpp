@@ -1,0 +1,156 @@
+/* ★ t19（verifier）：通道读的**阻塞语义**边界 —— 三条判据 + 一条压力。
+ *   B1 没有任何写端（写端已关）⇒ read 必须**立刻**回 0（EOF，不是挂住、也不是错误）
+ *   B2 写端活着、数据稍后才来 ⇒ read 必须**等到**数据（证明它真的在阻塞，而不是提前 EOF）
+ *   B3 **慢写者**（父进程先 yield 30000 次才写）⇒ 读者拿到数据，还是被 20000 次上界提前判 EOF？
+ *   B4 写端在**僵尸**进程手里（子进程退出后它的 fd 表按注释"等于关了"）⇒ read 必须回 0
+ * ⚠️ 用户程序不能有 .bss。 */
+
+#include "probe.hpp"
+
+using namespace v14v;
+
+namespace {
+
+void line(const char* tag, const char* what, i64 v) noexcept
+{
+    es("V14V INFO ");
+    es(tag);
+    es(what);
+    es(" = ");
+    en(v);
+    es("\n");
+}
+
+} // namespace
+
+extern "C" void _start(long argc, char** argv) noexcept
+{
+    (void)argc;
+    (void)argv;
+    begin("探针 T19-BLOCKING：阻塞读的边界");
+
+    /* ---- B1：没有任何写端 ---- */
+    {
+        u32 p[2] = { 0, 0 };
+        if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) { mark("B1 pipe2", false, 0); }
+        else {
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));      // 唯一的写端关掉
+            es("V14V INFO B1 准备就绪（写端已关），马上做 read —— 若挂住，日志就停在这一行\n");
+            char b[4] = {};
+            const u64 t0 = 0; (void)t0;
+            const i64 n = usr::sys3(usr::Nr_read, static_cast<u64>(p[0]), reinterpret_cast<u64>(b), 1);
+            line("B1", "无写端的 read 返回", n);
+            mark("B1 无写端 ⇒ read 立刻回 0（EOF，不挂住）", n == 0, n);
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
+        }
+    }
+
+    /* ---- B2：写端活着，数据稍后才来 ---- */
+    {
+        u32 p[2] = { 0, 0 };
+        if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) { mark("B2 pipe2", false, 0); }
+        else {
+            const i64 kid = usr::sys0(usr::Nr_clone);
+            if (kid == 0) {
+                (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));   // 子进程 = 读者
+                char b[4] = {};
+                const i64 n = usr::sys3(usr::Nr_read, static_cast<u64>(p[0]),
+                                        reinterpret_cast<u64>(b), 2);
+                es("V14V INFO B2 读者（子进程）拿到 ");
+                en(n);
+                es(" 字节：\"");
+                for (i64 i = 0; i < n && i < 2; ++i) { const char c[2] = { b[i], 0 }; es(c); }
+                es("\"\n");
+                (void)usr::sys1(usr::Nr_exit, n == 2 ? 0 : 1);
+                for (;;) { }
+            }
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
+            for (int i = 0; i < 50; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }   // 让读者先进入阻塞
+            (void)usr::sys3(usr::Nr_write, static_cast<u64>(p[1]),
+                            reinterpret_cast<u64>("OK"), 2);
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
+            u64 st = 0;
+            (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+            const i64 code = static_cast<i64>((st >> 8) & 0xFF);
+            line("B2", "读者子进程 exit", code);
+            mark("B2 写端活着 ⇒ 阻塞等到数据（2 字节）", code == 0, code);
+        }
+    }
+
+    /* ---- B3：慢写者 —— 扫出"上界"在哪一格咬人 ---- */
+    {
+        const int delays[4] = { 1000, 5000, 20000, 40000 };
+        for (int d = 0; d < 4; ++d) {
+            u32 p[2] = { 0, 0 };
+            if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) { break; }
+            const i64 kid = usr::sys0(usr::Nr_clone);
+            if (kid == 0) {
+                (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
+                char b[4] = {};
+                const i64 n = usr::sys3(usr::Nr_read, static_cast<u64>(p[0]),
+                                        reinterpret_cast<u64>(b), 3);
+                (void)usr::sys1(usr::Nr_exit, n == 3 ? 0 : 1);
+                for (;;) { }
+            }
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
+            for (int i = 0; i < delays[d]; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }
+            (void)usr::sys3(usr::Nr_write, static_cast<u64>(p[1]),
+                            reinterpret_cast<u64>("ABC"), 3);
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
+            u64 st = 0;
+            (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+            const i64 code = static_cast<i64>((st >> 8) & 0xFF);
+            es("V14V INFO B3 写者延后 ");
+            en(delays[d]);
+            es(" 次 yield：读者 exit = ");
+            en(code);
+            es(code == 0 ? "（拿到数据）" : "（**被提前判 EOF**）");
+            es("\n");
+            if (d == 0) {
+                mark("B3 延后 1000 次 yield 之后数据仍然送到（阻塞语义成立）", code == 0, code);
+            }
+            if (d == 3) {
+                mark("B3 延后 40000 次 yield 之后数据仍然送到（上界不咬人）", code == 0, code);
+            }
+        }
+    }
+
+    /* ---- B4：写端在僵尸进程手里 ---- */
+    {
+        u32 p[2] = { 0, 0 };
+        if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) { mark("B4 pipe2", false, 0); }
+        else {
+            const i64 kid = usr::sys0(usr::Nr_clone);
+            if (kid == 0) {
+                for (int i = 0; i < 300; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }
+                (void)usr::sys1(usr::Nr_exit, 0);          // 退出但**不显式关**写端
+                for (;;) { }
+            }
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));   // 只关写端；读端留着
+            es("V14V INFO B4 唯一的写端在子进程手里（它 300 次 yield 后退出），马上 read\n");
+            u64 t0 = 0;
+            asm volatile("rdtime %0" : "=r"(t0));
+            char b[4] = {};
+            const i64 n = usr::sys3(usr::Nr_read, static_cast<u64>(p[0]), reinterpret_cast<u64>(b), 1);
+            u64 t1 = 0;
+            asm volatile("rdtime %0" : "=r"(t1));
+            line("B4", "僵尸写端的 read 返回", n);
+            line("B4", "rdtime 差值（10MHz tick；小 = 走的是\"没有活写端\"路径）",
+                 static_cast<i64>(t1 - t0));
+            mark("B4 僵尸的写端不算活写端 ⇒ read 回 0", n == 0, n);
+            u64 st = 0;
+            (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+        }
+    }
+
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) { (void)usr::sys1(usr::Nr_exit, 0); for (;;) { } }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    const int rc = finish();
+    (void)usr::sys1(usr::Nr_exit, static_cast<u64>(rc));
+    for (;;) { }
+}

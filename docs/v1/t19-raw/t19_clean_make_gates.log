@@ -1,0 +1,123 @@
+  ✓ 已清理
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/console.cpp -o build/arch/riscv64/console.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/layout.cpp -o build/arch/riscv64/layout.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/mem.cpp -o build/arch/riscv64/mem.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/timer.cpp -o build/arch/riscv64/timer.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/trap.cpp -o build/arch/riscv64/trap.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/cap/core_rights.cpp -o build/cap/core_rights.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/cap/core_slot.cpp -o build/cap/core_slot.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/cap/space.cpp -o build/cap/space.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/core_blk.cpp -o build/dev/core_blk.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/virtio_blk.cpp -o build/dev/virtio_blk.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/fs/core_cpio.cpp -o build/fs/core_cpio.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/fs/fs.cpp -o build/fs/fs.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/fs/overlay.cpp -o build/fs/overlay.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/ipc/channel.cpp -o build/ipc/channel.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/lib/console.cpp -o build/lib/console.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/lib/core_fmt.cpp -o build/lib/core_fmt.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/lib/core_mem.cpp -o build/lib/core_mem.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/proc/proc.cpp -o build/proc/proc.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/sched/sched.cpp -o build/sched/sched.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/syscall/boot_seq.cpp -o build/syscall/boot_seq.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/syscall/syscall.cpp -o build/syscall/syscall.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/tcb/tcb.cpp -o build/tcb/tcb.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/address_space.cpp -o build/vm/address_space.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/core_argblock.cpp -o build/vm/core_argblock.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/core_elf.cpp -o build/vm/core_elf.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/core_map.cpp -o build/vm/core_map.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/core_phys.cpp -o build/vm/core_phys.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/core_vaddr.cpp -o build/vm/core_vaddr.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/elf.cpp -o build/vm/elf.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/phys.cpp -o build/vm/phys.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DDSH_RAM_MB=512 -c src/arch/riscv64/boot.S -o build/arch/riscv64/boot.S.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DDSH_RAM_MB=512 -c src/arch/riscv64/trap.S -o build/arch/riscv64/trap.S.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/memtest.cpp -o build/user_memtest.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/rt.cpp -o build/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/rt.cpp -o build/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_memtest.elf 	  build/user_memtest.o build/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/init.cpp -o build/user_init.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_init.elf 	  build/user_init.o build/user_rt.o
+riscv64-elf-ld: warning: build/user_init.elf has a LOAD segment with RWX permissions
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/echo.cpp -o build/user_echo.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_echo.elf 	  build/user_echo.o build/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/ls.cpp -o build/user_ls.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_ls.elf 	  build/user_ls.o build/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/chain.cpp -o build/user_chain.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_chain.elf 	  build/user_chain.o build/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/fp.cpp -o build/user_fp.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_fp.elf 	  build/user_fp.o build/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/b3.cpp -o build/user_b3.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_b3.elf 	  build/user_b3.o build/user_rt.o
+riscv64-elf-ld: warning: build/user_b3.elf has a LOAD segment with RWX permissions
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/fault.cpp -o build/user_fault.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_fault.elf 	  build/user_fault.o build/user_rt.o
+riscv64-elf-ld: warning: build/user_fault.elf has a LOAD segment with RWX permissions
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DDSH_MEMTEST_FAST=0 -c user/cloexec.cpp -o build/user_cloexec.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o build/user_cloexec.elf 	  build/user_cloexec.o build/user_rt.o
+  ✓ initramfs：build/initramfs.cpio（1077232 字节，11 个条目）
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DDSH_RAM_MB=512 -c src/fs/initramfs.S -o build/fs/initramfs.S.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DDSH_RAM_MB=512 -c src/tcb/switch.S -o build/tcb/switch.S.o
+riscv64-elf-ld -T linker.ld -nostdlib --no-relax -Map build/kernel.map -o build/kernel.elf build/arch/riscv64/console.cpp.o build/arch/riscv64/layout.cpp.o build/arch/riscv64/mem.cpp.o build/arch/riscv64/timer.cpp.o build/arch/riscv64/trap.cpp.o build/cap/core_rights.cpp.o build/cap/core_slot.cpp.o build/cap/space.cpp.o build/dev/core_blk.cpp.o build/dev/virtio_blk.cpp.o build/fs/core_cpio.cpp.o build/fs/fs.cpp.o build/fs/overlay.cpp.o build/ipc/channel.cpp.o build/lib/console.cpp.o build/lib/core_fmt.cpp.o build/lib/core_mem.cpp.o build/proc/proc.cpp.o build/sched/sched.cpp.o build/syscall/boot_seq.cpp.o build/syscall/syscall.cpp.o build/tcb/tcb.cpp.o build/vm/address_space.cpp.o build/vm/core_argblock.cpp.o build/vm/core_elf.cpp.o build/vm/core_map.cpp.o build/vm/core_phys.cpp.o build/vm/core_vaddr.cpp.o build/vm/elf.cpp.o build/vm/phys.cpp.o build/arch/riscv64/boot.S.o build/arch/riscv64/trap.S.o build/fs/initramfs.S.o build/tcb/switch.S.o
+riscv64-elf-ld: warning: build/kernel.elf has a LOAD segment with RWX permissions
+  ✓ 链接完成：build/kernel.elf
+riscv64-elf-objcopy -O binary build/kernel.elf build/kernel.bin
+  ✓ 裸镜像：build/kernel.bin（1333616 字节）
+rm build/user_fault.o build/user_echo.o build/user_init.o build/user_ls.o build/user_cloexec.o build/user_fp.o build/user_b3.o build/user_chain.o
+CLEAN_MAKE_EXIT=0
+  -- F1：纯核心不得出现效果（volatile / asm / arch::调用(除 constexpr 谓词) / 分配）--
+     ✓ src/cap/core_rights.cpp
+     ✓ src/cap/core_slot.cpp
+     ✓ src/dev/core_blk.cpp
+     ✓ src/fs/core_cpio.cpp
+     ✓ src/lib/core_fmt.cpp
+     ✓ src/lib/core_mem.cpp
+     ✓ src/vm/core_argblock.cpp
+     ✓ src/vm/core_elf.cpp
+     ✓ src/vm/core_map.cpp
+     ✓ src/vm/core_phys.cpp
+     ✓ src/vm/core_vaddr.cpp
+     ✓ include/kernel/lib/core_bitmap.hpp
+     ✓ include/kernel/lib/core_cap.hpp
+     ✓ include/kernel/lib/core_fmt.hpp
+     ✓ include/kernel/lib/core_mem.hpp
+     ✓ include/kernel/lib/core_optional.hpp
+     ✓ include/kernel/lib/core_result.hpp
+     ✓ include/kernel/lib/core_span.hpp
+     ✓ include/kernel/vm/core_argblock.hpp
+     ✓ include/kernel/vm/core_vaddr.hpp
+  -- F2：每个**含定义的** core_* 文件至少一条 static_assert（纯粹性证明）--
+     ✓ src/cap/core_rights.cpp  18 条
+     ✓ src/cap/core_slot.cpp  11 条
+     ✓ src/dev/core_blk.cpp  18 条
+     ✓ src/fs/core_cpio.cpp  16 条
+     ✓ src/lib/core_fmt.cpp  15 条
+     ✓ src/lib/core_mem.cpp  7 条
+     ✓ src/vm/core_argblock.cpp  2 条
+     ✓ src/vm/core_elf.cpp  13 条
+     ✓ src/vm/core_map.cpp  11 条
+     ✓ src/vm/core_phys.cpp  12 条
+     ✓ src/vm/core_vaddr.cpp  33 条
+     ✓ include/kernel/lib/core_bitmap.hpp  5 条
+     ✓ include/kernel/lib/core_cap.hpp  23 条
+     – include/kernel/lib/core_fmt.hpp  仅声明（无函数体），免检
+     – include/kernel/lib/core_mem.hpp  仅声明（无函数体），免检
+     ✓ include/kernel/lib/core_optional.hpp  8 条
+     ✓ include/kernel/lib/core_result.hpp  13 条
+     ✓ include/kernel/lib/core_span.hpp  10 条
+     – include/kernel/vm/core_argblock.hpp  仅声明（无函数体），免检
+     – include/kernel/vm/core_vaddr.hpp  仅声明（无函数体），免检
+     合计 215 条（范围：src/**/core_*.cpp + include/**/core_*.hpp）
+  -- F4：命名空间作用域的可变对象（词法级近似）--
+     ✓ 未发现未标 const / constexpr / constinit 的顶层变量
+  -- C4/ADR-0015：`reinterpret_cast` 只准出现在 `src/arch/`（豁免清单制）--
+     ✓ arch 之外 0 处；arch 内 21 处（登记在 ADR-0015 §1.5）
+  S4.9 注释规范（ADR-0021）—— 棘轮门禁
+     ✓ 无文件超过基线（存量 B1=761 B2B3=335 B4=443，仅要求不增加）
+
+  ✓ 门禁通过
+
+  ⚠️ 以下三项**尚未实现**（需要 AST，不是关键词）：
+       · F1 的调用图（间接调用 arch:: 查不出）
+       · F4 的完整判定（成员变量、嵌套作用域）
+       · F11 的函数长度与嵌套深度（clang-tidy 未接入）
+GATES_EXIT=0
