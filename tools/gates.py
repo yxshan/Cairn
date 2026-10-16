@@ -36,7 +36,13 @@ def comment_counts(path: Path) -> tuple[int, int, int]:
         if not (s.startswith("//") or s.startswith("/*") or s.startswith("*")):
             continue
         if MARK_RE.search(s):
-            if "**" in s:
+            # 文档块起始/结束符本身不是 Markdown 粗体：`/**` 与 `*/` 里的星号不算。
+            body = s
+            if body.startswith("/**"):
+                body = body[3:]
+            if body.endswith("*/"):
+                body = body[:-2]
+            if "**" in body:
                 b1 += 1
             if "★" in s or "→" in s or "⇒" in s:
                 b23 += 1

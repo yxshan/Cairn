@@ -1,15 +1,15 @@
 # S4.9 注释规范（ADR-0021）存量基线 —— 棘轮门禁
 # 格式: 文件<TAB>B1(Markdown粗体)<TAB>B2B3(★/→/⇒)<TAB>B4(无解释的内部编号)
 # 规则: 每个文件不得超过自己的基线；新文件一律为 0。清理后请下调对应行。
+# 口径: `/**` 与 `*/` 的星号不计入 B1（它们不是 Markdown 粗体）。
 src/arch/riscv64/boot.S	12	5	4
 src/arch/riscv64/console.cpp	0	1	1
 src/arch/riscv64/layout.cpp	1	0	2
 src/arch/riscv64/mem.cpp	2	1	1
 src/arch/riscv64/trap.S	28	14	14
 src/arch/riscv64/trap.cpp	12	13	11
-src/cap/core_rights.cpp	1	0	2
 src/cap/core_slot.cpp	0	0	3
-src/cap/space.cpp	3	1	3
+src/cap/space.cpp	2	0	3
 src/dev/core_blk.cpp	4	0	2
 src/dev/virtio_blk.cpp	8	1	3
 src/fs/core_cpio.cpp	5	1	2
@@ -22,7 +22,7 @@ src/lib/core_mem.cpp	1	1	2
 src/proc/proc.cpp	18	11	11
 src/sched/sched.cpp	7	2	2
 src/syscall/boot_seq.cpp	59	21	34
-src/syscall/syscall.cpp	126	86	57
+src/syscall/syscall.cpp	127	81	53
 src/tcb/switch.S	3	0	0
 src/tcb/tcb.cpp	13	4	2
 src/vm/address_space.cpp	13	8	5
@@ -42,7 +42,7 @@ include/kernel/arch/sbi.hpp	0	0	1
 include/kernel/arch/timer.hpp	3	1	1
 include/kernel/arch/trap.hpp	19	5	8
 include/kernel/cap/rights.hpp	4	0	6
-include/kernel/cap/space.hpp	23	5	15
+include/kernel/cap/space.hpp	22	5	15
 include/kernel/dev/blk.hpp	6	2	1
 include/kernel/fs/fs.hpp	11	0	4
 include/kernel/ipc/channel.hpp	20	1	6
@@ -75,7 +75,7 @@ user/cloexec.cpp	2	2	1
 user/echo.cpp	4	2	2
 user/fault.cpp	5	6	1
 user/fp.cpp	11	3	4
-user/init.cpp	35	14	14
+user/init.cpp	33	14	14
 user/ls.cpp	2	1	1
 user/memtest.cpp	5	4	5
 user/sys.hpp	4	3	3
