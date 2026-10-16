@@ -97,9 +97,9 @@ bool exhaustive_generic() noexcept
 
 int main()
 {
-    std::printf("L1 衰减断言（V3 的 L1 验证手段）\n");
+    std::printf("L1 C3 衰减断言（V3 的 L1 验证手段）\n");
 
-    check(exhaustive_attenuation(), "穷举 8 位掩码全部 65536 组：核心不变式成立");
+    check(exhaustive_attenuation(), "穷举 8 位掩码全部 65536 组：C3 核心不变式成立");
     check(exhaustive_generic(), "穷举通用权利层全部 16 组：派生不放大");
 
     /* 具体语义：Frame 的四个权利 */
@@ -118,7 +118,7 @@ int main()
     check(narrowed.mask == 1, "从 boot_default 再衰减到 {Read} 成立");
     check(!Frame::permits(narrowed, Frame::R::Map), "衰减后 Map 确实没了");
     check(rights_covered(narrowed.mask, Frame::boot_default().mask),
-          "衰减结果被源覆盖");
+          "衰减结果被源覆盖（C3）");
     check(!rights_covered(Frame::boot_default().mask, narrowed.mask),
           "反过来不成立 —— 放大是不可能的");
 
@@ -128,13 +128,13 @@ int main()
     check(kernel::lib::permits(kernel::lib::only(Generic::Duplicate), Generic::Duplicate),
           "Duplicate 位独立");
     check(!kernel::lib::permits(kernel::lib::only(Generic::Duplicate), Generic::Transfer),
-          "持有 Duplicate 不等于持有 Transfer（继承闸门依赖这一点）");
+          "持有 Duplicate 不等于持有 Transfer（ADR-0012 的继承闸门依赖这一点）");
     check(kernel::lib::permits(kernel::lib::GAll, Generic::Transfer), "GAll 含 Transfer");
 
     if (g_failures == 0) {
-        std::printf("  ✓ V3（L1，衰减部分）通过\n");
+        std::printf("  ✓ V3（L1，C3 部分）通过\n");
         return 0;
     }
-    std::printf("  ✗ V3（L1，衰减部分）失败：%d 项\n", g_failures);
+    std::printf("  ✗ V3（L1，C3 部分）失败：%d 项\n", g_failures);
     return 1;
 }

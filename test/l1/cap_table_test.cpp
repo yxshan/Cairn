@@ -67,7 +67,7 @@ int main()
                               Frame::only(Frame::R::Read)>(c.value());
     check(ro.has_value(), "derive：衰减派生成立");
     // 派生分配新槽位而不是造一个视图：否则释放语义会变成引用计数，两处都要管。
-    check(sp.live_count() == 2, "derive：分配了新槽位（不是视图）");
+    check(sp.live_count() == 2, "derive：**分配了新槽位**（不是视图）");
     check(ro.value().id() != c.value().id(), "derive：新槽位的 id 与源不同");
     check(sp.resolve(ro.value()).has_value(), "resolve：派生出的能力可用");
 
@@ -75,7 +75,7 @@ int main()
     const auto slot = sp.peek(ro.value().id());
     check(slot.has_value() && slot.value().kind == Kind::Frame, "槽位的 kind = Frame");
     // 运行期授予是唯一真相：静态类型合法不代表槽位里真的给了这个权利。
-    check(slot.has_value() && slot.value().rights == 1, "槽位里存的是衰减后的权利（唯一真相）");
+    check(slot.has_value() && slot.value().rights == 1, "槽位里存的是**衰减后**的权利（唯一真相）");
     check(slot.has_value() && slot.value().src_index == c.value().id().index,
           "槽位记录了来源索引");
 
@@ -86,7 +86,7 @@ int main()
     /* 用一个类型上合法的能力去请求 Read：可用 */
     const auto ok = sp.derive<Frame, GAll, Frame::only(Frame::R::Read), GAll,
                               Frame::only(Frame::R::Read)>(narrow_src.value());
-    check(ok.has_value(), "派生：请求的权利确实被覆盖，成立");
+    check(ok.has_value(), "派生：请求的权利确实被覆盖 → 成立");
 
     /* 伪造场景故意不写在这里：要调 `Frame::CapFactory::make` 就得有铸造令牌，
      * 而它在能力模块之外不可构造（见文件顶部的 static_assert）——所以「伪造」这段代码
@@ -105,10 +105,10 @@ int main()
     /* ---- 代数：旧 id 不得复活 ---- */
     const auto again = sp.create<Frame, GAll, Frame::full()>(k_pa + 0x1000);
     check(again.has_value(), "释放后能再铸");
-    check(again.value().id().index == id.index, "新能力复用了刚释放的槽位");
-    check(again.value().id().gen != id.gen, "但代数已递增，故旧 id 不会复活");
+    check(again.value().id().index == id.index, "新能力**复用了刚释放的槽位**");
+    check(again.value().id().gen != id.gen, "但代数已递增 ⇒ 旧 id 不会复活");
     check(!sp.resolve(c.value()).has_value(),
-          "用旧能力（旧代数）取用仍然失败 —— 这就是代数存在的理由");
+          "用**旧 Cap**（旧代数）resolve 仍然失败 —— 这就是代数存在的理由");
 
     /* ---- 表满 ---- */
     Space small{};

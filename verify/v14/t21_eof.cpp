@@ -66,10 +66,10 @@ extern "C" void _start(long argc, char** argv) noexcept
             const u64 dt = ticks() - t0;
             show("E1", "read 返回", n);
             show("E1", "rdtime 耗时（tick）", static_cast<i64>(dt));
-            mark("E1 写端已关则 read 回 0", n == 0, n);
+            mark("E1 写端已关 ⇒ read 回 0", n == 0, n);
             // 耗时也要判：回 0 但花了 30 秒，说明那是超时档而不是 EOF ——
             // 两者在返回值上一样，在被用作管道 EOF 判据时行为完全不同。
-            mark("E1 而且是立刻（< 0.1 秒，不是 30 秒超时档）", dt < 1'000'000, static_cast<i64>(dt));
+            mark("E1 而且是**立刻**（< 0.1 秒，不是 30 秒超时档）", dt < 1'000'000, static_cast<i64>(dt));
             (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
         }
     }

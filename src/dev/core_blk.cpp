@@ -47,7 +47,7 @@ static_assert(layout_ok(), "virtqueue 三段区域的布局不满足规范");
 static_assert(Desc_off == 0);
 static_assert(Avail_off == 128, "8 个描述符 × 16 字节 = 128");
 static_assert(Used_off == 150, "avail 段 128+4+16+2 = 150");
-static_assert(Used_off_aligned == 152, "used 必须 4 字节对齐，故 150 落到 152");
+static_assert(Used_off_aligned == 152, "used 必须 4 字节对齐 ⇒ 150 → 152");
 
 /* avail ring 的下标环绕：第 Vq_size 个又回到第 0 个。
  * 环绕是协议要求的（设备只按 u16 计数），不是实现偷懒。 */

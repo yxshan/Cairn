@@ -98,7 +98,7 @@ int main()
     // 用户页必须带用户位且不带全局位，两者是一对反义词。
     check(urw.has_value() && (urw.value() & kernel::arch::PteUser) != 0 &&
           (urw.value() & kernel::arch::PteGlobal) == 0,
-          "用户 RW 带 U 且不带 G");
+          "用户 RW 带 U 且**不带 G**");
 
     /* ---- 边界与错误 ---- */
     check(pte_bits_for(f(false, false, false, false)).error() == Map_err::Bad_flags,
@@ -116,8 +116,8 @@ int main()
     check( in_user_window(0x1000), "0x1000 在用户窗口内");
     // 中断控制器的物理地址在数值上恰好落进用户窗口：这正是当初那个坑的形状 ——
     // 判窗口不能只看数值，还要看它是不是被映射成了用户页。
-    check( in_user_window(PLIC_PA), "PLIC 的物理地址数值上在窗口内（当年踩到的现象）");
-    check(!in_user_window(MMIO_BASE), "但 MMIO 窗口不在用户窗口内，故用户页装不进去");
+    check( in_user_window(PLIC_PA), "PLIC 的**物理**地址数值上在窗口内（X12 的现象）");
+    check(!in_user_window(MMIO_BASE), "但 MMIO 窗口**不在**用户窗口内 ⇒ 用户页装不进去");
     check(!in_user_window(DIRECT_BASE), "直映射窗口也不在");
 
     if (g_failures == 0) {

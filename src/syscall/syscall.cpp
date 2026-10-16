@@ -702,11 +702,11 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 {
     if (ipc::channels_free() == 0) {
         // 两个 errno 都留日志：看不到日志时，"通道表满"与"fd 表满"长得一模一样。
-        lib::kprintf("[m0] %s: 通道表满（Max_channels=%u 个槽位全在用）则 -ENFILE(-23)\n",
+        lib::kprintf("[m0] %s: 通道表满（Max_channels=%u 个槽位全在用）⇒ -ENFILE(-23)\n",
                      what, static_cast<unsigned long>(ipc::Max_channels));
         return -23;                                                  // -ENFILE
     }
-    lib::kprintf("[m0] %s: 通道创建失败（仍有空槽位，见 cap::Space 的槽位上限）则 -EMFILE(-24)\n",
+    lib::kprintf("[m0] %s: 通道创建失败（仍有空槽位，见 cap::Space 的槽位上限）⇒ -EMFILE(-24)\n",
                  what);
     return -24;                                                      // -EMFILE
 }
@@ -754,7 +754,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
          * 信号在此刻只是挂上待决位，真正的投递在系统调用的收尾（`deliver_signal`）。 */
         if (!channel_has_reader(me, fd, d.value().object)) {
             lib::kprintf("[m0] write: pid=%u 向无读者的通道 %u 写 %u 字节"
-                         " 则 投 SIGPIPE(13) 并回 -EPIPE(-32)\n",
+                         " ⇒ 投 SIGPIPE(13) 并回 -EPIPE(-32)\n",
                          static_cast<unsigned long>(me),
                          static_cast<unsigned long>(d.value().object),
                          static_cast<unsigned long>(len));
@@ -912,7 +912,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
             // 会被当成超时而回 EAGAIN，读循环就永远收不到 EOF。
             if (!channel_has_writer(me, fd, d.value().object)) { return 0; }   // 真 EOF
             if (arch::read_time() >= deadline) {
-                lib::kprintf("[m0] read: 通道读等待超时（写端仍活着、%u 秒无数据）则 -EAGAIN，"
+                lib::kprintf("[m0] read: 通道读等待超时（写端仍活着、%u 秒无数据）⇒ -EAGAIN，"
                              "不当作 EOF（fd=%u ch=%u）\n",
                              static_cast<unsigned long>(kChannel_read_wait_secs),
                              static_cast<unsigned long>(fd),
@@ -1474,7 +1474,7 @@ constinit lib::u64 g_exit_code = 0;
     const bool exists = str_eq(pr.full, "/") || fs::is_dir(pr.full)
                         || fs::archive_has(pr.full) || fs::overlay_lookup(pr.full, nullptr);
     if (exists) {
-        lib::kprintf("[m0] mkdirat: %s 已存在 则 -EEXIST(-17)\n", pr.full);
+        lib::kprintf("[m0] mkdirat: %s 已存在 ⇒ -EEXIST(-17)\n", pr.full);
         return -17;
     }
     if (!pr.create) { return -13; }                                          // -EACCES
@@ -1482,7 +1482,7 @@ constinit lib::u64 g_exit_code = 0;
     const auto made = fs::overlay_mkdir(pr.full, static_cast<lib::u32>(mode), now);
     if (!made.has_value()) {
         const lib::i64 code = (made.error() == fs::Fs_err::No_space) ? -28 : -5;   // -ENOSPC
-        lib::kprintf("[m0] mkdirat: %s 失败 err=%u 则 %d\n", pr.full,
+        lib::kprintf("[m0] mkdirat: %s 失败 err=%u ⇒ %d\n", pr.full,
                      static_cast<unsigned long>(static_cast<unsigned>(made.error())),
                      static_cast<long>(code));
         return code;
@@ -1495,7 +1495,7 @@ constinit lib::u64 g_exit_code = 0;
     char rel[fs::Cpio_max_name]{};
     if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }
     if (flags != 0) {
-        lib::kprintf("[m0] unlinkat: flags=0x%x 未支持（AT_REMOVEDIR=0x200）则 -EINVAL(-22)\n",
+        lib::kprintf("[m0] unlinkat: flags=0x%x 未支持（AT_REMOVEDIR=0x200）⇒ -EINVAL(-22)\n",
                      static_cast<unsigned long>(flags));
         return -22;
     }
@@ -1507,14 +1507,14 @@ constinit lib::u64 g_exit_code = 0;
     if (!ov.has_value()) {
         /* 归档条目删不掉：它在内核镜像里，改它就是改代码段。 */
         if (fs::archive_has(pr.full)) {
-            lib::kprintf("[m0] unlinkat: %s 在只读归档里 则 -EROFS(-30)\n", pr.full);
+            lib::kprintf("[m0] unlinkat: %s 在只读归档里 ⇒ -EROFS(-30)\n", pr.full);
             return -30;
         }
-        lib::kprintf("[m0] unlinkat: %s 不存在 则 -ENOENT(-2)\n", pr.full);
+        lib::kprintf("[m0] unlinkat: %s 不存在 ⇒ -ENOENT(-2)\n", pr.full);
         return -2;
     }
     if (!pr.unlink) {
-        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink 则 -EACCES(-13)\n", pr.full);
+        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink ⇒ -EACCES(-13)\n", pr.full);
         return -13;
     }
     const auto del = fs::overlay_unlink(pr.full);
@@ -1532,7 +1532,7 @@ constinit lib::u64 g_exit_code = 0;
         return -14;
     }
     if (flags != 0) {
-        lib::kprintf("[m0] renameat2: flags=0x%x 未支持 则 -EINVAL(-22)\n",
+        lib::kprintf("[m0] renameat2: flags=0x%x 未支持 ⇒ -EINVAL(-22)\n",
                      static_cast<unsigned long>(flags));
         return -22;
     }
@@ -1542,13 +1542,13 @@ constinit lib::u64 g_exit_code = 0;
     if (!resolve_path(me, newfd, rnew, pn)) { return pn.err; }
 
     if (!str_eq(po.parent, pn.parent)) {
-        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 则 -EXDEV(-18)\n", po.full, pn.full);
+        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 ⇒ -EXDEV(-18)\n", po.full, pn.full);
         return -18;
     }
     if (fs::is_dir(po.full)) { return -21; }                                 // -EISDIR
     if (!fs::overlay_open(po.full).has_value()) {
         if (fs::archive_has(po.full)) {
-            lib::kprintf("[m0] renameat2: %s 在只读归档里 则 -EROFS(-30)\n", po.full);
+            lib::kprintf("[m0] renameat2: %s 在只读归档里 ⇒ -EROFS(-30)\n", po.full);
             return -30;
         }
         return -2;                                                           // -ENOENT
@@ -1560,7 +1560,7 @@ constinit lib::u64 g_exit_code = 0;
     const auto mv = fs::overlay_rename(po.full, pn.full);
     if (!mv.has_value()) {
         const lib::i64 code = (mv.error() == fs::Fs_err::Exists) ? -17 : -5;
-        lib::kprintf("[m0] renameat2: %s -> %s 失败 err=%u 则 %d\n", po.full, pn.full,
+        lib::kprintf("[m0] renameat2: %s -> %s 失败 err=%u ⇒ %d\n", po.full, pn.full,
                      static_cast<unsigned long>(static_cast<unsigned>(mv.error())),
                      static_cast<long>(code));
         return code;
@@ -1632,7 +1632,7 @@ constinit lib::u64 g_exit_code = 0;
     auto ns = snap.value();
     const auto r = vm::brk_set(ns.as, new_brk);
     if (!r.has_value()) {
-        lib::kprintf("[m0] brk(0x%x) 失败 err=%u 则 断点保持原值 0x%x\n",
+        lib::kprintf("[m0] brk(0x%x) 失败 err=%u ⇒ 断点保持原值 0x%x\n",
                      static_cast<unsigned long>(new_brk),
                      static_cast<unsigned long>(static_cast<unsigned>(r.error())),
                      static_cast<unsigned long>(ns.as.brk));
@@ -1682,7 +1682,7 @@ constinit lib::u64 g_exit_code = 0;
     if (!r.has_value()) {
         /* 段里有一页没有映射  Linux 也回 ENOMEM（不是 EFAULT）。 */
         const lib::i64 code = (r.error() == vm::Map_err::Not_mapped) ? -12 : -22;
-        lib::kprintf("[m0] mprotect: 0x%x len=0x%x prot=0x%x 失败 err=%u 则 %d\n",
+        lib::kprintf("[m0] mprotect: 0x%x len=0x%x prot=0x%x 失败 err=%u ⇒ %d\n",
                      static_cast<unsigned long>(addr), static_cast<unsigned long>(plen),
                      static_cast<unsigned long>(prot),
                      static_cast<unsigned long>(static_cast<unsigned>(r.error())),
@@ -1766,7 +1766,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
              * 两种越界的修法完全不同，而读日志的人看不到用户的那块内存。 */
             const bool mny = args_big ? args_many : envs_many;
             lib::kprintf("[m0] execve: %s 超限（%s）：已读 %u 条、条数上限 %u；单条上限 %u 字节"
-                         " 则 -E2BIG(-7)（不静默截断）\n",
+                         " ⇒ -E2BIG(-7)（不静默截断）\n",
                          args_big ? "argv" : "envp",
                          mny ? "条数太多" : "单条太长",
                          static_cast<unsigned long>(args_big ? args.count : envs.count),
@@ -2160,7 +2160,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             }
         }
         if (fd_r == 0 || fd_w == 0) {
-            lib::kprintf("[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=%u）则 -EMFILE(-24)\n",
+            lib::kprintf("[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=%u）⇒ -EMFILE(-24)\n",
                          static_cast<unsigned long>(proc::Max_fds));
             f.x[10] = static_cast<u64>(-24); break;                              // -EMFILE
         }
@@ -2390,7 +2390,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         /* `sigsetsize` 必须是 sigset_t 的大小（实测 musl 传 8）。Linux 同样校验，
          * 不校验就等于接受任意布局的指针。 */
         if (a3 != 8) {
-            lib::kprintf("[m0] rt_sigaction: sigsetsize=%u != 8 则 -EINVAL\n",
+            lib::kprintf("[m0] rt_sigaction: sigsetsize=%u != 8 ⇒ -EINVAL\n",
                          static_cast<unsigned long>(a3));
             f.x[10] = static_cast<u64>(-22); break;                                     // -EINVAL
         }
@@ -2681,7 +2681,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         // 但它必须在日志里看得见，否则"未支持"与"没有变化"就分不清了。
         if ((opts & (2ull | 8ull)) != 0) {
             lib::kprintf("[m0] wait4: options=0x%x（WUNTRACED/WCONTINUED：v1 从不停止子进程"
-                         " 则 无可报告的状态变化，按等价语义处理）\n",
+                         " ⇒ 无可报告的状态变化，按等价语义处理）\n",
                          static_cast<unsigned long>(opts));
         }
         if (target != proc::No_pid && proc::find_child(me, target) == proc::No_pid) {
@@ -3187,7 +3187,7 @@ void on_user_fault(arch::Trap_frame& f, lib::u64 scause, lib::u64 stval) noexcep
     }
 
     lib::kprintf("[m0] user: pid=%u 的 U 态故障 scause=0x%x stval=0x%x sepc=0x%x"
-                 " 则 投 SIG%u 并终止该进程（内核继续）\n",
+                 " ⇒ 投 SIG%u 并终止该进程（内核继续）\n",
                  static_cast<unsigned long>(me), static_cast<unsigned long>(scause),
                  static_cast<unsigned long>(stval), static_cast<unsigned long>(f.sepc),
                  static_cast<unsigned long>(sig));

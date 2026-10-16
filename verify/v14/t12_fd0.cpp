@@ -44,14 +44,14 @@ extern "C" void _start(long argc, char** argv) noexcept
     // 因为这里要区分的正是"fd 0 是一个真表项、只是控制台无输入"与"fd 0 根本没打开"。
     const i64 r0 = usr::sys3(usr::Nr_read, 0, reinterpret_cast<u64>(buf), 4);
     info("read(0, buf, 4)（0 = EOF / -9 = -EBADF）", r0);
-    mark("read(0) 不是 -EBADF（叙述说「fd 0 已建立」）", r0 != -9, r0);
+    mark("read(0) 不是 -EBADF（t10/t11 的 F6 叙述说「fd 0 已建立」）", r0 != -9, r0);
 
     // 判据 2：`dup3(1, 2, 0)` 就是 shell 的 `2>&1`（把 stdout 复制到 stderr 上）。
     // 期望成功且返回新 fd 号 2；回 -EBADF 就说明 fd 1 不是一个真表项，
     // 那正是 busybox 的 sh 报 "Bad file descriptor" 的来源。
     const i64 d = usr::sys3(usr::Nr_dup3, 1, 2, 0);
     info("dup3(1, 2, 0) —— 就是 shell 的 `2>&1`", d);
-    mark("dup3(fd1 则 fd2) 成功（即 `2>&1` 可用；Linux 上 fd 1 永远存在）", d == 2, d);
+    mark("dup3(fd1 → fd2) 成功（即 `2>&1` 可用；Linux 上 fd 1 永远存在）", d == 2, d);
 
     // 判据 3：fd 2 仍然可写。这一条是反向的哨兵：如果为了让 fd 0/1/2 变成真表项
     // 而顺手把控制台的回落删掉，整个日志体系（所有探针的输出）都会一起塌 —— 所以必须一起判。
