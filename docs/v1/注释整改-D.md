@@ -121,13 +121,24 @@ $ python3 <comment_counts 逐文件>              # 15/15 = (0,0,0)
 `fp: execve reset f8=...RESET OK`（544 B 帧与浮点保存/恢复）、
 `hostile: read(kernel addr) -> ... EFAULT OK` 等三条（`user_ok`）。
 
-**关于 `make test` 的两次运行**：
-- 第一次在仓库里直接跑，**被同轮别的成员的 `pkill -f qemu-system-riscv64` 误杀** ——
+**关于 `make test` 的三次运行**：
+- 第 1 次在仓库里直接跑，**被同轮别的成员的 `pkill -f qemu-system-riscv64` 误杀** ——
   该模式会匹配到 test-l2 配方自己的 `/bin/sh -c qemu-system-riscv64 ...` 命令行，
   make 因此报 `[test-l2] Terminated: 15`（退出码 2）。这是并发干扰，不是本区的问题。
-- 随后在**隔离副本**（`tar` 复制本工作区，排除 `.git`/`build`/`.agent-teams`；`trap.S` 的 md5 与工作区一致）
-  里重跑 `make test`：**退出码 0**，两趟 QEMU（含 V12 持久化）全过。
-  建议队长：并发跑 L2 时各自用独立目录 + 独立 `build/disk.img`，并在跑之前清掉残留 qemu。
+- 第 2 次在**工作区副本**（`tar` 复制本工作区，排除 `.git`/`build`/`.agent-teams`）里跑：
+  **退出码 0**，两趟 QEMU（含 V12 持久化）全过。
+- 第 3 次（**决定性**）按队长的要求改用 **`git archive HEAD` 导出到干净目录**再跑：
+  **退出码 0**（`MAKE_TEST_EXIT=0`），日志末尾是"✓ 重启后数据仍在：第 1 趟留下的计数器被第 2 趟读到（1 → 2）"
+  与 V0…V14 的全量判据。导出目录里 `trap.S` 的 md5 与工作区一致。
+  这一趟的 QEMU 串口日志（`build/run.log`）里，与本区直接相关的判据行都在：
+  ```
+  echo: argv = echo hello-from-execve          ← trap.S 的 x5 顺序纪律
+  fp: f8 + fcsr survived a trap OK             ← 544 B 帧 + 浮点保存/恢复（ADR-0020）
+  fp: child f8=0x4045000000000000 -> child inherited f8=42.0 OK
+  chain: fp: execve reset f8=0x0000000000000000 -> RESET OK
+  hostile: read(kernel addr) -> ... (EFAULT) OK ← user_ok（P0-6）
+  fault: 全部判据通过（内核没有被用户故障打死）  ← trap.cpp 的故障分类
+  ```
 
 判据脚本（本区 15 个文件全过）。注意"整改前"要取**各自文件的上一版**，
 不能一律拿 `cb646ab`（那是 M0 里程碑提交；本区有 9 个文件是在它之后才新建或被改过代码的）：
