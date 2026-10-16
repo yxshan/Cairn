@@ -343,10 +343,10 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 w1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 1 /*O_WRONLY*/, 0);
         report("openat(已存在文件, O_WRONLY) == -EROFS（不返回只读 fd）", w1 == -30, w1);
-        /* ★ 契约变更（V14 第二波）：文件系统不再只读，所以"O_CREAT 必须回 EROFS"
-         *   这条断言已经不成立 —— 它断的是"fs 只读"这个**限制**，而限制是被有意去掉的。
-         *   换成两条更强的：新建必须成功且内容写得进读得出；只读的边界改由**归档条目**
-         *   承担（下面 w1/w3 与新增的 w4 就是那条边界）。 */
+        /* 契约变更（第二波）：文件系统不再只读，所以"O_CREAT 必须回 EROFS"这条断言
+         * 已经不成立 —— 它断的是"fs 只读"这个限制，而限制是被有意去掉的
+         * （理由与净效果参见 docs/v1/子代理-t16-实现说明.md 第 6 节）。
+         * 换成三条更强的：新建必须成功、内容写得进读得出、只读边界改由归档条目承担。 */
         const i64 w2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/v14v-new"),
                                  0x40 | 0x200 | 1 /*O_CREAT|O_TRUNC|O_WRONLY*/, 0o644);

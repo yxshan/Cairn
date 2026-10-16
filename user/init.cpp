@@ -533,10 +533,28 @@ extern "C" void _start(long argc, char** argv) noexcept
                     if (want[i][k] == 0) { break; }
                 }
             }
-            usr::write_str(ok ? "t16: " : "t16: BAD ");
-            usr::write_str(mark[i]);
-            usr::write_str("\n");
+            /* 成功才打带 T16-OK 的标记；失败打另一种字符串 ——
+             * 失败信息里绝不能出现标记本身，否则门禁的 grep 会被自己的失败信息喂饱，
+             * 那条门禁就永远红不了（等于没判）。 */
+            if (ok) {
+                usr::write_str("t16: ");
+                usr::write_str(mark[i]);
+                usr::write_str("\n");
+            } else {
+                usr::write_str("t16: MISS step ");
+                usr::write_num(i);
+                usr::write_str("\n");
+            }
         }
+    }
+
+    /* 再直接问一次 `utimensat`：`busybox touch` 在这一步失败时也可能以 0 退出，
+     * 所以"系统调用真的存在且回 0"必须自己单独判，不能靠 shell 的退出码 ——
+     * 否则这条门禁永远红不了，等于没有判。 */
+    {
+        const i64 ut = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/f1"), 0, 0);
+        usr::write_str(ut == 0 ? "t16: T16-OK-UTIM\n" : "t16: MISS utimensat\n");
     }
 
     (void)usr::sys1(usr::Nr_exit, 0);

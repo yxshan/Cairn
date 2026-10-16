@@ -330,6 +330,8 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ t16: 截断重定向没有成立（O_TRUNC 或既有文件写路径）"; ok=0; }; \
 	grep -q 'T16-OK-TOUCH' $(BUILD)/run.log \
 	  || { echo "  ✗ t16: touch 没有成立（utimensat 或内容保持）"; ok=0; }; \
+	grep -q 'T16-OK-UTIM' $(BUILD)/run.log \
+	  || { echo "  ✗ t16: utimensat 没有回 0（touch 的核心操作）"; ok=0; }; \
 	grep -q 'fault: 全部判据通过（内核没有被用户故障打死）' $(BUILD)/run.log \
 	  || { echo "  ✗ U 态故障打死了内核或没投 SIGSEGV/SIGILL（F1 / t8 的 blocker）"; ok=0; }; \
 	grep -q 'fault: child exit=0' $(BUILD)/run.log \
