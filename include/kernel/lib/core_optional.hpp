@@ -2,7 +2,7 @@
 #define KERNEL_LIB_CORE_OPTIONAL_HPP
 
 /**
- * @brief lib：`Optional<T>` —— "缺失"的唯一表达方式（参见 F10）。
+ * @brief lib：`Optional<T>` —— "缺失"的唯一表达方式（参见 S4.7 F10）。
  *
  * @resp    表达"有值 / 无值"两种状态，并给出取值、取值或回退、以及对值做变换。
  * @nonresp 不表达"为什么没有"：需要把失败原因带出去时用 `Result<T,E>`；

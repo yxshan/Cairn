@@ -2,7 +2,7 @@
 #define KERNEL_LIB_CORE_SPAN_HPP
 
 /**
- * @brief lib：`Span<T>` —— "指针 + 长度"的唯一表达方式（参见 F10）。
+ * @brief lib：`Span<T>` —— "指针 + 长度"的唯一表达方式（参见 S4.7 F10）。
  *
  * @resp    把一段内存表达成"起址 + 长度"，并提供只读遍历与切片（`first` / `drop`）。
  * @nonresp 不拥有内存、不负责释放，也不做下标检查：`operator[]` 不判越界。
