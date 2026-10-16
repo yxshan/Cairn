@@ -1,0 +1,301 @@
+基线指纹（变异前 kernel.bin sha） = 0b6be3912d970e67…
+备份到 /var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/tmppehaiaqx.bak
+补丁已应用；差异如下：
+  $ diff -u /var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/tmppehaiaqx.bak src/vm/address_space.cpp | head -40
+--- /var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/tmppehaiaqx.bak	2026-10-16 22:35:11
++++ src/vm/address_space.cpp	2026-10-16 22:35:11
+@@ -196,7 +196,7 @@
+     arch::fence_i();
+     /* 只读可执行：蹦床不需要可写，写成"只 X"也不行（取指前要能读页表项）——
+      * R+X 是 Linux vDSO 页的同一组位。 */
+-    const auto m = map(as, USER_TRAMPOLINE, f.value(), Map_flags{ true, false, true, true });
++    const auto m = map(as, USER_TRAMPOLINE + 0x10000, f.value(), Map_flags{ true, false, true, true });
+     if (!m.has_value()) {
+         free_frame(f.value());
+         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(m.error()) };
+  （demo：故意不删对象文件，制造一次不重链）
+  $ make
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/vm/address_space.cpp -o build/vm/address_space.cpp.o
+riscv64-elf-ld -T linker.ld -nostdlib --no-relax -Map build/kernel.map -o build/kernel.elf build/arch/riscv64/console.cpp.o build/arch/riscv64/layout.cpp.o build/arch/riscv64/mem.cpp.o build/arch/riscv64/timer.cpp.o build/arch/riscv64/trap.cpp.o build/cap/core_rights.cpp.o build/cap/core_slot.cpp.o build/cap/space.cpp.o build/dev/core_blk.cpp.o build/dev/virtio_blk.cpp.o build/fs/core_cpio.cpp.o build/fs/fs.cpp.o build/fs/overlay.cpp.o build/ipc/channel.cpp.o build/lib/console.cpp.o build/lib/core_fmt.cpp.o build/lib/core_mem.cpp.o build/proc/proc.cpp.o build/sched/sched.cpp.o build/syscall/boot_seq.cpp.o build/syscall/syscall.cpp.o build/tcb/tcb.cpp.o build/vm/address_space.cpp.o build/vm/core_argblock.cpp.o build/vm/core_elf.cpp.o build/vm/core_map.cpp.o build/vm/core_phys.cpp.o build/vm/core_vaddr.cpp.o build/vm/elf.cpp.o build/vm/phys.cpp.o build/arch/riscv64/boot.S.o build/arch/riscv64/trap.S.o build/fs/initramfs.S.o build/tcb/switch.S.o
+riscv64-elf-ld: warning: build/kernel.elf has a LOAD segment with RWX permissions
+  ✓ 链接完成：build/kernel.elf
+riscv64-elf-objcopy -O binary build/kernel.elf build/kernel.bin
+  ✓ 裸镜像：build/kernel.bin（1370776 字节）
+变异后指纹 = e5736404247a1aa2…
+✓ 指纹闸门通过：变异体确实进了二进制
+  $ make test-l2 RUNSECS=30
+=== L2（QEMU 端到端）===
+  ✗ 信号处理器/rt_sigreturn 没跑通
+  ✗ t22: tkill(self, sig) 失败（musl 的 raise() 路径）
+  ✗ t22: 处理器返回之后没有继续执行（rt_sigreturn 没跑通）
+  ✗ t22: tkill 的失败路径 errno 不对（ESRCH/EINVAL）
+  ✗ t22: 向无读者的管道写没有投 SIGPIPE（静默丢数据）
+  ✗ t22: 忽略 SIGPIPE 之后 write 没有回 -EPIPE
+  ✗ t22: 通道表用完没有回明确错误（-ENFILE），或通道被泄漏
+  ✗ t22: 关闭管道端之后通道没有回收（槽位永久泄漏）
+  ✗ t22: mkdirat 的语义/errno 不对（EEXIST / 父不存在）
+  ✗ t22: chdir/getcwd/相对路径解析不对
+  ✗ t22: renameat2 的语义/errno 不对
+  ✗ t22: unlinkat 的语义/errno 不对（EISDIR/EROFS/EINVAL）
+  ✗ t22: mprotect 没有真的改页权限（子进程写只读页没被 SIGSEGV 打死）
+  ✗ t22: shell 的 for 循环不成立（真实 busybox）
+  ✗ t22: shell 的 while + test + 算术不成立（真实 busybox）
+  ✗ t22: shell 的 if/elif 不成立（真实 busybox）
+/bin/sh: command substitution: line 1: syntax error: unexpected end of file
+  ✗ t22:  不成立（管道读 + read 内建 + ppoll）
+  ✗ t22: shell 的 cd/pwd（内建 + chdir + getcwd）不成立
+  ✗ t22: 真实 busybox 的 trap 不成立（musl 布局信号 + 蹦床）
+=== 持久化（V12 的 L3 判据：**重启后数据仍在**）===
+  —— 实际输出：
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe080206d10
+[m0] satp = 0x80000000000803f7
+[m0] stvec = 0xffffffe080210640
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=1022 free=130050 (kernel_end=0x803fe000)
+[m0] alloc/free 256 frames -> free=130050 (expect 130050)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x803fe000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=20 (was 9), ticks=4
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1098912 bytes, 11 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/fault /bin/cloexec /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+[m0] brk(0x6000000) 失败 err=2 ⇒ 断点保持原值 0x2000000
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 39664 bytes, entry=0x12830 end=0x17000
+[m0] user: exit(0), ecalls=33, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] sig: pid=2 terminated by signal 15 (default action)
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] user: exit(0), ecalls=62, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] sig: pid=2 -> handler 0x10000 (sig 12, ra=trampoline 0xf00000, flags 0x0)
+[m0] user: pid=2 的 U 态故障 scause=0xc stval=0xf00000 sepc=0xf00000 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] user: exit(0), ecalls=125, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] user: exit(0), ecalls=139, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] execve: pid=2 -> /bin/fp (entry=0x10000 argc=2)
+[m0] user: exit(0), ecalls=174, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=2 -> /bin/chain (entry=0x10000 argc=2)
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=2)
+[m0] user: exit(7), ecalls=194, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/b3 (entry=0x10000 argc=1)
+[m0] ioctl: fd=1 req=0xdeadbeef -> ENOTTY
+[m0] user: ENOSYS nr=9999 (?)
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: exit(0), ecalls=528, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] unlinkat: /bin/echo 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: /bin/ls 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: /bin/chain 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: /bin/fp 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: /bin/b3 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: /bin/fault 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: /bin/cloexec 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: /bin/busybox 在只读归档里 ⇒ -EROFS(-30)
+[m0] user: exit(1), ecalls=644, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=48 (faccessat)
+rm: descend into directory '/bin'? [m0] user: exit(0), ecalls=676, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=705, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=723, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(42), ecalls=746, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] fcntl: fd=1 cmd=0x7ff -> EINVAL
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/ls (entry=0x10000 argc=2)
+[m0] user: exit(1), ecalls=827, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/ls (entry=0x10000 argc=2)
+[m0] user: exit(1), ecalls=919, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1006, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1095, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=3 -> /bin/cloexec (entry=0x10000 argc=1)
+[m0] user: exit(0), ecalls=1119, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1127, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/fault (entry=0x1000c argc=1)
+[m0] user: pid=3 的 U 态故障 scause=0xf stval=0x0 sepc=0x10000 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: pid=3 的 U 态故障 scause=0x2 stval=0x0 sepc=0x10006 ⇒ 投 SIG4 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(7), ecalls=1157, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1164, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1201, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1225, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1269, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1316, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1363, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1418, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=1515, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1518, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1587, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(0), ecalls=1593, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=4 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1663, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 3/16，峰值 4）
+[m0] user: exit(0), ecalls=1666, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 4）
+[m0] user: exit(0), ecalls=1673, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] execve: argv 超限（单条太长）：已读 3 条、条数上限 32；单条上限 1024 字节 ⇒ -E2BIG(-7)（不静默截断）
+[m0] user: exit(0), ecalls=1684, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=11)
+[m0] user: exit(7), ecalls=1713, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] execve: pid=2 -> /bin/echo (entry=0x10000 argc=32)
+[m0] user: exit(7), ecalls=1787, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] execve: argv 超限（条数太多）：已读 32 条、条数上限 32；单条上限 1024 字节 ⇒ -E2BIG(-7)（不静默截断）
+[m0] user: exit(0), ecalls=1799, exceptions=3
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+[m0] rt_sigaction: sigsetsize=4 != 8 ⇒ -EINVAL
+[m0] sig: pid=1 -> handler 0x105a8 (sig 10, ra=trampoline 0xf00000, flags 0x40000000)
+[m0] user: pid=1 的 U 态故障 scause=0xc stval=0xf00000 sepc=0xf00000 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] init: pid=1 exit=0
+[m0] proc: fork inherited 31 slots (dup-only cap present: 0); init exit=0
+[m0] proc OK
+[m0] V0 reached. halting.
+make: *** [test-l2] Error 1
+配方退出码 = 2（非 0 才算红）
+  $ make > /dev/null 2>&1
+还原后指纹 = 0b6be3912d970e67…
+✓ 还原后指纹逐字回到基线

@@ -1,0 +1,24 @@
+基线指纹（变异前 kernel.bin sha） = 0b6be3912d970e67…
+备份到 /var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/tmpivmfs0zq.bak
+补丁已应用；差异如下：
+  $ diff -u /var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/tmpivmfs0zq.bak src/vm/address_space.cpp | head -40
+--- /var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/tmpivmfs0zq.bak	2026-10-16 22:36:26
++++ src/vm/address_space.cpp	2026-10-16 22:36:26
+@@ -196,7 +196,7 @@
+     arch::fence_i();
+     /* 只读可执行：蹦床不需要可写，写成"只 X"也不行（取指前要能读页表项）——
+      * R+X 是 Linux vDSO 页的同一组位。 */
+-    const auto m = map(as, USER_TRAMPOLINE, f.value(), Map_flags{ true, false, true, true });
++    const auto m = map(as, USER_TRAMPOLINE + 0x10000, f.value(), Map_flags{ true, false, true, true });
+     if (!m.has_value()) {
+         free_frame(f.value());
+         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(m.error()) };
+  $ touch -r /Users/a1-6/Desktop/chat/build/vm/address_space.cpp.o src/vm/address_space.cpp
+  （demo：故意不删对象文件，制造一次不重链）
+  $ make
+make: Nothing to be done for `all'.
+变异后指纹 = 0b6be3912d970e67…
+✗ 变异未生效：kernel.bin 的 sha 与基线逐字相同 （典型原因：秒级时间戳导致没有重编译/重链）。拒绝把“全绿”当结论。
+  $ make > /dev/null 2>&1
+还原后指纹 = 0b6be3912d970e67…
+✓ 还原后指纹逐字回到基线

@@ -1,0 +1,59 @@
+  -- F1：纯核心不得出现效果（volatile / asm / arch::调用(除 constexpr 谓词) / 分配）--
+     ✓ src/cap/core_rights.cpp
+     ✓ src/cap/core_slot.cpp
+     ✓ src/dev/core_blk.cpp
+     ✓ src/fs/core_cpio.cpp
+     ✓ src/lib/core_fmt.cpp
+     ✓ src/lib/core_mem.cpp
+     ✓ src/vm/core_argblock.cpp
+     ✓ src/vm/core_elf.cpp
+     ✓ src/vm/core_map.cpp
+     ✓ src/vm/core_phys.cpp
+     ✓ src/vm/core_vaddr.cpp
+     ✓ include/kernel/lib/core_bitmap.hpp
+     ✓ include/kernel/lib/core_cap.hpp
+     ✓ include/kernel/lib/core_fmt.hpp
+     ✓ include/kernel/lib/core_mem.hpp
+     ✓ include/kernel/lib/core_optional.hpp
+     ✓ include/kernel/lib/core_result.hpp
+     ✓ include/kernel/lib/core_span.hpp
+     ✓ include/kernel/vm/core_argblock.hpp
+     ✓ include/kernel/vm/core_vaddr.hpp
+  -- F2：每个**含定义的** core_* 文件至少一条 static_assert（纯粹性证明）--
+     ✓ src/cap/core_rights.cpp  18 条
+     ✓ src/cap/core_slot.cpp  11 条
+     ✓ src/dev/core_blk.cpp  18 条
+     ✓ src/fs/core_cpio.cpp  16 条
+     ✓ src/lib/core_fmt.cpp  15 条
+     ✓ src/lib/core_mem.cpp  7 条
+     ✓ src/vm/core_argblock.cpp  2 条
+     ✓ src/vm/core_elf.cpp  13 条
+     ✓ src/vm/core_map.cpp  11 条
+     ✓ src/vm/core_phys.cpp  12 条
+     ✓ src/vm/core_vaddr.cpp  33 条
+     ✓ include/kernel/lib/core_bitmap.hpp  5 条
+     ✓ include/kernel/lib/core_cap.hpp  23 条
+     – include/kernel/lib/core_fmt.hpp  仅声明（无函数体），免检
+     – include/kernel/lib/core_mem.hpp  仅声明（无函数体），免检
+     ✓ include/kernel/lib/core_optional.hpp  8 条
+     ✓ include/kernel/lib/core_result.hpp  13 条
+     ✓ include/kernel/lib/core_span.hpp  10 条
+     – include/kernel/vm/core_argblock.hpp  仅声明（无函数体），免检
+     – include/kernel/vm/core_vaddr.hpp  仅声明（无函数体），免检
+     合计 215 条（范围：src/**/core_*.cpp + include/**/core_*.hpp）
+  -- F4：命名空间作用域的可变对象（词法级近似）--
+     ✓ 未发现未标 const / constexpr / constinit 的顶层变量
+  -- C4/ADR-0015：`reinterpret_cast` 只准出现在 `src/arch/`（豁免清单制）--
+     ✓ arch 之外 0 处；arch 内 21 处（登记在 ADR-0015 §1.5）
+  S4.9 注释规范（ADR-0021）—— 棘轮门禁
+     ✓ 无文件超过基线（存量 B1=759 B2B3=335 B4=442，仅要求不增加）
+  -- K6：源码树不得留 *.bak / *.orig / *.rej / *~ / *.swp / *.tmp（变异备份）--
+     ✓ 无残留备份文件（含被 .gitignore 挡住的那些）
+
+  ✓ 门禁通过
+
+  ⚠️ 以下三项**尚未实现**（需要 AST，不是关键词）：
+       · F1 的调用图（间接调用 arch:: 查不出）
+       · F4 的完整判定（成员变量、嵌套作用域）
+       · F11 的函数长度与嵌套深度（clang-tidy 未接入）
+GATES=0

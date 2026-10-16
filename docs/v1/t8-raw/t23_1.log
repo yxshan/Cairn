@@ -1,0 +1,237 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe080206d10
+[m0] satp = 0x80000000000803f2
+[m0] stvec = 0xffffffe080210640
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=1017 free=130055 (kernel_end=0x803f9000)
+[m0] alloc/free 256 frames -> free=130055 (expect 130055)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x803f9000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1078592 bytes, 11 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/fault /bin/cloexec /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+hello from U-mode
+1 MiB
+16 MiB
+128 MiB
+[m0] brk(0x6000000) 失败 err=2 ⇒ 断点保持原值 0x2000000
+memtest OK
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 19344 bytes, entry=0x1000c end=0x14000
+V14V: ==== verifier t8 独立探针开始（探针 T23：独立验证第三波（信号蹦床 / 三个顺带修复 / SIGPIPE+ENFILE / 六条系统调用 / shell 特性））====
+V14V PASS t23: rt_sigaction(内核 ABI, sigsetsize=8) 回 0 = 0
+[m0] sig: pid=1 -> handler 0x10000 (sig 10, ra=trampoline 0xf00000, flags 0x0)
+V14V PASS t23: tkill(self, USR1) 回 0（不再是 -EPERM） = 0
+V14V PASS t23: 处理器真的执行了（g_fired==1） = 1
+V14V PASS t23: tkill(不存在的 pid) == -ESRCH(-3) = -3
+V14V PASS t23: tkill(self, 0) == -EINVAL(-22) = -22
+V14V PASS t23: 处理器返回后主流程继续（蹦床 rt_sigreturn 生效） = 1
+[m0] user: exit(134217728), ecalls=63, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V PASS t23: fork 之后子进程第一次 mmap 成功（不是 Already_mapped） = 0
+V14V PASS t23: 连开 18 条管道再关掉全部成功（槽位回收了） = 18
+V14V PASS t23: 第 19 条也成功（上一轮若泄漏就会在这里失败） = 0
+[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=32）⇒ -EMFILE(-24)
+V14V FAIL t23: 通道表满时回 -ENFILE(-23) = -24
+V14V PASS t23: 满之前确实占到了若干条通道（n >= 4） = 14
+[m0] write: pid=2 向无读者的通道 0 写 2 字节 ⇒ 投 SIGPIPE(13) 并回 -EPIPE(-32)
+[m0] sig: pid=2 terminated by signal 13 (default action)
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO SIGPIPE wait 状态 = 13
+V14V PASS t23: 无读者写 ⇒ 子进程被 SIGPIPE(13) 打死 = 13
+[m0] write: pid=1 向无读者的通道 1 写 2 字节 ⇒ 投 SIGPIPE(13) 并回 -EPIPE(-32)
+V14V PASS t23: 忽略 SIGPIPE 后 write == -EPIPE(-32) = -32
+[m0] mkdirat: /d23 已存在 ⇒ -EEXIST(-17)
+V14V PASS t23: mkdirat 成功回 0 = 0
+V14V PASS t23: mkdirat 已存在回 -EEXIST(-17) = -17
+V14V PASS t23: mkdirat 父不存在回 -ENOENT(-2) = -2
+[m0] chdir: pid=1 -> /bin
+V14V INFO chdir /bin 后 getcwd = "/bin"
+V14V PASS t23: chdir(/bin) 回 0 = 0
+V14V PASS t23: chdir 后 getcwd == /bin = 0
+V14V PASS t23: chdir 之后相对路径能打开（openat("echo") >= 3） = 3
+V14V PASS t23: chdir 不存在的路径回 -ENOENT(-2) = -2
+V14V PASS t23: chdir 到普通文件回 -ENOTDIR(-20) = -20
+[m0] chdir: pid=1 -> /
+[m0] unlinkat: /f23 不存在 ⇒ -ENOENT(-2)
+[m0] unlinkat: /bin/echo 在只读归档里 ⇒ -EROFS(-30)
+[m0] unlinkat: flags=0x200 未支持（AT_REMOVEDIR=0x200）⇒ -EINVAL(-22)
+V14V PASS t23: unlinkat 删普通文件回 0 = 0
+V14V PASS t23: unlinkat 不存在回 -ENOENT(-2) = -2
+V14V PASS t23: unlinkat 删归档文件回 -EROFS(-30) = -30
+V14V PASS t23: unlinkat 对目录（不带 AT_REMOVEDIR）回 -EISDIR(-21) = -21
+V14V FAIL t23: unlinkat(AT_REMOVEDIR) 删空目录回 0 = -22
+[m0] renameat2: /f23a -> /f23b OK
+[m0] renameat2: /hello.txt 在只读归档里 ⇒ -EROFS(-30)
+[m0] renameat2: flags=0x1 未支持 ⇒ -EINVAL(-22)
+V14V PASS t23: renameat2 成功回 0 = 0
+V14V PASS t23: renameat2 源不存在回 -ENOENT(-2) = -2
+V14V PASS t23: renameat2 动归档条目回 -EROFS(-30) = -30
+V14V PASS t23: renameat2 未知 flags 回 -EINVAL(-22) = -22
+V14V PASS t23: 用例 mmap 两页 RW 成功 = 134217728
+[m0] mprotect: 0x50000000 len=0x1000 prot=0x1 失败 err=5 ⇒ -12
+V14V PASS t23: mprotect(RW -> R) 回 0 = 0
+V14V PASS t23: mprotect 未对齐回 -EINVAL(-22) = -22
+V14V PASS t23: mprotect 未映射回 -ENOMEM(-12) = -12
+EXCEPTION scause=0xf stval=0x8000000 sepc=0x10c68 spp=0
+  ↑ 来自 U 模式的故障 ⇒ 交给组合根**杀掉该进程**（不 panic 内核）
+[m0] user: pid=2 的 U 态故障 scause=0xf stval=0x8000000 sepc=0x10c68 ⇒ 投 SIG11 并终止该进程（内核继续）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO 写只读页的 wait 状态 = 11
+V14V PASS t23: 子进程写只读页被 SIGSEGV(11) 打死 = 11
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=410, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO shell 特性（for/while/if） = "T23-FOR-a
+T23-FOR-b
+T23-FOR-c
+T23-WHILE-0
+T23-WHILE-1
+T23-WHILE-2
+T23-IF-THEN
+"
+V14V PASS t23: for 列表 a/b/c 三项都打印 = 78
+V14V PASS t23: while + [ + $(( )) 循环三次 = 0
+V14V PASS t23: if/elif 走的是 elif 分支，且没打 BAD 分支 = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=493, exceptions=1
+[m0] user: exit(0), ecalls=507, exceptions=1
+[m0] sched: 回收 2 个已死执行体（在册 2/16，峰值 4）
+[m0] chdir: pid=2 -> /bin
+[m0] user: exit(0), ecalls=513, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+V14V INFO shell 特性（管道 while read + cd） = "T23-READ-x
+T23-CD-/bin
+"
+V14V PASS t23: 管道 while read 取到 x = 23
+V14V PASS t23: cd /bin 之后 $PWD == /bin（走内核的 chdir/getcwd） = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] sig: pid=2 -> handler 0x4c4da (sig 10, ra=trampoline 0xf00000, flags 0x0)
+[m0] user: exit(0), ecalls=576, exceptions=1
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+V14V INFO 真实 busybox 的 trap = "T23-TRAP
+T23-TRAP-AFTER
+"
+V14V PASS t23: 真实 busybox 的 trap：处理器执行 = 24
+V14V PASS t23: trap 之后 shell 继续（T23-TRAP-AFTER） = 0
+V14V DONE checks=42 fails=2
+[m0] user: exit(1), ecalls=599, exceptions=1
+[m0] init: pid=1 exit=1
+[m0] proc: fork inherited 15 slots (dup-only cap present: 0); init exit=1
+PANIC: fork+exec test failed (V10)
+qemu-system-riscv64: terminating on signal 15 from pid 4300 (<unknown process>)
