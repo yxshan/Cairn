@@ -41,11 +41,11 @@ include/kernel/arch/riscv64/pte.hpp	0	0	0
 include/kernel/arch/sbi.hpp	0	0	0
 include/kernel/arch/timer.hpp	0	0	0
 include/kernel/arch/trap.hpp	0	0	0
-include/kernel/cap/rights.hpp	4	0	6
+include/kernel/cap/rights.hpp	0	0	0
 include/kernel/cap/space.hpp	22	5	15
-include/kernel/dev/blk.hpp	6	2	1
-include/kernel/fs/fs.hpp	11	0	4
-include/kernel/ipc/channel.hpp	20	1	6
+include/kernel/dev/blk.hpp	0	0	0
+include/kernel/fs/fs.hpp	0	0	0
+include/kernel/ipc/channel.hpp	0	0	0
 include/kernel/lib/assert.hpp	1	1	2
 include/kernel/lib/console.hpp	8	6	8
 include/kernel/lib/core_bitmap.hpp	9	0	6
