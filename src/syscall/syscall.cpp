@@ -1301,6 +1301,15 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
         const proc::Pid target = (want > 0) ? static_cast<proc::Pid>(want) : proc::No_pid;
         const bool nohang = (opts & 1ull) != 0;
+        /* ★ t11（t8 的 F4 requiredFix 的后半句）：`a2` 的**其它位要在日志里显式登记**，
+         *   而不只是代码注释。`WUNTRACED(2)`/`WCONTINUED(8)` 在 v1 不可能有可报告的
+         *   状态变化（我们从不停止/继续子进程）⇒ 接受并忽略是**语义等价**，
+         *   但它必须在日志里看得见，否则"未支持"与"没有变化"分不清。 */
+        if ((opts & (2ull | 8ull)) != 0) {
+            lib::kprintf("[m0] wait4: options=0x%x（WUNTRACED/WCONTINUED：v1 从不停止子进程"
+                         " ⇒ 无可报告的状态变化，按等价语义处理）\n",
+                         static_cast<unsigned long>(opts));
+        }
         if (target != proc::No_pid && proc::find_child(me, target) == proc::No_pid) {
             f.x[10] = static_cast<u64>(-10); break;                              // -ECHILD
         }

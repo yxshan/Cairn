@@ -258,6 +258,11 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 w0 = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
                                  reinterpret_cast<u64>(&st), 1 /*WNOHANG*/, 0);
         report("wait4(存在的子进程, WNOHANG) 未阻塞且回 0", w0 == 0, w0);
+        /* ★ t11：`a2` 的其它位要能被**日志**看见（t8 的 F4 requiredFix 后半句） */
+        u64 st2 = 0;
+        const i64 w0b = usr::sys4(usr::Nr_wait4, static_cast<u64>(k1),
+                                  reinterpret_cast<u64>(&st2), 3 /*WNOHANG|WUNTRACED*/, 0);
+        report("wait4(WNOHANG|WUNTRACED) 同样不阻塞（内核日志登记 options）", w0b == 0, w0b);
         /* 不存在的 pid ⇒ -ECHILD（Linux 语义），而不是"随便收一个" */
         const i64 w1 = usr::sys4(usr::Nr_wait4, 9999, reinterpret_cast<u64>(&st), 1, 0);
         report("wait4(9999) == -ECHILD（按 pid 过滤）", w1 == -10, w1);

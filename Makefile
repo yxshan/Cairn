@@ -268,6 +268,8 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ wait4 没有按 pid 过滤（F4）"; ok=0; }; \
 	grep -q 'wait4(存在的子进程, WNOHANG) 未阻塞且回 0.*OK' $(BUILD)/run.log \
 	  || { echo "  ✗ wait4 的 WNOHANG 语义不对（F4）"; ok=0; }; \
+	grep -q 'wait4: options=0x3' $(BUILD)/run.log \
+	  || { echo "  ✗ wait4 的 a2 其它位没有在日志里登记（F4）"; ok=0; }; \
 	grep -q 'openat(已存在文件, O_WRONLY) == -EROFS.*OK' $(BUILD)/run.log \
 	  || { echo "  ✗ openat 没有读 flags（F5：只读 fs 上的写意图应回 -EROFS）"; ok=0; }; \
 	grep -q 'busybox rm -rf /bin 非 0 退出.*OK' $(BUILD)/run.log \
