@@ -60,7 +60,7 @@ extern "C" void _start(long argc, char** argv) noexcept
 // ② 判据是"trap 前后 f8 与 fcsr 逐位相同"：`Fp_bits_42` 是 42.0 的 IEEE-754 位模式（写进去再读回来比对）。
     // ---- ② f8 与 fcsr 跨 trap 存活 ----
     usr::fp_write_f8(usr::Fp_bits_42);
-    usr::fp_write_frm(1);                       // frm = 1（向零舍入）：fcsr 里最容易被漏存的那几位
+    usr::fp_write_frm(1);                       /* frm = 1：向零舍入 */
     // 下面这一句本身就是一次 ecall（一次完整的 trap：保存 + 恢复）—— 它是这条判据的"分界线"。
     usr::write_str("fp: wrote f8=42.0, frm=1; now re-reading after a trap... ");
 
