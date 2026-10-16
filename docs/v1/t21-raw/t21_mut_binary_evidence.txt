@@ -1,0 +1,11 @@
+=== 变异 M-A（退回非阻塞）前/后 ===
+076eb31b0436b91cd98828a8738a3e49743b468e  build/kernel.bin
+30秒常数 0x11e1a300 出现次数 = 1
+ffffffe08020b91a l     F .text	0000000000000334 _ZN6kernel7syscall12_GLOBAL__N_17fd_readEjmmm
+--- 变异后 ---
+076eb31b0436b91cd98828a8738a3e49743b468e  build/kernel.bin
+30秒常数出现次数 = 1
+ffffffe08020b91a l     F .text	0000000000000334 _ZN6kernel7syscall12_GLOBAL__N_17fd_readEjmmm
+=== 变异 M-B（忽略写端已关）后 ===
+kernel.bin sha = 19a76373106e238ed56c0e583c2aee1f5a9c94cb（变异中，已还原）
+fd_read 大小 0x334 → 0x32e

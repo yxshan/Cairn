@@ -1,0 +1,9 @@
+== 探针 t21_verify ==
+riscv64-elf-ld: warning: build/v14v/user_t21_verify.elf has a LOAD segment with RWX permissions
+  ✓ initramfs：build/v14v/initramfs.cpio（1073904 字节，11 个条目）
+riscv64-elf-ld: warning: build/v14v/kernel.elf has a LOAD segment with RWX permissions
+  ✓ 变体内核：build/v14v/kernel_variant.bin（1331048 字节）
+  ✓ QEMU 日志：/tmp/t21/t21_ma_probe.log（209 行）
+[m0] proc: fork inherited 17 slots (dup-only cap present: 0); init exit=1
+PANIC: fork+exec test failed (V10)
+qemu-system-riscv64: terminating on signal 15 from pid 81759 (<unknown process>)
