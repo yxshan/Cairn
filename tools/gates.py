@@ -40,7 +40,7 @@ def comment_counts(path: Path) -> tuple[int, int, int]:
                 b1 += 1
             if "★" in s or "→" in s or "⇒" in s:
                 b23 += 1
-        if CODE_RE.search(s) and "参见" not in s:
+        if CODE_RE.search(s) and "参见" not in s and "@see" not in s:
             b4 += 1
     return b1, b23, b4
 
