@@ -29,11 +29,28 @@ GATE_RE = re.compile(
 
 
 def gate_patterns() -> "list[tuple[bool, str]]":
-    """从 test-l2 的展开配方里取出全部门禁的 (是否 -E, 模式)。"""
-    out = subprocess.run(["make", "-n", "test-l2"], capture_output=True, text=True,
-                         cwd=ROOT).stdout
-    text = " ".join(l.strip() for l in out.splitlines() if l.startswith("\t"))
+    """从 Makefile 的 test-l2 配方**文本**里取出全部门禁的 (是否 -E, 模式)。
+
+    这里刻意不跑 `make -n test-l2`：那条配方的首行含 `$(MAKE)`，`-n` 并不会阻止
+    它执行，于是体检本身会把 `build/disk.img` 删掉并顺带破坏并发的 QEMU 测试。
+    直接读文本没有副作用，也不需要构建产物。"""
+    text = (ROOT / "Makefile").read_text(encoding="utf-8")
     return [(m.group(1) == "E", m.group(2)) for m in GATE_RE.finditer(text)]
+
+
+def gate_total() -> int:
+    """`test-l2` 配方里"会报 ✗"的判据总条数（含删行式体检覆盖不到的那些）。"""
+    text = (ROOT / "Makefile").read_text(encoding="utf-8")
+    return sum(1 for line in text.splitlines() if "✗" in line and "ok=0" in line)
+
+
+def disk_fingerprint() -> "tuple[int, int] | None":
+    """`build/disk.img` 的大小与 mtime（用作"体检不得动它"的判据）。"""
+    f = ROOT / "build" / "disk.img"
+    if not f.exists():
+        return None
+    st = f.stat()
+    return (st.st_size, int(st.st_mtime))
 
 
 def _tmp(data: str) -> str:
@@ -71,6 +88,7 @@ def main() -> int:
         return 2
 
     data = log.read_text(encoding="utf-8", errors="replace")
+    disk_before = disk_fingerprint()
     pats = gate_patterns()
     if not pats:
         print("✗ 没有从 Makefile 的 test-l2 里解析出门禁 —— 配方格式变了？")
@@ -84,10 +102,31 @@ def main() -> int:
     print(f"门禁 = {total}")
     print(f"绿（在本日志上命中）     = {total - len(missing)}/{total}")
     print(f"红（删掉匹配行后不命中） = {total - len(not_discriminating)}/{total}")
+
+    # 覆盖边界：删行式红方向只对"读 build/run.log 的 grep -q"这一类成立。
+    # 计数式、`[ $$ok -eq 1 ]` 式、MiB 循环式的那几条原理上不在这套体检里 ——
+    # 列为边界而不是假装它们被覆盖了。
+    all_gates = gate_total()
+    print(f"覆盖边界：test-l2 配方共 {all_gates} 条判据，其中 {total} 条是"
+          f"读 {log.name} 的 grep -q（删行式体检覆盖），其余 {all_gates - total} 条"
+          f"（计数式 / 循环式 / 多趟持久化）不在本体检内，需靠机制变异或真实运行证明。")
+    print("注意：本体检的红方向看不见"
+          "『标记也印在失败信息里』这一类缺陷"
+          "（删掉匹配行后门禁仍会命中），这类门禁必须另做机制变异。")
+
     for p in missing:
         print(f"  （未命中）{p[:70]}")
     for p in not_discriminating:
         print(f"  （不具判别力）{p[:70]}")
+
+    # 体检自己不得动 build/disk.img（F4 的判据：并发的 QEMU 测试不该被它破坏）。
+    disk_after = disk_fingerprint()
+    if disk_before != disk_after:
+        print(f"✗ 体检动了 build/disk.img：{disk_before} -> {disk_after}")
+        return 1
+    if disk_before is not None:
+        print(f"build/disk.img 未被改动（size={disk_before[0]}）")
+
     return 0 if (not missing and not not_discriminating) else 1
 
 

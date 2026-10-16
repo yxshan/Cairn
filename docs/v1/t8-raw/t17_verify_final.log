@@ -1,0 +1,337 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe08020603e
+[m0] satp = 0x80000000000803df
+[m0] stvec = 0xffffffe08020dde0
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=998 free=130074 (kernel_end=0x803e6000)
+[m0] alloc/free 256 frames -> free=130074 (expect 130074)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x803e6000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+[m0] sched OK
+[m0] chan: round trip ok (0xaaaa111122223333 / 0xbbbb444455556666)
+[m0] chan: cap moved through channel (obj=0x12346000); untransferable one REJECTED
+[m0] chan OK
+[m0] blk: 探测到 8 个 virtio-mmio 槽位；容量 2048 扇区（1024 KiB）
+[m0] blk: 超块无效 —— 当作全新磁盘
+[m0] blk: 已写回；下次开机应当是第 1 次
+[m0] blk OK
+[m0] fs: initramfs 1080376 bytes, 11 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/fault /bin/cloexec /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[m0] fs OK
+[m0] memtest: /memtest -> ELF 5816 bytes, entry=0x10000 end=0x11000
+hello from U-mode
+1 MiB
+16 MiB
+128 MiB
+memtest OK
+[m0] user: exit(0), ecalls=20, exceptions=0
+[m0] memtest: pid=1 exit=0
+[m0] user OK
+[m0] init: /init -> ELF 21128 bytes, entry=0x10000 end=0x14000
+V14V: ==== verifier t8 独立探针开始（t17 独立复核：可写 fs + Dir/File 权利层 + 三处顺带修复）====
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=63, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO [t17/0 负对照原文] status=0 out="T17-SENTINEL
+"
+V14V PASS t17/0 负对照：拿错期望值必须判否 = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=125, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO [t17/A1 > new：shell 退出码 0 且无输出] status=0 out=""
+V14V PASS t17/A1 > new：shell 退出码 0 且无输出 = 0
+V14V PASS t17/A1 内容读回 == 't17new\n' = 7
+V14V PASS t17/A1 st_size == 7 = 7
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=201, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO [t17/A2 >> 追加：先写第一条] status=0 out=""
+V14V PASS t17/A2 >> 追加：先写第一条 = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=262, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO [t17/A2 >> 追加：再追加第二条] status=0 out=""
+V14V PASS t17/A2 >> 追加：再追加第二条 = 0
+V14V PASS t17/A2 内容 == 'l1\nl2\n'（真追加，不是覆盖） = 6
+V14V PASS t17/A2 st_size == 6 = 6
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=338, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO [t17/A3 > existing：先写 13 字节的长内容] status=0 out=""
+V14V PASS t17/A3 > existing：先写 13 字节的长内容 = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=399, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO [t17/A3 > existing：再用 > 截断成 2 字节] status=0 out=""
+V14V PASS t17/A3 > existing：再用 > 截断成 2 字节 = 0
+V14V PASS t17/A3 内容只剩 'X\n'（旧内容被截断） = 2
+V14V PASS t17/A3 st_size == 2 = 2
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=482, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+V14V INFO [t17/A4 touch 新建：shell 退出码 0] status=0 out=""
+V14V PASS t17/A4 touch 新建：shell 退出码 0 = 0
+V14V PASS t17/A4 touch 出的文件存在且 st_size == 0 = 0
+V14V PASS t17/A4 touch 出的空文件可读且立刻 EOF = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=573, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=588, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+V14V INFO [t17/A5 touch 既有文件（先 sleep 1）] status=0 out=""
+V14V PASS t17/A5 touch 既有文件的 shell 退出码 0 = 0
+V14V INFO [t17/A5 newfstatat 的 mtime 前后] before=0 after=0
+V14V INFO [t17/A5 fstat 的 mtime] mtime=4
+V14V PASS t17/A5 touch 之后内容仍是空的（touch 不改内容） = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(1), ecalls=665, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+V14V INFO [t17/A6 写不存在的目录] status=1 out="sh: can't create /nosuchdir17/f: nonexistent directory
+"
+V14V PASS t17/A6 写不存在的目录：shell 必须失败 = 1
+V14V PASS t17/A6 且报的是 nonexistent directory = 33
+V14V PASS t17/A6 且没有凭空建出目录/文件 = 0
+V14V PASS t17/B1 /bin/echo O_WRONLY == -EACCES(-13) = -13
+V14V PASS t17/B2 对照：/bin/echo O_RDONLY 成功且读得到字节 = 16
+V14V PASS t17/B3 /hello.txt O_WRONLY == -EROFS(-30) = -30
+V14V PASS t17/B4 对照：/hello.txt O_RDONLY 读回 25 字节 = 25
+V14V PASS t17/B5 /bin/nf17 O_CREAT == -EACCES(-13) = -13
+V14V PASS t17/B6 对照：起点目录 /t17g O_CREAT 成功 = 3
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(1), ecalls=777, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+V14V INFO [t17/B7 shell 追加只读归档] status=1 out="sh: can't create /hello.txt: Read-only file system
+"
+V14V PASS t17/B7 shell 撞只读归档失败 = 1
+V14V PASS t17/B7 报了 Read-only file system = 29
+V14V PASS t17/B7 且 /hello.txt 仍是 25 字节、内容未变 = 25
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=884, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+V14V INFO [t17/C1 两层嵌套 sh 能创建文件] status=0 out=""
+V14V PASS t17/C1 两层嵌套 sh 能创建文件 = 0
+V14V PASS t17/C1 孙进程写的文件读回 == 'NEST\n' = 5
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=968, exceptions=0
+[m0] execve: pid=4 -> /bin/busybox (entry=0x101d4 argc=2)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=993, exceptions=0
+[m0] sched: 回收 2 个已死执行体（在册 2/16，峰值 4）
+[m0] user: exit(0), ecalls=996, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 4）
+V14V INFO [t17/C2 echo | busybox cat 收到原文] status=0 out="t17pipe
+"
+V14V PASS t17/C2 echo | busybox cat 收到原文 = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1080, exceptions=0
+[m0] execve: pid=4 -> /bin/busybox (entry=0x101d4 argc=2)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=1108, exceptions=0
+[m0] execve: pid=5 -> /bin/busybox (entry=0x101d4 argc=2)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=1133, exceptions=0
+[m0] sched: 回收 3 个已死执行体（在册 2/16，峰值 5）
+[m0] user: exit(0), ecalls=1137, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 5）
+V14V INFO [t17/C2b 三段管道 echo | cat | cat 收到原文] status=0 out="t17p3
+"
+V14V PASS t17/C2b 三段管道 echo | cat | cat 收到原文 = 0
+V14V PASS t17/C3 utimensat(显式 mtime=1234) == 0 = 0
+V14V INFO [t17/C3 newfstatat 读回的 mtime] mtime=0
+V14V PASS t17/C3b UTIME_OMIT 两项：rc==0 = 0
+V14V PASS t17/C3c UTIME_NOW：rc==0 = 0
+V14V PASS t17/C3d 不存在的路径 == -ENOENT(-2) = -2
+V14V INFO [t17/C3e 归档条目的 utimensat] rc=0
+V14V INFO [t17/C3f/C3g] newfstatat=0（恒 0）； fstat=5
+V14V PASS t17/C3f newfstatat 的时间戳恒 0（任务单 §5.2 ④ 的缺口仍在） = 0
+V14V PASS t17/C3g fstat 报的是 now、不是存下的 1234（两条路径都不暴露它） = 5
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1245, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 5）
+V14V INFO [t17/D1a 105 字节脚本] status=0 out="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+"
+V14V INFO [t17/D1a 输出字节数] len=101
+V14V PASS t17/D1a 105 字节脚本不被截断（输出恰 101 字节） = 101
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1303, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 5）
+V14V INFO [t17/D1b 155 字节脚本] status=0 out="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+"
+V14V INFO [t17/D1b 输出字节数] len=123
+V14V PASS t17/D1b 超过 128 字节的脚本确实被截断（echo 跑到了、但字节少了） = 123
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1378, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 5）
+[m0] user: exit(0), ecalls=1381, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 5）
+V14V INFO [t17/D2 命令替换 $( )] status=0 out="s--e
+"
+V14V PASS t17/D2 $() 确实拿不到内容（与 t16 清单一致） = 0
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] execve: pid=3 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=1458, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 5）
+[m0] user: exit(0), ecalls=1461, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 5）
+V14V INFO [t17/D3 touch 失败时的退出码] status=0 out="T17RC=0
+"
+V14V PASS t17/D3 touch 失败仍以 0 退出（与 t16 清单一致） = 0
+V14V DONE checks=43 fails=0
+[m0] user: exit(0), ecalls=1482, exceptions=0
+[m0] init: pid=1 exit=0
+[m0] proc: fork inherited 28 slots (dup-only cap present: 0); init exit=0
+[m0] proc OK
+[m0] V0 reached. halting.
+qemu-system-riscv64: terminating on signal 15 from pid 66412 (<unknown process>)

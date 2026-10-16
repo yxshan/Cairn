@@ -1,0 +1,9 @@
+== 探针 t17_verify ==
+riscv64-elf-ld: warning: build/v14v/user_t17_verify.elf has a LOAD segment with RWX permissions
+  ✓ initramfs：build/v14v/initramfs.cpio（1080376 字节，11 个条目）
+riscv64-elf-ld: warning: build/v14v/kernel.elf has a LOAD segment with RWX permissions
+  ✓ 变体内核：build/v14v/kernel_variant.bin（1336240 字节）
+  ✓ QEMU 日志：docs/v1/t8-raw/t17_verify_final.log（337 行）
+[m0] proc OK
+[m0] V0 reached. halting.
+qemu-system-riscv64: terminating on signal 15 from pid 66412 (<unknown process>)

@@ -1,0 +1,127 @@
+Fri Oct 16 11:42:49 UTC 2026
+=== HEAD ===
+10076c9
+=== make test（干净重跑，期间不做任何其他构建/探针） ===
+=== L1（hosted）===
+  ✓ src/cap/core_rights.cpp        static_assert 全部成立
+  ✓ src/cap/core_slot.cpp          static_assert 全部成立
+  ✓ src/dev/core_blk.cpp           static_assert 全部成立
+  ✓ src/fs/core_cpio.cpp           static_assert 全部成立
+  ✓ src/lib/core_fmt.cpp           static_assert 全部成立
+  ✓ src/lib/core_mem.cpp           static_assert 全部成立
+  ✓ src/vm/core_argblock.cpp       static_assert 全部成立
+  ✓ src/vm/core_elf.cpp            static_assert 全部成立
+  ✓ src/vm/core_map.cpp            static_assert 全部成立
+  ✓ src/vm/core_phys.cpp           static_assert 全部成立
+  ✓ src/vm/core_vaddr.cpp          static_assert 全部成立
+L1 格式化测试（V1 的 L1 验证手段）
+  ✓ to_dec                 "0"
+  ✓ to_dec                 "9"
+  ✓ to_dec                 "10"
+  ✓ to_dec                 "1234567"
+  ✓ to_dec                 "18446744073709551615"
+  ✓ to_hex                 "0"
+  ✓ to_hex                 "f"
+  ✓ to_hex                 "deadbeef"
+  ✓ to_hex                 "ffffffffffffffff"
+  ✓ to_i64_dec             "0"
+  ✓ to_i64_dec             "-1"
+  ✓ to_i64_dec             "-1234"
+  ✓ to_i64_dec             "-9223372036854775808"
+  ✓ 截断保护           truncated=1 written=3 且未越界
+  ✓ V1（L1）通过
+L1 分配器测试（V2 的 L1 验证手段）
+  ✓ 总帧数 = Frame_count（= RAM_SIZE / 4 KiB）
+  ✓ 保留 512 帧（2 MiB）
+  ✓ 空闲 = 总数 - 保留
+  ✓ 能分配到帧
+  ✓ 首次分配落在第 512 帧（0x8020_0000），保留区不可分配
+  ✓ 分配后空闲数减一
+  ✓ 连续分配地址逐个递增（首次适配）
+  ✓ 分配结果页对齐
+  ✓ 分配结果落在 RAM 内
+  ✓ 归还后空闲数加一
+  ✓ 再次分配复用刚归还的帧
+  ✓ 取空后空闲数 = 0
+  ✓ 池空时返回空（不是越界、不是保留帧）
+  ✓ 取空的帧数 = 空闲总数，既不多也不少
+  ✓ 归还保留区的帧也生效 —— 本层只判定位图，不判定归属（已知局限）
+  ✓ 归还后立即可再分配
+  ✓ V2（L1）通过
+L1 C3 衰减断言（V3 的 L1 验证手段）
+  ✓ 穷举 8 位掩码全部 65536 组：C3 核心不变式成立
+  ✓ 穷举通用权利层全部 16 组：派生不放大
+  ✓ full() 含 Map
+  ✓ only(Read) 不含 Write
+  ✓ Frame 引导默认值 = {Read, Map} = 0x9
+  ✓ 引导默认值不含 Write（最小授权：要写帧须显式衰减出 Write）
+  ✓ 从 boot_default 再衰减到 {Read} 成立
+  ✓ 衰减后 Map 确实没了
+  ✓ 衰减结果被源覆盖（C3）
+  ✓ 反过来不成立 —— 放大是不可能的
+  ✓ Duplicate 位独立
+  ✓ 持有 Duplicate 不等于持有 Transfer（ADR-0012 的继承闸门依赖这一点）
+  ✓ GAll 含 Transfer
+  ✓ V3（L1，C3 部分）通过
+L1 能力表测试（V3：创建 / 派生 / 衰减 / 释放）
+  ✓ create：铸造成立
+  ✓ create：占用一个槽位
+  ✓ resolve：刚铸的能力可用
+  ✓ resolve：取回的是同一个对象
+  ✓ derive：衰减派生成立
+  ✓ derive：**分配了新槽位**（不是视图）
+  ✓ derive：新槽位的 id 与源不同
+  ✓ resolve：派生出的能力可用
+  ✓ 槽位的 kind = Frame
+  ✓ 槽位里存的是**衰减后**的权利（唯一真相）
+  ✓ 槽位记录了来源索引
+  ✓ 再铸一个只有 Read 的能力
+  ✓ 派生：请求的权利确实被覆盖 → 成立
+  ✓ release：释放成立
+  ✓ release：live_count 恰好减一
+  ✓ release：重复释放被拒
+  ✓ resolve：已释放的能力不可用
+  ✓ 释放后能再铸
+  ✓ 新能力**复用了刚释放的槽位**
+  ✓ 但代数已递增 ⇒ 旧 id 不会复活
+  ✓ 用**旧 Cap**（旧代数）resolve 仍然失败 —— 这就是代数存在的理由
+  ✓ 表满时 create 返回空，且恰好装下 capacity() 个
+  ✓ V3（L1）通过
+L1 映射标志 → PTE 位（V4 的纯核心部分）
+  ✓ 穷举 16 种：恰好 10 种合法（R/X/RX/RW/RWX 各 ×2 个 user 取值）
+  ✓ 每一种合法组合的位都与请求逐位一致；非法组合都报 Bad_flags
+  ✓ 内核 RW = V|A|D|R|W|G
+  ✓ 用户 RW 带 U 且**不带 G**
+  ✓ 三权限全无 → Bad_flags
+  ✓ 只写（W 而无 R）→ Bad_flags（RISC-V 不允许只写页）
+  ✓ 只读可执行（RX）合法 —— RISC-V 允许只执行页
+  ✓ 0x1000 在用户窗口内
+  ✓ PLIC 的**物理**地址数值上在窗口内（X12 的现象）
+  ✓ 但 MMIO 窗口**不在**用户窗口内 ⇒ 用户页装不进去
+  ✓ 直映射窗口也不在
+  ✓ V4（L1，纯核心）通过
+=== auxv 表（P0-2）===
+  ✓ AT_PHDR 原样带上（glibc 静态起动必需）
+  ✓ AT_PHENT = e_phentsize
+  ✓ AT_PHNUM = e_phnum
+  ✓ AT_ENTRY = e_entry
+  ✓ AT_PAGESZ = 4096（musl 的 page_size）
+  ✓ AT_CLKTCK = 100
+  ✓ AT_RANDOM 指向栈上那 16 字节
+  ✓ AT_EXECFN 指向 argv[0]
+  ✓ AT_SECURE = 0
+  ✓ uid/gid 系的四项都在
+  ✓ AT_BASE = 0（静态链接，无解释器）
+  ✓ 最后一项是 AT_NULL
+  ✓ AT_NULL 之前没有提早结束的空洞
+  ✓ 不溢出 Max_auxv
+  ✓ 同一输入 → 同一张表（纯函数）
+  ✓ auxv 表全部判据通过
+  ✓ 磁盘镜像：build/disk.img（1048576 字节，已清零）
+=== L2（QEMU 端到端）===
+=== 持久化（V12 的 L3 判据：**重启后数据仍在**）===
+  ✓ 重启后数据仍在：第 1 趟留下的计数器被第 2 趟读到（1 → 2）
+  ✓ V0 + higher-half + pte 一致性 + vm core + lib + 帧分配 + 能力表 + sstc + 页表映射 + 时钟 + 调度 + 通道 + 用户态 + 内存系统调用 + 进程 + 文件系统 + 块设备 + 管道与能力传递 + 信号 + 目录（内核侧）
+  ✓ V14 新增：U 态浮点（ADR-0020 544 B 帧）+ 用户指针校验（P0-6）+ 18 个系统调用语义（/bin/b3）+ 静态 busybox 的 sh -c 真实跑通
+TEST_EXIT=0
+Fri Oct 16 11:48:54 UTC 2026

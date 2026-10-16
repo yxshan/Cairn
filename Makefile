@@ -332,6 +332,12 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ t16: touch 没有成立（utimensat 或内容保持）"; ok=0; }; \
 	grep -q 'T16-OK-UTIM' $(BUILD)/run.log \
 	  || { echo "  ✗ t16: utimensat 没有回 0（touch 的核心操作）"; ok=0; }; \
+	grep -q 'T18-OK-MTIME' $(BUILD)/run.log \
+	  || { echo "  ✗ t18: mtime 写得进读不回（utimensat 假成功）"; ok=0; }; \
+	grep -q 'T18-OK-LONGARG' $(BUILD)/run.log \
+	  || { echo "  ✗ t18: 长脚本被截断（单条 argv 上限太小）"; ok=0; }; \
+	grep -q 'T18-OK-CMDSUB-abc' $(BUILD)/run.log \
+	  || { echo "  ✗ t18: 命令替换取不到内容（通道读没有阻塞语义）"; ok=0; }; \
 	grep -q 'fault: 全部判据通过（内核没有被用户故障打死）' $(BUILD)/run.log \
 	  || { echo "  ✗ U 态故障打死了内核或没投 SIGSEGV/SIGILL（F1 / t8 的 blocker）"; ok=0; }; \
 	grep -q 'fault: child exit=0' $(BUILD)/run.log \

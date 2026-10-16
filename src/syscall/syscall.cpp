@@ -94,7 +94,7 @@ inline void wr_le32(lib::u8* p, lib::u32 v) noexcept
  * 这里的裸指针是**文件内类型**（`Arg_list` 与 `exec_into` 都不出这个翻译单元），
  * 不违反 F10（F10 管的是**模块接口**）。 */
 inline constexpr lib::usize Max_args = 8;
-inline constexpr lib::usize Arg_max_len = 128;   // 单个 argv/envp 字符串的上限（busybox 的 `sh -c` 够用）
+inline constexpr lib::usize Arg_max_len = 1024;  // 单个 argv/envp 字符串的上限（`sh -c` 的长脚本要装得下）
 
 struct Arg_list {
     const char* item[Max_args]{};   // F14
@@ -433,6 +433,33 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
  * 三条分派、能力运行期检查）—— 复制第二份就是"第二份真相"，本项目反复踩过。
  * 这两个 helper 返回"写了/读了多少字节"，或**负的 errno**。 */
 
+/* 这条通道还有活着的写端吗？跨进程看，而且只认 `Live` 进程 ——
+ * 僵尸进程的 fd 表还没回收，但它的写端已经等于关了。
+ *
+ * 为什么要问这个：shell 的 `$( )` 与 `a | b` 都靠"读到 0 表示写端关完"来判断
+ * 子进程写完了。本内核原来的通道读是**非阻塞**的（空就回 0），于是命令替换在
+ * 子进程写入之前就拿到 0，`$( )` 永远取到空串。把它们分开需要这一句查询。 */
+[[nodiscard]] bool channel_has_writer(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept
+{
+    for (lib::u64 p = 1; p <= proc::Max_procs; ++p) {
+        const auto pid = static_cast<proc::Pid>(p);
+        const auto snap = proc::get(pid);
+        if (!snap.has_value() || snap.value().state != proc::State::Live) { continue; }
+        auto& sp = proc::space_of(pid);
+        for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+            if (pid == me && k == fd) { continue; }
+            const auto x = proc::fd_get(pid, k);
+            if (!x.has_value() || !x.value().used) { continue; }
+            if (x.value().kind != proc::Fd_kind_channel) { continue; }
+            if (x.value().object != ch) { continue; }
+            if (sp.usable_raw(x.value().cap, cap::Kind::Channel,
+                              static_cast<lib::u16>(ipc::Channel::R::Send),
+                              lib::GAll.mask)) { return true; }
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] lib::i64 fd_write(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -548,11 +575,20 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
             return -9;
         }
         const lib::u64 n = (len < kChunk) ? len : kChunk;
-        const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
-                                      static_cast<lib::usize>(n));
-        if (!r.has_value()) { return -5; }
-        if (r.value() > 0) { arch::copy_to_user(uva, buf, r.value()); }
-        return static_cast<lib::i64>(r.value());
+        /* 阻塞语义：空且还有活着的写端时让出执行体再试；写端全没了才是 EOF。
+         * 循环有上界 —— 上界到了按 EOF 返回，宁可短读也不让内核卡死在这里。 */
+        for (lib::u64 spin = 0;; ++spin) {
+            const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
+                                          static_cast<lib::usize>(n));
+            if (!r.has_value()) { return -5; }
+            if (r.value() > 0) {
+                arch::copy_to_user(uva, buf, r.value());
+                return static_cast<lib::i64>(r.value());
+            }
+            if (spin >= 20'000) { return 0; }
+            if (!channel_has_writer(me, fd, d.value().object)) { return 0; }
+            sched::yield();
+        }
     }
 
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
@@ -727,7 +763,7 @@ void close_fd(proc::Pid me, lib::u64 fd) noexcept
     /* 若是管道/套接字端，且**没有别的 fd** 还指着同一个通道，就回收通道。 */
     if (d.value().kind == proc::Fd_kind_channel) {
         const lib::u64 ch = d.value().object;
-        /* 引用计数必须**跨进程**看：管道的两端常常分处两个进程（shell 的管道
+        /* 引用计数必须跨进程看：管道的两端常常分处两个进程（shell 的管道
          * 就是这样），只看本进程的 fd 表会在 shell 关掉自己那一份时把整条通道
          * 回收掉，另一端的 read/write 随即拿到 EIO。 */
         bool still = false;
@@ -779,7 +815,7 @@ void close_cloexec_fds(proc::Pid me) noexcept
  * 偏移依据：dev@0 ino@8 mode@16 nlink@20 uid@24 gid@28 rdev@32 pad@40
  *           size@48 blksize@56 pad2@60 blocks@64 atime@72 mtime@88 ctime@104 */
 void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
-               lib::u64 size, lib::u64 now_sec) noexcept
+               lib::u64 size, lib::u64 mtime_sec) noexcept
 {
     for (lib::u64 k = 0; k < 128; ++k) { st[k] = 0; }
     wr_le64(st + 0, 1);                        // st_dev：合成的"这一个"设备
@@ -790,7 +826,10 @@ void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
     wr_le64(st + 48, size);
     wr_le32(st + 56, 4096);                    // st_blksize
     wr_le64(st + 64, (size + 511) / 512);      // st_blocks
-    const lib::u64 t = now_sec;
+    /* 三个时间戳取同一个值：本内核没有区分 atime/mtime/ctime 的语义，
+     * 但必须与"条目上记着的那个时间"一致 —— 否则 `utimensat` 就成了假成功
+     * （写进去、读不回来）。 */
+    const lib::u64 t = mtime_sec;
     for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, t); }   // atime/mtime/ctime（秒）
 }
 
@@ -1164,7 +1203,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (!want_creat) { f.x[10] = static_cast<u64>(-2); break; }                   // -ENOENT
         if (!p_create) { f.x[10] = static_cast<u64>(-13); break; }  // -EACCES
         {
-            const auto now = static_cast<lib::u32>(arch::read_time() / 100u);
+            const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
             const auto made = fs::overlay_create(full, static_cast<lib::u32>(a3), now);
             if (!made.has_value()) {
                 const int code = (made.error() == fs::Fs_err::No_space) ? -28 : -5;    // -ENOSPC
@@ -1489,7 +1528,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
          * `flags` 只接受 0。 */
         constexpr lib::u64 kUtimens_omit = 0x3FFF'FFFEull;
         const lib::u64 times_va = a2;
-        lib::u64 mtime_sec = static_cast<lib::u64>(arch::read_time() / 100u);
+        lib::u64 mtime_sec = static_cast<lib::u64>(arch::read_time() / 10'000'000ull);
         bool want_time = true;
 
         if (times_va != 0) {
@@ -1644,6 +1683,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             wr_le64(st + 8, e.value());                                      // st_ino
             const auto sz = fs::size_of(e.value());
             wr_le64(st + 48, sz.has_value() ? sz.value() : 0);               // st_size
+            /* 时间戳同样从条目来：`utimensat` 写进去的值必须在这里读得回来，
+             * 否则那条系统调用就是假成功（写到 0 与 1970 是同一种病）。 */
+            const lib::u64 mt = fs::mtime_of(e.value());
+            for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, mt); }
         }
         arch::copy_to_user(a2, st, sizeof(st));
         f.x[10] = 0;
@@ -1908,7 +1951,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             if (d.value().kind == 1) {                               // 文件
                 const auto sz = fs::size_of(d.value().object);
                 fill_stat(st, d.value().object, 0o100644u, 1,
-                          sz.has_value() ? sz.value() : 0, now);
+                          sz.has_value() ? sz.value() : 0, fs::mtime_of(d.value().object));
             } else if (d.value().kind == 3) {                        // 目录
                 fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
             } else if (d.value().kind == 4) {                        // 控制台（字符设备）

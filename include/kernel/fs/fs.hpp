@@ -166,6 +166,10 @@ void mount(lib::Span<const lib::u8> archive) noexcept;
 
 [[nodiscard]] lib::Result<lib::u64, Fs_err> size_of(lib::u64 entry) noexcept;
 
+/* 条目的修改时间（秒）。覆盖层条目给出记下的那个值；归档条目目前恒 0，
+ * 因为本内核还不解析 cpio 头的 mtime 字段（已知限制，见实现说明）。 */
+[[nodiscard]] lib::u32 mtime_of(lib::u64 entry) noexcept;
+
 /* 归档里是否存在这个名字（不论它是普通文件还是目录）。
  * 与 `open` 的区别：`open` 只认普通文件，而"要不要新建"必须看全部名字。 */
 [[nodiscard]] bool archive_has(const char* path) noexcept;

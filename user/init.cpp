@@ -557,6 +557,113 @@ extern "C" void _start(long argc, char** argv) noexcept
         usr::write_str(ut == 0 ? "t16: T16-OK-UTIM\n" : "t16: MISS utimensat\n");
     }
 
+    /* ---- 时间戳必须"写得进、读得回"（否则 utimensat 就是假成功）----
+     *
+     * 写一个已知的 mtime，再用两条独立路径读回来比对：`fstat` 与 `newfstatat`。
+     * 两条都等于那个已知值才算过 —— 只到"系统调用返回 0"不算，那正是上一版的错。 */
+    {
+        static u8 ts[32] = { ' ' };
+        const u64 known = 1700000000ull;
+        /* 两项 `timespec`（每项 tv_sec + tv_nsec，各 8 字节小端）：atime 与 mtime 都写同一个值。
+         * 逐字节算出来，别手写十进制"看起来像"的字节 —— 第一版就是那么错的。 */
+        for (unsigned k = 0; k < 32; ++k) { ts[k] = 0; }
+        for (unsigned rep = 0; rep < 2; ++rep) {
+            u64 v = known;
+            for (unsigned k = 0; k < 8; ++k) {
+                ts[rep * 16 + k] = static_cast<u8>(v & 0xFFull);
+                v >>= 8;
+            }
+            for (unsigned k = 8; k < 16; ++k) { ts[rep * 16 + k] = 0; }
+        }
+        const i64 set = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
+                                  reinterpret_cast<u64>("/f1"), reinterpret_cast<u64>(ts), 0);
+        /* 小端读 u64：init 里没有探针那套 `rd64`，就地写一个。 */
+        const auto rd = [](const u8* q) -> u64 {
+            u64 v = 0;
+            for (int k = 7; k >= 0; --k) { v = (v << 8) | q[k]; }
+            return v;
+        };
+        static u8 st1[128] = { 1 };
+        static u8 st2[128] = { 1 };
+        const i64 fd1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                  reinterpret_cast<u64>("/f1"), 0, 0);
+        i64 m1 = -1, m2 = -1;
+        if (fd1 >= 3) {
+            (void)usr::sys2(usr::Nr_fstat, static_cast<u64>(fd1), reinterpret_cast<u64>(st1));
+            (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd1));
+            m1 = static_cast<i64>(rd(st1 + 88));
+        }
+        (void)usr::sys4(usr::Nr_newfstatat, static_cast<u64>(-100),
+                        reinterpret_cast<u64>("/f1"), reinterpret_cast<u64>(st2), 0);
+        m2 = static_cast<i64>(rd(st2 + 88));
+        const bool ok = (set == 0) && (m1 == static_cast<i64>(known))
+                        && (m2 == static_cast<i64>(known));
+        usr::write_str(ok ? "t18: T18-OK-MTIME\n" : "t18: MISS mtime\n");
+        usr::write_str("t18: mtime fstat=");
+        usr::write_num(m1);
+        usr::write_str(" newfstatat=");
+        usr::write_num(m2);
+        usr::write_str("\n");
+    }
+
+    /* ---- 长脚本：单条 argv 不能再被截断（`sh` 要能跑真实脚本）----
+     *
+     * 脚本长于 155 字节，末尾才打标记：截断的话标记不会出现。 */
+    {
+        static char lscript[320] = { ' ' };
+        static const char head[] = "echo v18 > /f7; busybox cat /f7; ";
+        static const char tail[] = "echo T18-OK-LONGARG";
+        unsigned w = 0;
+        for (unsigned k = 0; head[k] != 0 && w < sizeof(lscript) - 1; ++k) { lscript[w++] = head[k]; }
+        for (unsigned r = 0; r < 26 && w < sizeof(lscript) - 1; ++r) {
+            lscript[w++] = ':'; lscript[w++] = ' '; lscript[w++] = ';'; lscript[w++] = ' ';
+        }
+        for (unsigned k = 0; tail[k] != 0 && w < sizeof(lscript) - 1; ++k) { lscript[w++] = tail[k]; }
+        lscript[w] = 0;
+        usr::write_str("t18: 脚本长度 = ");
+        usr::write_num(w);
+        usr::write_str("\n");
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char g0[] = "busybox";
+            static char g1[] = "sh";
+            static char g2[] = "-c";
+            static char* gav[5] = { g0, g1, g2, lscript, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(gav), 0, 0);
+            usr::write_str("t18: MISS exec\n");
+            (void)usr::sys1(usr::Nr_exit_group, 5);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+    }
+
+    /* ---- 命令替换：`$( )` 必须真的拿到子进程的输出 ----
+     *
+     * 这要求通道读有阻塞语义（空且仍有写端时让出重试，写端关完才是 EOF）。 */
+    {
+        static char cscript[96] = { ' ' };
+        static const char cs[] = "X=$(busybox echo abc); echo T18-OK-CMDSUB-$X";
+        unsigned w = 0;
+        for (unsigned k = 0; cs[k] != 0 && w < sizeof(cscript) - 1; ++k) { cscript[w++] = cs[k]; }
+        cscript[w] = 0;
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char h0[] = "busybox";
+            static char h1[] = "sh";
+            static char h2[] = "-c";
+            static char* hav[5] = { h0, h1, h2, cscript, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(hav), 0, 0);
+            usr::write_str("t18: MISS exec cmdsub\n");
+            (void)usr::sys1(usr::Nr_exit_group, 5);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                        reinterpret_cast<u64>(&st), 0, 0);
+    }
+
     (void)usr::sys1(usr::Nr_exit, 0);
     for (;;) { }
 }

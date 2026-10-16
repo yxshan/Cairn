@@ -103,6 +103,14 @@ lib::Result<u64, Fs_err> size_of(u64 entry) noexcept
     return lib::Result<u64, Fs_err>{ e.value().data_size };
 }
 
+lib::u32 mtime_of(u64 entry) noexcept
+{
+    if (!overlay_is(entry)) { return 0; }
+    Overlay_info info{};
+    if (!overlay_info(entry, &info)) { return 0; }
+    return info.mtime;
+}
+
 lib::Result<lib::u32, Fs_err> mode_of(u64 entry) noexcept
 {
     if (overlay_is(entry)) {
