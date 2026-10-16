@@ -7,15 +7,17 @@
  * @resp    按固定顺序算出一张 `auxv` 表：把 `AT_*` 键与调用方给的值配对，
  *          并以 `AT_NULL` 结束。
  * @nonresp 不碰内存、不调 `arch::`、不决定把表摆在哪：往用户栈上摆表是副作用外壳
- *          （`syscall` 的 `push_arg_block`）的事。也不参与任何内核判定。
+ *          （`src/syscall/syscall.cpp` 的 `push_arg_block`）的事。也不参与任何内核判定：
+ *          这些键只是 libc 起动的输入。
  * @onfail  表容量固定：算出来的项数不会超过 `Max_auxv`，因此没有失败返回。
  *
- * @note 为什么这是硬前置（不是"锦上添花"）：libc 起动时必读 `auxv` ——
- *       musl（静态）要 `AT_PAGESZ`（缺了它 malloc 与 sysconf 的页取整全错）、
- *       `AT_RANDOM`（stack canary 的初始化）、`AT_UID`/`AT_EUID`/`AT_GID`/`AT_EGID`、
- *       `AT_SECURE`、`AT_EXECFN`；glibc（静态）还要 `AT_PHDR`/`AT_PHNUM`/`AT_PHENT`。
- *       早期实现按 psABI 摆了 `argc`/`argv`/`envp` 就停在 envp 的 NULL，
- *       后面什么都没有。
+ * @note 为什么这是硬前置（不是"锦上添花"）：libc 起动时必读 `auxv`。
+ *       musl（静态）要 `AT_PAGESZ`（即 `libc.page_size`；缺了它 malloc 与 `sysconf`
+ *       的页取整全错）、`AT_RANDOM`（stack canary 的 `__init_ssp`）、
+ *       `AT_UID`/`AT_EUID`/`AT_GID`/`AT_EGID`、`AT_SECURE`、`AT_EXECFN`；
+ *       glibc（静态）要上面全部，再加 `AT_PHDR`/`AT_PHNUM`/`AT_PHENT`
+ *       （`_dl_aux_init` 要用它来定位 TLS，即 `PT_TLS`）。
+ *       早期实现按 psABI 摆了 `argc`/`argv`/`envp` 就停在 envp 的 NULL，后面什么都没有。
  */
 
 #include <kernel/lib/types.hpp>

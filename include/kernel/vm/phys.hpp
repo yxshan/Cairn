@@ -137,7 +137,7 @@ void init(Phys_addr reserved_end) noexcept;
  * 为什么需要它：内核 trap 栈必须是连续的物理帧 —— 入口把 `sp` 设成"栈顶"之后，
  * 所有压栈都按虚拟地址连续递减，而直映射是恒等的（`direct_kva(pa) = DIRECT_BASE + pa`），
  * 所以只有连续的帧才拼得成一个可用的栈。
- * 逐帧取在有空洞时不保证连续性，故不能拿它凑栈。 */
+ * `alloc_frame()` 逐帧取在有空洞时不保证连续性，故不能拿它凑栈。 */
 [[nodiscard]] lib::Optional<Phys_addr> alloc_frame_run(usize n) noexcept;
 
 /* 归还一个由 `alloc_frame_run` 取出的连续段（长度必须与取的时候一致）。 */

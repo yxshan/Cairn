@@ -6,16 +6,17 @@
  *
  * @resp    建立与解除映射、按需分配中间层页表帧、用户栈与信号蹦床页的映射、
  *          改页权限，以及 `brk`/`mmap`/`munmap` 的机制与用户指针校验。
- * @nonresp 不碰页表内存本身：读写字面量在 `arch`（只有 `arch` 允许做
- *          `reinterpret_cast`，参见 ADR-0015 §1.5）。也不实现按需分页与 COW。
+ * @nonresp 不碰页表内存本身：读写字面量在 `arch`（即 `arch/riscv64/mem.hpp`；
+ *          只有 `arch` 允许做 `reinterpret_cast`，参见 ADR-0015 §1.5）。
+ *          也不实现按需分页与 COW。
  * @onfail  失败返回 `Map_err`，由调用方翻译成 errno；部分成功必须回滚的路径
  *          （`brk`、`mmap`）在实现里逐页回滚，不留半个区间。
  *
  * @invariant `Address_space` 是无权利对象类型（两个之一，另一个是 `Thread`），
  *            它的 `Spec` 退化为零掩码单值类型（参见 ADR-0010 §2.4）：
- *            `full()` 是空的、`intersect` 返回自身、没有 `permits`。
+ *            `full() == {}`、`intersect` 返回自身、没有 `permits`。
  *            "持有即全权"由 `cap` 的运行期闸门自然满足：`rights == 0` 时任何请求
- *            都被子集判据覆盖。
+ *            都被 `mask_subset_of` 覆盖。
  */
 
 #include <kernel/arch/mem.hpp>

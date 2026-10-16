@@ -61,7 +61,7 @@ void puts(const char* s) noexcept;
  *       `%x` 取 `unsigned long`、`%%` 打出 `%`。
  *       未知转换按字面输出（`%q` 就打出 `%q`），不 panic。
  * @warning 没有 `%p`，这是刻意的：把指针转成整数必须用 `reinterpret_cast`，
- *          而它被限死在 `src/arch/`（参见 ADR-0015 §1.5）；门禁的 C4 检查会把它抓出来
+ *          而它被限死在 `src/arch/`（参见 ADR-0015 §1.5）；`tools/gates.py` 的 C4 检查会把它抓出来
  *          （第一次就是在这个函数的 `%p` 分支上抓到的）。打印地址一律写 `0x%x`
  *          并传 `lib::u64`。
  * @warning 参数类型必须与转换严格对应：本函数不做任何类型检查，

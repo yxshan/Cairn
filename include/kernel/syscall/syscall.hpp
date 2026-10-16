@@ -12,7 +12,8 @@
  * @onfail  失败按系统调用约定返回负 errno；用户态异常则终止该进程而不是拖垮内核。
  *
  * @note 编号用 riscv64 的真实值（以编号为主键的清单参见 S5.3；数值来自随附的
- *       ABI 表，权威源是内核 UAPI 的 `asm-generic/unistd.h`）。
+ *       ABI 表 `docs/abi/riscv64-syscalls.tsv`，权威源是内核 UAPI 的
+ *       `asm-generic/unistd.h`）。
  */
 
 #include <kernel/arch/trap.hpp>
