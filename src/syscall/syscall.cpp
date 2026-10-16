@@ -1355,7 +1355,8 @@ void close_cloexec_fds(proc::Pid me) noexcept
  * @note 作用不只是"释放 fd 槽位"：通道的回收只挂在 `close` 这一条路径上，
  *       而退出/被杀的进程不会再自己 `close`。少了这一步，一个持有管道端的子进程
  *       死掉就等于永久吃掉一个通道槽位 —— 通道的引用查询看的是 fd 表，
- *       不看进程是否还活着（见 `channel_has_writer` 里"僵尸写端不算活写端"的口径）。
+ *       不看进程是否还活着（那处查询旧名叫 `channel_others_refer`，就是现在的
+ *       `channel_has_writer`；见它里面"僵尸写端不算活写端"的口径）。
  */
 void release_all_fds(proc::Pid me) noexcept
 {
@@ -1937,7 +1938,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (!ent.has_value()) {
             // 不能就这么 `break`：子进程已经登记好了（pid 槽位、地址空间、trap 栈、
             // 能力空间都建好了），直接返回会永久泄漏它们；更糟的是
-            // 父进程永远看得见"还有子进程"，于是它的等待循环一直空转。
+            // `has_children(me)` 恒为真，父进程永远看得见"还有子进程"，于是等待循环一直空转。
             // `abandon` 把这条路径上的东西全部收回来。
             lib::kprintf("[m0] clone: sched::spawn 失败（在册 %u/%u，峰 %u）\n",
                          static_cast<unsigned long>(sched::entities_in_use()),

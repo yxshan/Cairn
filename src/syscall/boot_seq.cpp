@@ -152,6 +152,7 @@ void print_hex(const char* label, u64 v) noexcept
 }
 
 /* ---- 直映射必须覆盖整个 RAM ----
+ * @see M0-12
  *
  * 这条检查是 M0-12 那次调试逼出来的：把内存从 128 MiB 改成 512 MiB 时，
  * `boot.S` 的直映射只建了 128 MiB（写死的 64 个 2 MiB 大页）没跟着改，
@@ -175,6 +176,8 @@ void print_hex(const char* label, u64 v) noexcept
 }
 
 /* ---- 块设备与持久化 ----
+ * @see M0-15
+ * @see V12
  * 判据：`virtio-blk + 持久化`，L3 是"重启后数据仍在"。
  *
  * 内核侧只做"装载超块 则 打印第几次开机 则 计数器 +1 写回"。
@@ -214,6 +217,8 @@ void print_hex(const char* label, u64 v) noexcept
 }
 
 /* ---- 只读 initramfs ----
+ * @see M0-14
+ * @see V11
  * 判据：`VFS + 只读 initramfs`，L3 是 open/read/close。
  * 内核侧的检查在这里；端到端的那一半在用户程序 `init` 里（它真的 open/read/close）。 */
 [[nodiscard]] bool verify_fs() noexcept
@@ -258,6 +263,10 @@ void print_hex(const char* label, u64 v) noexcept
 }
 
 /* ---- 用户态与进程 ----
+ * @see M0-11
+ * @see M0-13
+ * @see V8
+ * @see V10
  *
  * 一个共用的运行器：建地址空间 则 ELF 装载 则 用户栈 则 trap 栈 则 登记成进程 则 起执行体。
  * 引导起的第一个进程与 `clone` 出的子进程走同一个执行体入口
@@ -390,6 +399,8 @@ struct User_run {
 }
 
 /* ---- 进程 ----
+ * @see M0-13
+ * @see V10
  * 判据：`fork`/`exec`/`wait` 与 ELF 加载，L3 是 fork+exec 测试。 */
 [[nodiscard]] bool verify_processes() noexcept
 {
@@ -420,6 +431,8 @@ struct User_run {
 
 
 /* ---- 通道 ----
+ * @see M0-10
+ * @see V7
  * 判据是「L2：消息匹配」。
  * 这里是继承与传递那道闸门第一次被代码检验：`Transfer` 只管跨主体传递。 */
 [[nodiscard]] bool verify_channel() noexcept
@@ -494,6 +507,8 @@ struct User_run {
 }
 
 /* ---- 两个执行体交替输出 ----
+ * @see M0-9
+ * @see V6
  *
  * 分两阶段，因为出问题时必须能分清是哪一层：
  *   1.  协作式 —— 执行体自己 `yield`；输出应当是确定的 ABABAB
@@ -584,6 +599,8 @@ void preemptive_b() noexcept
 }
 
 /* ---- 时钟中断 ----
+ * @see M0-8
+ * @see V5
  * 判据是「L2：tick 断言」—— tick 计数真的递增。
  *
  * 用 A8 的实证结论：`stimecmp` 直接可用（`sbi_set_timer` 用不上）。 */
@@ -616,6 +633,8 @@ void preemptive_b() noexcept
 }
 
 /* ---- 页表映射真的生效 ----
+ * @see M0-7
+ * @see V4
  * 判据是「L2：高地址读写」—— 不是"PTE 写进去了"，是"那地址真能读写"。 */
 [[nodiscard]] bool verify_vm_mapping() noexcept
 {
@@ -705,6 +724,7 @@ void preemptive_b() noexcept
 }
 
 /* ---- 独立复现 Sstc 的结论 ----
+ * @see t9
  * 那一条结论当初是用 QEMU monitor 做的；这里用完全不同的载体：
  * 内核自己在 S 模式做同样的实验。
  * 两条互不依赖的路径得出同一结论，才算验收。
@@ -727,6 +747,8 @@ void preemptive_b() noexcept
 }
 
 /* ---- 能力表 ----
+ * @see M0-6
+ * @see V3
  * 这是能力模型、`Cap` 形态、继承闸门三份决定
  * @see ADR-0006
  * @see ADR-0010
@@ -775,6 +797,8 @@ void preemptive_b() noexcept
 }
 
 /* ---- 物理帧分配与回收 ----
+ * @see M0-5
+ * @see V2
  *
  * 刻意不在内核里把池取空：L1 已用全新池测过耗尽路径，而内核取空后
  * 后续里程碑就没有帧可用了。所以这里只验证"分配—归还—计数自洽"。

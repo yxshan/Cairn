@@ -139,7 +139,7 @@ public:
 
     /* 该槽位是否持有某项通用权利（`Duplicate`/`Transfer`）。
      * 这是机制查询，不是授权判定 —— 判不判由调用方按策略决定
-     * （机制与授权的区分参见 ADR-0016 §1.5）。 */
+     * （机制与授权的区分参见 附录 D.3 与 ADR-0016 §1.5）。 */
     [[nodiscard]] bool has_generic(lib::Slot_id id, lib::Generic g) const noexcept;
 
     /* 把一个槽位移动到新槽位：新槽位得到同样的授予，源槽位作废（代数递增）。
