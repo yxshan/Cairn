@@ -1,10 +1,17 @@
 #ifndef KERNEL_LIB_CORE_SPAN_HPP
 #define KERNEL_LIB_CORE_SPAN_HPP
 
-/* lib：`Span<T>`（S4.7 F10）—— "指针 + 长度"的唯一表达方式。
- * 裸指针不得跨越模块接口（C4 / S3.3）。
+/**
+ * @brief lib：`Span<T>` —— "指针 + 长度"的唯一表达方式（参见 F10）。
  *
- * 头文件而非 src/：模板，见 ADR-0019。*/
+ * @resp    把一段内存表达成"起址 + 长度"，并提供只读遍历与切片（`first` / `drop`）。
+ * @nonresp 不拥有内存、不负责释放，也不做下标检查：`operator[]` 不判越界。
+ * @onfail  切片接口把越界降级而不报错：`first(n)` 截到实际长度、`drop(off)` 越界返回
+ *          空视图 —— 调用方拿到的永远是合法视图。`operator[]` 越界则是未定义行为。
+ *
+ * @note 裸指针不得跨越模块接口，本类型就是这条规矩的载体（参见 C4 与 S3.3）。
+ * @note 头文件而非 src/：模板不能放在 .cpp 里（参见 ADR-0019）。
+ */
 
 #include <kernel/lib/types.hpp>
 
@@ -16,12 +23,16 @@ public:
     constexpr Span() noexcept = default;
     constexpr Span(T* data, usize size) noexcept : data_{ data }, size_{ size } {}
 
-    /* 从内建数组推导长度（避免调用点手写 sizeof/sizeof） */
+    /* 从内建数组推导长度：调用点因此不必手写 sizeof(a)/sizeof(a[0])，
+     * 也就不会在数组退化成指针时静默算出错误长度。 */
     template <usize N>
     constexpr Span(T (&arr)[N]) noexcept : data_{ arr }, size_{ N } {}
 
+    /// @brief 视图的起始地址（空视图时是 nullptr）。
     [[nodiscard]] constexpr T*    data() const noexcept { return data_; }
+    /// @brief 元素个数。
     [[nodiscard]] constexpr usize size() const noexcept { return size_; }
+    /// @brief 长度是否为 0。
     [[nodiscard]] constexpr bool  empty() const noexcept { return size_ == 0; }
 
     [[nodiscard]] constexpr T& operator[](usize i) const noexcept { return data_[i]; }
@@ -47,8 +58,9 @@ private:
     usize size_ = 0;         // F14
 };
 
-/* ---- F2 ---- */
+/* ---- 纯粹性证明（参见 F2）---- */
 
+/* 用 constexpr 数组把"截断而非越界""越界得空视图"这些边界钉在编译期。 */
 constexpr int probe_arr[4]{ 10, 20, 30, 40 };
 
 static_assert(Span<const int>{}.empty());
