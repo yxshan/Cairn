@@ -84,6 +84,31 @@ def check_tags() -> list[str]:
     return failures
 
 
+def check_module_headers() -> list[str]:
+    """每个源文件的第一段块注释必须是模块头，且含 @brief（要求文档 §二.1 / S4.9.2）。
+
+    ★ `.S` 例外：汇编的模块头用 `/* */` 即可（要求文档 §二.1 的汇编条款）。
+    ★ 口径：取【文件里第一段块注释】当作模块头 —— 不按行号猜，避免误认函数文档块。
+    """
+    failures: list[str] = []
+    for d in COMMENT_SCOPE:
+        for f in sorted((ROOT / d).rglob("*")):
+            if f.suffix not in (".cpp", ".hpp", ".h", ".S"):
+                continue
+            rel = f.relative_to(ROOT).as_posix()
+            src = f.read_text(encoding="utf-8")
+            m = re.search(r"/\*.*?\*/", src, re.S)
+            if not m:
+                failures.append(f"S4.9.2：{rel} 没有模块头注释块")
+                continue
+            head = m.group(0)
+            if f.suffix != ".S" and not head.startswith("/**"):
+                failures.append(f"S4.9.2：{rel} 的模块头不是 /** */ 文档块（汇编才有 /* */ 例外）")
+            if "@brief" not in head:
+                failures.append(f"S4.9.2：{rel} 的模块头缺 @brief")
+    return failures
+
+
 def load_comment_baseline() -> dict[str, tuple[int, int, int]]:
     out: dict[str, tuple[int, int, int]] = {}
     f = ROOT / "tools" / "comment_baseline.tsv"
@@ -273,6 +298,7 @@ def main() -> int:
     print("  S4.9 注释规范（ADR-0021）—— 棘轮门禁")
     cmt_fail, c1, c23, c4 = check_comments()
     cmt_fail.extend(check_tags())
+    cmt_fail.extend(check_module_headers())
     if cmt_fail:
         failures.extend(cmt_fail)
     else:
