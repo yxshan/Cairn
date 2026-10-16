@@ -385,7 +385,7 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
             const auto osz = open(oname);
             out.size = (osz.has_value() && size_of(osz.value()).has_value())
                            ? size_of(osz.value()).value() : 0;
-            /* 覆盖层里显式建过的目录要报成目录类型 —— 写死 false 的话
+            /* 覆盖层里显式建过的目录要报成 `DT_DIR` 类型 —— 写死 false 的话
              * ls -l 会把目录显示成普通文件，而「它是目录」这件事只能靠 stat。 */
             out.is_dir = overlay_is_dir(oname);
             out.valid  = true;

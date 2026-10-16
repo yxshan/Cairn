@@ -564,6 +564,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
 
 /**
  * @brief 让 `ENOSYS` 日志自解释：编号翻译成人能读的名字。
+ * @note 依据是 B3 的 §0.3 与 §8.1：日志要能自证「哪个编号没实现」，
+ *       否则排查只能靠数编号。
  *
  * @param[in] nr 系统调用编号。
  * @return 名字；表里没有的返回 `"?"`。
@@ -1287,7 +1289,7 @@ template <class T, auto S>
  * @post fd 表项被清成"没用"（`used = false`），三样引用各减一，最后一个是引用者的
  *       资源被回收。
  * @note `close`、`dup3` 覆盖目标、`execve` 的 `FD_CLOEXEC` 三处共用它。
- *       只做前两件（漏掉 ofd）会导致反复覆盖耗光 `Max_ofds`，
+ *       只做前两件（漏掉 ofd）会导致反复覆盖耗光 `Max_ofds=32`，
  *       并让 `dup` 静默失去 POSIX 的共享偏移语义。
  */
 void close_fd(proc::Pid me, lib::u64 fd) noexcept
@@ -2335,7 +2337,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = 0;
         break;
     case Nr_kill: {
-        // kill(pid, sig) 也必须过能力：`pid` 只在该调用者已持有的
+        // kill(pid, sig) 也必须过能力（第 647 行的规则，参见 S5.3）：
+        // `pid` 只在该调用者已持有的
         // `Cap<Process>` 里解析，非子进程一律回 `ESRCH`（不靠猜 pid 来授权）。
         const auto me = proc::current();
         const auto target = static_cast<proc::Pid>(a0);
@@ -2435,7 +2438,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_rt_sigreturn: {
-        // 信号返回的唯一路径。
+        // 信号返回的唯一路径（第 633 行的原文，参见 S5.3）。
         // 恢复的上下文就是一个 `Trap_frame`（`sizeof` = 544 字节，含 FP），
         // 所以这里只是整份抄回去 —— 不需要任何地址换算，也没有第二套布局要维护。
         lib::u8 ctx[sizeof(arch::Trap_frame)]{};
@@ -2563,7 +2566,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_getdents64: {
-        /* 目录项读取：按 Linux 的 dirent 结构固定布局逐条写出，每条按 8 字节对齐。 */
+        /* 目录项读取：按 Linux 的 `linux_dirent64` 布局逐条写出，每条按 8 字节对齐。 */
         // 每条按 8 字节对齐（内核与 libc 都按这个步长往后走）。
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
@@ -2644,7 +2647,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     case Nr_close: {
         // 0/1/2 也是合法 fd：重定向靠 `dup3` 把文件/管道接上去，
         // 接上去之后当然要能 `close`。无条件拒绝 `a0 < 3` 会让"重定向过 fd 1"
-        // 变成关不掉的状态 —— 验收程序实测踩到过这一条。
+        // 变成关不掉的状态 —— `b3` 验收程序实测踩到过这一条。
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used) {
@@ -2656,8 +2659,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
     case Nr_wait4: {
         // 必须读第一个参数（pid）与第三个参数（options）：两个都不读的实现会让
-        // 带具体 pid 的等待
-        // 返回别的子进程、让 `WNOHANG` 阻塞。语义（Linux）：
+        // 带具体 pid 的等待（`wait4(9999)`）返回别的子进程（实测回到 2）、
+        // 让 `WNOHANG` 阻塞。语义（Linux）：
         //   · `a0 > 0`：只等那个 pid；不是自己的孩子回 `-ECHILD`；已经收过也回 `-ECHILD`；
         //   · `a0 == -1` 或 `0`：任意子进程（v1 没有进程组，`0` 与 `-1` 等价）；
         //   · `a0 < -1`：进程组等待，v1 不支持，回 `-EINVAL`（不假装支持）；
@@ -3143,7 +3146,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     default:
         // 未知编号必须回 `-ENOSYS`（不能改成 EINVAL/EPERM）：libc 的降级路径
         // 依赖它 —— `clone3` 回落到 `clone`、`statx` 回落到 `newfstatat`、
-        // 带版本号或新变体的那些调用会各自回落到更老的一个，都是靠这个信号驱动的。
+        // `openat2` 回落到 `openat`：带版本号或新变体的那些调用会各自回落到
+        // 更老的一个，都是靠这个信号驱动的。
         lib::kprintf("[m0] user: ENOSYS nr=%u (%s)\n", static_cast<unsigned long>(nr),
                      syscall_name(nr));
         f.x[10] = static_cast<u64>(-38);    // ENOSYS

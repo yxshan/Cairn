@@ -31,12 +31,12 @@ using lib::usize;   // 表索引与循环计数
 
 namespace {
 
-/* 执行体槽位数。这里是一个独立的上限，而 sched::spawn 只查 Max_entities；
+/* 执行体槽位数。这里是一个独立的上限，而 `sched::spawn` 只查 `sched::Max_entities`；
  * 两个上限不一致时，症状是「前 N 个 fork 都成功、第 N+1 个静默失败」
  * （clone 回 -EAGAIN）。实测踩过这个坑：busybox 的那次 clone 正好撞在旧值 8 上
  * （idle + init + 5 个子进程 = 7，再来一个就需要第 9 个槽位）。
  * 每槽位只是一页内核栈，32 个 = 128 KiB，便宜，所以取宽一点。
- * 注意槽位要到 destroy（整批结束的收尾）才回收，所以已死的执行体仍然占着槽位 ——
+ * 注意槽位要到 `tcb::destroy`（`sched::run_all` 的收尾）才回收，所以已死的执行体仍然占着槽位 ——
  * 这就是「跑到中途才失败」的原因。 */
 inline constexpr usize Max_tcbs    = 32;
 
@@ -116,7 +116,7 @@ lib::Optional<Id> create(Entry entry, Exit_hook on_exit, const char* name) noexc
     t.stack_pa = frame.value().raw;
 
     /* ---- 布置初始栈：与 switch.S 的恢复顺序逐字段一致 ----
-     * switch.S 恢复时依次 ld ra, 0(sp) 然后 s0..s11，最后把 sp 抬高一个帧并 ret。
+     * switch.S 恢复时依次 `ld ra, 0(sp)` 然后 s0..s11，最后 `addi sp, sp, 104; ret`。
      * 所以这里在 sp+0 放蹦床的地址当 ra，第一次切到它就「ret 进蹦床」。 */
     const lib::u64 top = vm::direct_kva(t.stack_pa) + vm::PAGE_SIZE;
     // 16 字节对齐：RISC-V 的 ABI 要求栈指针对齐，且对齐后 sp+0 的取字才不会跨缓存行。
@@ -208,7 +208,7 @@ void switch_to(Id next) noexcept
     if (nxt == cur) { return; }
 
     /* 只有正在跑的才降为就绪。
-     * 无条件写就绪会让已死的执行体复活 —— 出口钩子里「死掉的那个」就是 cur，
+     * 无条件写就绪会让已死的执行体复活 —— `on_entity_exit` 里「死掉的那个」就是 cur，
      * 它会被重新标成就绪，于是后面又被切回去，跑进蹦床尾部的兜底循环里挂死。
      * 实测踩到过：表现为某个执行体之后没有任何输出、也没有 panic，只是不动了。 */
     if (cur != nullptr && cur->state == State::Running) { cur->state = State::Ready; }

@@ -61,7 +61,8 @@ void switch_away_if_possible() noexcept
     const tcb::Id next = pick_next();
         if (next == tcb::current() || next == tcb::No_id) { return; }
     /* 换执行体之前先让钩子把事情办了（当前实现：装回目标进程的地址空间）。
-     * 这一句必须任何切换路径都走到 —— 包括主动让出：父进程在等子进程时让出，
+     * 这一句必须任何切换路径都走到 —— 包括主动让出（`yield`）：父进程在 `wait4`
+     * 里等子进程时让出，
      * 被恢复时没有新的陷入，只有这里能补救。 */
     if (g_switch_hook != nullptr) { g_switch_hook(next); }
     tcb::switch_to(next);
@@ -156,7 +157,7 @@ bool run_all() noexcept
         tcb::switch_to(next);
     }
 
-    /* 先取结论，再回收 —— 回收会把状态重置成未使用的值，
+    /* 先取结论，再回收 —— 回收会把状态重置成 `Unused`，
      * 到那时已经无法判断「是不是都跑完了」。 */
     const bool done = all_finished();
     for (usize i = 0; i < g_count; ++i) { tcb::destroy(g_ents[i]); }

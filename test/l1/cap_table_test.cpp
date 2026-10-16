@@ -7,7 +7,8 @@
  *          不测内核的运行期路径与并发。
  * @onfail  任何一条断言不成立时把失败计数加一并在退出码上体现，由构建脚本判定失败。
  *
- * @note 被测代码就是内核用的那一份（能力表与它的纯核心），不是副本。
+ * @note 被测代码就是内核用的那一份（`src/cap/space.cpp` + `core_slot.cpp` +
+ *       `core_rights.cpp`），不是副本。
  * @note 能力表是值类型，所以测试可以就地建一个全新的表，不必去动内核的那一份 ——
  *       这也意味着本测试不会污染引导期的状态。
  * @see ADR-0010
@@ -43,7 +44,7 @@ constexpr kernel::lib::u64 k_pa = 0x8020'0000ull;
 } // namespace
 
 /* 不可伪造性的编译器强制部分：铸造令牌在能力模块之外不可构造。
- * 拿不到令牌就调不动类型的构造入口，于是伪造不出能力对象。
+ * 拿不到令牌就调不动 `T::CapFactory::make`，于是伪造不出能力对象。
  * 这一条只能写成 static_assert：伪造的代码根本编译不过。 */
 static_assert(!__is_constructible(kernel::cap::Mint_token),
               "Mint_token 必须只有 cap::Space 能构造");
@@ -70,7 +71,7 @@ int main()
     check(ro.value().id() != c.value().id(), "derive：新槽位的 id 与源不同");
     check(sp.resolve(ro.value()).has_value(), "resolve：派生出的能力可用");
 
-    /* 来源槽位被记录（派生过的能力要能说清自己从哪来） */
+    /* 来源槽位被记录（派生过的能力要能说清自己从哪来；依据见 05 §0「来源槽位须记」） */
     const auto slot = sp.peek(ro.value().id());
     check(slot.has_value() && slot.value().kind == Kind::Frame, "槽位的 kind = Frame");
     // 运行期授予是唯一真相：静态类型合法不代表槽位里真的给了这个权利。
@@ -87,7 +88,7 @@ int main()
                               Frame::only(Frame::R::Read)>(narrow_src.value());
     check(ok.has_value(), "派生：请求的权利确实被覆盖，成立");
 
-    /* 伪造场景故意不写在这里：要调用类型的构造入口就得有铸造令牌，
+    /* 伪造场景故意不写在这里：要调 `Frame::CapFactory::make` 就得有铸造令牌，
      * 而它在能力模块之外不可构造（见文件顶部的 static_assert）——所以「伪造」这段代码
      * 根本编译不过。一个必须靠「编译失败」来验证的性质，只能这样断言，
      * 不能写成运行期分支（写出来编译器就报错，正如本测试的第一版）。 */

@@ -739,7 +739,7 @@ void preemptive_b() noexcept
     const auto frame = vm::alloc_frame();
     if (!frame.has_value()) { return false; }
 
-    /* 铸造：权利取引导默认值 {Read, Map}。
+    /* 铸造：权利取引导默认值 {Read, Map}（定义见 ADR-0016 §1.2，参见之）。
      * @see ADR-0016 */
     const auto c = sp.create<vm::Frame, lib::GAll, vm::Frame::boot_default()>(frame.value().raw);
     if (!c.has_value()) { return false; }

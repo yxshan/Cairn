@@ -18,7 +18,7 @@
  *          后果是把磁盘内容抹掉。
  * @warning 设备版本必须是 modern（version 2）。这里的寄存器偏移按 1.0 规范写死，
  *          撞上 legacy 布局会静默读错寄存器。
- * @note 之所以不走 PCIe：传输方式按 QEMU 源码选定为 virtio-mmio。
+ * @note 之所以不走 PCIe：传输方式按 `04-dev` 的 D13（QEMU 源码为据）选定为 virtio-mmio。
  * @see ADR-0015
  */
 
@@ -291,8 +291,8 @@ lib::Result<Superblock, Blk_err> load_super() noexcept
     if (!r.has_value()) { return lib::Result<Superblock, Blk_err>{ lib::unexpected(r.error()) }; }
 
     /* 逐字段按小端组装 —— 不 cast 结构体指针。
-     * 用 reinterpret_cast 搬结构体会踩对齐假设，而且 dev 目录本来也不允许
-     * 那条转换（它被限制在 arch 目录内）。 */
+     * 用 reinterpret_cast 搬结构体会踩对齐假设，而且 `src/dev/` 本来也不允许
+     * 那条转换（检查 C4 把它限死在 `src/arch/` 之内，参见之）。 */
     Superblock sb{};
     sb.magic      = rd_le32(buf + 0);
     sb.version    = rd_le32(buf + 4);

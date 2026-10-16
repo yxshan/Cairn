@@ -122,7 +122,7 @@ lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Mes
     Message out = msg;
     if (msg.has_cap) {
         /* 跨主体传递的闸门：把能力交给其他主体需要 Transfer 权利
-         * （Transfer 的语义就是「交给其他主体」，对应 SCM_RIGHTS）。
+         * （原文在 S5.3，参见之：「`Transfer`：交给其他主体（对应 `SCM_RIGHTS`）」）。
          * 这与「从父进程继承」是两条路，继承不要求 Transfer ——
          * 若把两者混为一谈，子进程的能力空间会是空的。 */
         const auto s = sp.slot_contents(msg.cap);
@@ -221,7 +221,7 @@ void release(usize channel) noexcept
     if (channel >= Max_channels) { return; }
     /* 原地复位，不要 g_queues[channel] = Queue{} ——
      * Queue 里有 4 KiB 的字节环，赋值会在栈上造一个同样大的临时对象，
-     * 触发单帧大小上限（capacity 模块的 Space{} 曾踩过同一类问题）。
+     * 触发 `-Wframe-larger-than=4096`（M0-13 的 `cap::Space{}` 是同一类问题）。
      * 逐字段清零既避免了临时对象，也保证不会漏掉某个下标。 */
     auto& q = g_queues[channel];
     q.live = false;

@@ -106,7 +106,7 @@ Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u6
         const Pid me = g_procs[i].snap.pid;
 
         /* 给自己铸造一份「对本进程的信号 / 等待」能力 ——
-         * 自送信号（raise）与将来 wait 自己的子进程都要用它。
+         * 自送信号（raise）与将来 wait 自己的子进程都要用它（`Cap<Process, Signal|Wait>`）。
          * 铸造即持有（本内核没有环境权限，能力只能被铸造出来）。
          * 注意铸的是本进程自己的能力空间而不是传入的种子空间：
          * caps 是上面从种子拷过来的，往种子里铸的话这份拷贝永远看不到它，
@@ -135,7 +135,8 @@ Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64
 
     auto* chi = at(child);
 
-    /* 父进程对子进程的能力 —— 终止与等待子进程的授权依据。
+    /* 父进程对子进程的能力 —— 终止（`kill`）与等待（`wait4`）的授权依据
+     * （原文就是这条规则，参见 S5.3 第 647 行）。
      * 铸进父进程的空间里，但把槽位号记在子进程的记录上：
      * 于是「谁是父」这件事由子进程一侧也能看出来。 */
     auto* par = at(parent);
@@ -215,8 +216,9 @@ void seed_stdio(Pid pid) noexcept
     auto* p = at(pid);
     if (p == nullptr) { return; }
     /* 0/1/2 是控制台。它没有能力对象（cap 留空）：控制台是内核自带的字符设备，
-     * 不是能力空间里的槽位。所以凡是「按 cap 操作」的路径（释放、派生、可用性判定）
-     * 都必须先问 fd 的种类是不是控制台 —— 否则会拿一个空槽位号去动能力表的第 0 号槽位
+     * 不是能力空间里的槽位。所以凡是「按 cap 操作」的路径（释放、派生、可用性判定，
+     * 即 `release` / `duplicate_slot` / `usable_raw`）都必须先问 fd 的种类是不是
+     * 控制台 —— 否则会拿那个空槽位号（`Slot_id{0,0}`）去动能力表的第 0 号槽位
      * （那是一个真实存在的槽位，后果是把无关的能力改坏）。 */
     for (lib::u64 fd = 0; fd < 3; ++fd) {
         File_desc d{};
@@ -230,7 +232,7 @@ Pid create_root(vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va, u6
                 cap::Space& caps) noexcept
 {
     const Pid pid = create_common(No_pid, as, entry, stack_top, frame_va, trap_stack_pa, &caps);
-    /* 引导起的第一个进程拿到真的 fd 0/1/2；子进程由创建时的 fd 表拷贝继承。 */
+    /* 引导起的第一个进程拿到真的 fd 0/1/2；子进程由 `clone` 时的 fd 表拷贝继承。 */
     seed_stdio(pid);
     return pid;
 }
@@ -457,7 +459,7 @@ copy_user_pages(vm::Address_space const& src) noexcept
 
     /* 遍历页表，不要遍历地址（与 free_user_pages 同一条纪律）。
      *
-     * 旧实现按 4 KiB 步长走满用户地址上限（256 GiB），那是约 6700 万次查表，
+     * 旧实现按 4 KiB 步长走满用户地址上限（256 GiB），那是约 6700 万次 `pte_at` 查表，
      * 而绝大多数地址根本没有映射。真实代价是根表的那 256 项加实际存在的中间表，
      * 大约两千次。给 busybox sleep 1 做墙钟判据时量到了这个代价
      * （一次 fork 要好几秒的墙上时间），于是按同一条纪律改掉。 */
@@ -520,7 +522,7 @@ void free_user_pages(vm::Address_space& as) noexcept
     if (root == 0) { return; }
 
     /* 遍历页表，不要遍历地址（同一条纪律）。
-     * 原先按 4 KiB 步长走满用户地址上限，每次收尾要 6400 万次查表；
+     * 原先按 4 KiB 步长走满用户地址上限，每次收尾要 6400 万次 `pte_at` 查表；
      * 改成走表后只访问实际存在的中间表，
      * 而且叶帧回收与中间表回收合成同一次遍历。
      *
@@ -593,7 +595,8 @@ lib::Optional<Pid> find_zombie_child(Pid parent, Pid wanted) noexcept
     for (usize i = 0; i < Max_procs; ++i) {
         const auto& p = g_procs[i];
         if (!p.used || p.snap.parent != parent || p.snap.state != State::Zombie) { continue; }
-        /* 指定了 pid 就只认它：不带匹配（等任意孩子）时才回退到「第一个僵尸」。
+        /* 指定了 pid 就只认它（`wait4(9999)` 不该返回别的孩子，参见 F4）：
+         * 不带匹配（等任意孩子）时才回退到「第一个僵尸」。
          * 不这么做的话，等一个特定 pid 会返回别的孩子，调用方拿到的状态就错了。 */
         if (wanted != No_pid && p.snap.pid != wanted) { continue; }
         return lib::Optional<Pid>{ p.snap.pid };
@@ -622,7 +625,8 @@ void abandon(Pid pid) noexcept
     const lib::Slot_id pc = p->snap.parent_cap;
     release_process(*p);
 
-    /* 父进程空间里那份「对子进程的权限」（用来终止与等待子进程的）也要还 ——
+    /* 父进程空间里那份「对子进程的权限」（`Cap<Process,…>`，用来终止与等待子进程的）
+     * 也要还 ——
      * 不还的话每失败一次创建就吃掉父进程一个能力槽。 */
     auto* par = at(parent);
     if (par != nullptr && pc.index < cap::Slot_count) { (void)par->caps.release(pc); }

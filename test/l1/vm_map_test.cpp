@@ -9,7 +9,7 @@
  *
  * @note 这里验的是判定而不是遍历：判定是纯核心，可以穷举；遍历要靠端到端。
  * @note 穷举而不抽查，因为「哪些组合非法」这件事本身就是容易写错的规则。
- * @see ADR-0011
+ * @see ADR-0011 §1.2
  * @see ADR-0021
  */
 
@@ -108,7 +108,7 @@ int main()
     check(pte_bits_for(f(true, false, true, false)).has_value(),
           "只读可执行（RX）合法 —— RISC-V 允许只执行页");
 
-    /* ---- 窗口判据 ---- */
+    /* ---- 窗口判据（ADR-0011 §1.2 的纯部分，参见之）---- */
     using kernel::vm::in_user_window;
     using kernel::vm::PLIC_PA;
     using kernel::vm::MMIO_BASE;

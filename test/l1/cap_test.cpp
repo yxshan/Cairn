@@ -11,8 +11,11 @@
  *
  * @note 本测试的立场：结论不是「举几个例子成立」，而是「对所有掩码都成立」。
  *       所以核心不变式用穷举验证（8 位掩码的全部 65536 组），不是抽查。
- * @note 被测代码就是内核用的那一份（权利运算与能力类型），不是副本 ——
- *       因此这里的断言一旦失败，内核里的实现就真的是坏的。
+ * @note 被测代码就是内核用的那一份（`src/cap/core_rights.cpp` + `lib::Cap` +
+ *       `vm::Frame`），不是副本 —— 因此这里的断言一旦失败，内核里的实现就真的是坏的。
+ * @note 本文件是 L1 层的验证手段：标准把它记为 `L1：C3 衰减断言`（判据参见 S6.4），
+ *       与 V3 那一轮的验证记录同源（参见 V3）。
+ * @see ADR-0016
  * @see ADR-0021
  */
 
@@ -104,7 +107,7 @@ int main()
     check(!Frame::permits(Frame::only(Frame::R::Read), Frame::R::Write),
           "only(Read) 不含 Write");
 
-    /* 引导默认值：{Read, Map}，不含 Write。
+    /* 引导默认值：{Read, Map}，不含 Write（定义见 ADR-0016 §1.2，参见之）。
      * 这一条是「最小授权」的落地检查 —— 默认值一旦含 Write，所有进程开局就能写帧。 */
     check(Frame::boot_default().mask == 9, "Frame 引导默认值 = {Read, Map} = 0x9");
     check(!Frame::permits(Frame::boot_default(), Frame::R::Write),
