@@ -1,10 +1,16 @@
-/* ★ t19（verifier）：真实 busybox sh 里的四件事（都不看 t18 转述）：
- *   S1 `X=$(busybox echo abc); echo "S1=[$X]"`           ⇒ 命令替换拿到 abc
+/**
+ * @brief 复核探针：真实 busybox sh 里的四件事（不看任何转述，只认行为）：
+ *   S1 `X=$(busybox echo abc); echo "S1=[$X]"`           则 命令替换拿到 abc
  *   S2a 156 字节脚本末尾的标记不丢；S2b 320+ 字节也一样（argv 上限 1024）
- *   S3 命令替换**不吞 stderr**：`X=$(busybox sh -c 'echo OUT; echo ERR 1>&2'); echo "S3=[$X]"`
- *   S4 慢生产者：`X=$(busybox sleep 1; echo abc); echo "S4=[$X]"` ⇒ 若读到空串，就是 20000 次上界提前判了 EOF
+ *   S3 命令替换不吞 stderr：`X=$(busybox sh -c 'echo OUT; echo ERR 1>&2'); echo "S3=[$X]"`
+ *   S4 慢生产者：`X=$(busybox sleep 1; echo abc); echo "S4=[$X]"` 则 若读到空串，就是 20000 次上界提前判了 EOF
  * 输出一律从管道收（fd 1 = 管道，fd 2 = 控制台）。
- * ⚠️ 用户程序不能有 .bss。 */
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    在真实 busybox sh 里验四件事：命令替换、长脚本末尾标记、命令替换不吞 stderr、慢生产者。
+ * @nonresp 不看任何转述；四格的输出一律从管道收。
+ * @onfail  慢生产者若读到空串，就说明读的上界提前判了 EOF —— 报出具体格号与期望值。
+ */
 
 #include "probe.hpp"
 
@@ -49,7 +55,7 @@ struct Cap {
     return cap;
 }
 
-/* exec /bin/echo 带 n 个参数，收它的 stdout（用来测 argv **条数**上限）。 */
+/* exec /bin/echo 带 n 个参数，收它的 stdout（用来测 argv 条数上限）。 */
 [[nodiscard]] Cap run_echo_args(int n) noexcept
 {
     Cap cap{};
@@ -133,6 +139,16 @@ void build_long_script(char* out, unsigned pad, const char* marker) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
@@ -181,7 +197,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     report("S4 慢生产者 sleep 1", s4);
     mark("S4 慢生产者（1 秒）之后命令替换仍然拿到 abc", has(s4.text, "S4=[abc]"), s4.bytes);
 
-    /* S5 超过 1024 的脚本：是**报错**，还是**静默截断**？ */
+    /* S5 超过 1024 的脚本：是报错，还是静默截断？ */
     {
         static char script[1200] = { 1 };
         unsigned n = 0;
@@ -200,7 +216,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         mark("S5 超长脚本：末尾标记**出现**（= 没有静默截断）", has(c.text, "S5-LAST"), c.bytes);
     }
 
-    /* S6 argv **条数**上限：/bin/echo 带 10 个参数，看它收到几个 */
+    /* S6 argv 条数上限：/bin/echo 带 10 个参数，看它收到几个 */
     {
         const Cap c = run_echo_args(10);
         report("S6 /bin/echo 带 10 个参数", c);

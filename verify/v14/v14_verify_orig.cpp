@@ -1,23 +1,30 @@
-/* ★ verifier t8 的**独立**探针 A：逐系统调用语义（**零/极少 fork**）。
+/**
+ * @brief 独立探针 A：逐系统调用语义（零 fork，或极少 fork）。
  *
- * 为什么另写一份：`user/b3.cpp` 是 t6 自己写的验收程序 —— 它证明的是
- * "t6 的实现符合 t6 的理解"。复核需要一份**不由实现者编写**的判据：
- *   · 每条期望值在这里**单独推导**（POSIX / riscv64 Linux ABI / 主机上的
+ * 为什么另写一份：`user/b3.cpp` 是实现者自己写的验收程序 —— 它证明的是
+ * "实现符合实现者的理解"。复核需要一份不由实现者编写的判据：
+ *   · 每条期望值在这里单独推导（POSIX / riscv64 Linux ABI / 主机上的
  *     `user/hello.txt` 字节数），不从 `b3.cpp` 抄；
- *   · 覆盖 t6 没写判据的地方（dup 的共享文件偏移、lseek 负偏移、fstat 的目录/
- *     字符设备格、ioctl 的 fd 校验、prlimit64 的 ESRCH、范围外的 ENOSYS 清单是
- *     **逐编号**验的）；
- *   · 复核 t7 提出的三条（`wait4` 忽略 pid/options、`openat` 忽略 flags、
+ *   · 覆盖实现方没写判据的地方（dup 的共享文件偏移、lseek 负偏移、fstat 的目录/
+ *     字符设备格、ioctl 的 fd 校验、资源上限查询的 ESRCH、范围外的 ENOSYS 清单是
+ *     逐编号验的）；
+ *   · 复核审计阶段提出的三条（等待子进程时忽略 pid/options、`openat` 忽略 flags、
  *     `rt_sigreturn` 的 SPP 净化）。
  *
  * 覆盖：getpid/getppid/getcwd/set_tid_address/dup/dup3/fcntl/lseek/fstat/ioctl/
- *       clock_gettime/readv/writev/uname/prlimit64/exit_group/wait4/rt_sigreturn/
+ *       clock_gettime、readv/writev、uname、资源上限查询、exit_group、
+ *       等待子进程、rt_sigreturn、
  *       Deny 三态/范围外 28 编号。
  *
- * 用法（见 verify/v14/run.sh）：编译成 `/init` 塞进一份**变体 initramfs**，
- * 内核与对象文件跟被测构建**完全相同**，只换 `/init` 这一个条目。
+ * 用法（见 verify/v14/run.sh）：编译成 `/init` 塞进一份变体 initramfs，
+ * 内核与对象文件跟被测构建完全相同，只换 `/init` 这一个条目。
  *
  * 输出：`V14V PASS|FAIL|INFO <名字> = <观测值>` / 结尾 `V14V DONE checks=N fails=M`
+
+ *
+ * @resp    独立探针 A 的原始版本：保留最早那轮的判据顺序与覆盖范围，供对照今昔结论。
+ * @nonresp 不再扩展新判据；它的价值是"当时到底测了什么"这一手记录。
+ * @onfail  与现版本结论不一致时，说明判据在两轮之间被改过 —— 那正是需要核对的地方。
  */
 
 #include "probe.hpp"
@@ -43,7 +50,7 @@ void check_getcwd() noexcept
     char cwd[8] = {};
     cwd[3] = 'Z';                                       /* 哨兵：越界写会改掉它 */
     const i64 r = usr::sys2(usr::Nr_getcwd, reinterpret_cast<u64>(cwd), sizeof(cwd));
-    /* Linux 语义：成功返回 **buf 指针**（不是 0），内容是 NUL 结尾的 cwd */
+    /* Linux 语义：成功返回 buf 指针（不是 0），内容是 NUL 结尾的 cwd */
     mark("getcwd(8) 返回 buf 指针",
          r == static_cast<i64>(reinterpret_cast<u64>(cwd)), r);
     mark("getcwd 内容是 \"/\"", cwd[0] == '/' && cwd[1] == 0, 0);
@@ -129,7 +136,7 @@ void check_file_and_stat() noexcept
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(dfd));
     }
 
-    /* 恶意指针（P0-6）：内核地址/未映射一律 EFAULT，但合法缓冲必须仍然成功 */
+    /* 恶意指针：内核地址与未映射地址一律 EFAULT，但合法缓冲必须仍然成功 */
     char ok[8] = {};
     mark("read(fd, 内核地址)==-EFAULT",
          usr::sys3(usr::Nr_read, static_cast<u64>(fd), Kernel_va, 8) == -14, 0);
@@ -189,8 +196,8 @@ void check_dup_fcntl() noexcept
     mark("fcntl(99,F_GETFD)==-EBADF",
          usr::sys3(usr::Nr_fcntl, 99, 1, 0) == -9, 0);
 
-    /* ★ POSIX：dup 出来的是**同一个打开文件描述** ⇒ 偏移必须共享。
-     *   t6 的 b3 没验这一条。 */
+    /*  POSIX：dup 出来的是同一个打开文件描述 则 偏移必须共享。
+     *   被复核方那份验收程序没有验这一条。 */
     (void)usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 0);
     char a[8] = {};
     char b[8] = {};
@@ -224,7 +231,7 @@ void check_dup3_redirect() noexcept
     const i64 d = usr::sys3(usr::Nr_dup3, static_cast<u64>(pfd[1]), 1, 0);
     mark("dup3(pipe_w,1)==1（0/1/2 可被覆盖）", d == 1, d);
     if (d == 1) {
-        const char msg[] = "V14V-redirect-7";       /* ★ 15 字节（我第一版把它数成 17 了） */
+        const char msg[] = "V14V-redirect-7";       /*  15 字节（我第一版把它数成 17 了） */
         const i64 w = usr::sys3(usr::Nr_write, 1, reinterpret_cast<u64>(msg), sizeof(msg) - 1);
         mark("写 fd1 进了管道（15 字节）", w == 15, w);
         char back[24] = {};
@@ -304,7 +311,7 @@ void check_vectors() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
-/* ---------------- clock_gettime / uname / prlimit64 ---------------- */
+/* ---------------- clock_gettime / uname / 资源上限查询 ---------------- */
 
 void check_time_uname_limits() noexcept
 {
@@ -374,10 +381,10 @@ void check_out_of_scope_enosys() noexcept
         {  40, "mount" },        {  43, "statfs" },      {  45, "truncate" },
         {  46, "ftruncate" },    {  48, "faccessat" },   {  49, "chdir" },
         {  50, "fchdir" },       {  73, "ppoll" },       {  78, "readlinkat" },
-        /* ★ t10：`nanosleep(101)` **已从"范围外"移出** —— t8 的 F8 实测 `busybox sleep 1`
-         *   会以 exit 0 结束且**根本没睡**（ENOSYS）。那不是"范围外可以不管"，而是
-         *   "被用作节拍/门禁时静默假通过"。t10 按观测实现了它（v1 的做法：让出 + 看
-         *   `time` CSR），⇒ 它不再回 `-ENOSYS`，本清单把它移走并在文档里登记。 */
+        /*  `nanosleep` 已从"范围外"移出 —— 实测 `busybox sleep 1`
+         *   会以 exit 0 结束且根本没睡（ENOSYS）。那不是"范围外可以不管"，而是
+         *   "被用作节拍/门禁时静默假通过"。后来按观测实现了它（v1 的做法：让出 + 看
+         *   `time` CSR），则 它不再回 `-ENOSYS`，本清单把它移走并在文档里登记。 */
         {  98, "futex" },        { 116, "syslog" },
         { 123, "sched_getaffinity" }, { 130, "tkill" },  { 131, "tgkill" },
         { 153, "times" },        { 163, "getrlimit" },   { 164, "setrlimit" },
@@ -428,15 +435,15 @@ void check_exit_group() noexcept
          static_cast<i64>((st >> 8) & 0xFF));
 }
 
-/* ---------------- t7 观察 ①：wait4 是否用 a0(pid) / a2(options) ----------------
+/* ---------------- 审计观察一：等待子进程时是否用 a0(pid) / a2(options) ----------------
  *
  * 两条独立的判别：
- *   (a) 有一个**已死的**子进程时，`wait4(9999, ..., 0)` 正确语义是 `-ECHILD`
- *       （没有 pid==9999 的子进程）。若返回那个子进程的 pid ⇒ **a0 被忽略**。
- *   (b) 有一个**还活着的**子进程时，`wait4(child, ..., WNOHANG)` 正确语义是**立刻返回 0**。
- *       若返回 child 的 pid ⇒ **WNOHANG 被忽略**（被当成阻塞等待）。
- * 两条都只用**返回值**判别，不依赖计时。为了不把探针挂死，(b) 里的孙子进程
- * 用**有界**的 yield 次数（真被当成阻塞等待时它也会在有限步内退出）。 */
+ *   (a) 有一个已死的子进程时，只等 9999 这个 pid 的正确语义是 `-ECHILD`
+ *       （没有 pid==9999 的子进程）。若返回那个子进程的 pid 则 a0 被忽略。
+ *   (b) 有一个还活着的子进程时，带 `WNOHANG` 等它的正确语义是立刻返回 0。
+ *       若返回 child 的 pid 则 WNOHANG 被忽略（被当成阻塞等待）。
+ * 两条都只用返回值判别，不依赖计时。为了不把探针挂死，(b) 里的孙子进程
+ * 用有界的 yield 次数（真被当成阻塞等待时它也会在有限步内退出）。 */
 
 void check_wait4_semantics() noexcept
 {
@@ -452,7 +459,7 @@ void check_wait4_semantics() noexcept
     info("wait4(pid=9999) 的返回（正确应是 -ECHILD=-10）", r);
     mark("wait4(9999) 不认领别人的子进程（a0 被使用）", r == -10, r);
     if (r > 0) {
-        /* 它把 pid=9999 当成了"任意子进程" ⇒ 把真正的僵尸收掉，保持后面干净 */
+        /* 它把 pid=9999 当成了"任意子进程" 则 把真正的僵尸收掉，保持后面干净 */
         (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(r), reinterpret_cast<u64>(&st), 0, 0);
     } else {
         (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(z), reinterpret_cast<u64>(&st), 0, 0);
@@ -487,11 +494,11 @@ void check_wait4_semantics() noexcept
     mark("wait4(WNOHANG) 立刻回 0（options 被使用）", got == 0, got);
 }
 
-/* ---------------- t7 观察 ②：openat 是否用 a2(flags) ----------------
+/* ---------------- 审计观察二：openat 是否用 a2(flags) ----------------
  *
- * 只读 fs 上，对**已存在**文件用 `O_WRONLY` open 的正确语义是 `-EROFS`（或至少
+ * 只读 fs 上，对已存在文件用 `O_WRONLY` open 的正确语义是 `-EROFS`（或至少
  * 打开后的写必须失败）。这里把两件事分开记：
- *   · 打开是否成功（若成功 ⇒ flags 被忽略）；
+ *   · 打开是否成功（若成功 则 flags 被忽略）；
  *   · 打开成功后 write 是否 `-EROFS`（若如此，则那个 fd 是"成功的只读 fd"）。 */
 
 void check_openat_flags() noexcept
@@ -521,13 +528,14 @@ void check_openat_flags() noexcept
     if (c >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(c)); }
 }
 
-/* ---------------- 写路径诚实性 → 已挪到探针 D ----------------
- * 原因：`sh -c 'echo hi > /x'` 在**实测中让内核 panic**（见 docs/v1/t8-raw/verify_a.log 的
- * 第一轮），会把本文件后面的 exit_group/wait4/rt_sigreturn 判据一起带走。
+/* ---------------- 写路径诚实性 则 已挪到探针 D ----------------
+ * 原因：`sh -c 'echo hi > /x'` 在实测中让内核 panic（见复核第一轮的原始日志，
+ * 存在 docs/v1 下那一轮的 raw 目录里，文件 verify_a.log 的
+ * 第一轮），会把本文件后面那几条判据（退出、等待、信号返回）一起带走。
  * 复核工具本身不该掩盖这个观测 —— 所以把它单独放一个探针（探针 D），
  * 让"它真的把内核打死"这件事在日志里清清楚楚。 */
 
-/* ---------------- 写路径诚实性（与探针 A 第 1 次运行的位置**完全一致**） ---------------- */
+/* ---------------- 写路径诚实性（与探针 A 第 1 次运行的位置完全一致） ---------------- */
 
 void check_write_path_honesty() noexcept
 {
@@ -535,14 +543,14 @@ void check_write_path_honesty() noexcept
     mark("sh 的 \"> file\" 真失败（P0-4 未做的直接证据）", rc == 5, rc);
 }
 
-/* ---------------- t7 的安全项：rt_sigreturn 是否净化 sstatus.SPP ----------------
+/* ---------------- 审计的安全项：rt_sigreturn 是否净化 sstatus.SPP ----------------
  *
- * 攻击面（不需要信号）：`rt_sigreturn` 的上下文由**用户栈**给出，
- * 所以用户可以直接摆一份 `sstatus.SPP=1` 的上下文，让 `sret` 落到 **S 模式**。
- *   · 修好了 ⇒ 内核清洗 SPP ⇒ 回到 U 模式执行 `sepc`（= 我的续跑点）；
- *   · 没修 ⇒ `sret` 在 S 模式取指一个 U=1 的页 ⇒ S 模式异常 ⇒ 内核 panic（日志可见）。
- * 为了让父进程能继续报结论，这一段放在**子进程**里做。
- * 期望：子进程以 0 退出（续跑点跑到了）；若看到 PANIC / 子进程被信号杀死 ⇒ 未净化。 */
+ * 攻击面（不需要信号）：`rt_sigreturn` 的上下文由用户栈给出，
+ * 所以用户可以直接摆一份 `sstatus.SPP=1` 的上下文，让 `sret` 落到 S 模式。
+ *   · 修好了 则 内核清洗 SPP 则 回到 U 模式执行 `sepc`（= 我的续跑点）；
+ *   · 没修 则 `sret` 在 S 模式取指一个 U=1 的页 则 S 模式异常 则 内核 panic（日志可见）。
+ * 为了让父进程能继续报结论，这一段放在子进程里做。
+ * 期望：子进程以 0 退出（续跑点跑到了）；若看到 PANIC / 子进程被信号杀死 则 未净化。 */
 
 alignas(16) u64 g_sigctx[68] = { 1 };
 
@@ -594,6 +602,16 @@ void check_rt_sigreturn_spp() noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;

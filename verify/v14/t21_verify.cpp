@@ -1,18 +1,26 @@
-/* ★ t21（verifier）：独立验证 t20 对 K1..K6 的修复。
+/**
+ * @brief 独立验证：上一轮针对管道阻塞语义那六条要求的修复是否真的成立。
  *
- *  W1 慢生产者在**真实 busybox sh** 里必须拿到数据：
- *     `X=$(/bin/busybox sleep 1; echo abc); echo "S4=[$X]"` ⇒ `S4=[abc]`
- *  W2 t20 的三条替代判据 + 对"旧上界"不再不敏感（写者延后 40000 次让出仍必须送到）：
- *     B1 写端已关 ⇒ read 立刻回 0（并量耗时，必须是"立刻"不是超时档）
- *     B2 写端活 + 数据稍后到 ⇒ read 必须**等到**数据
- *     B3 写者延后 1000/5000/20000/40000 次让出 ⇒ 数据都必须送到（t19 时 40000 会丢）
- *     B4 写端只在僵尸进程里 ⇒ read 回 0（僵尸写端不算活写端）
- *  W3 单条 argv 超 1024 ⇒ execve 必须回 **-E2BIG(-7)**（不是静默截断）—— 直接在父进程里试
+ *  W1 慢生产者在真实 busybox sh 里必须拿到数据：
+ *     `X=$(/bin/busybox sleep 1; echo abc); echo "S4=[$X]"` 则 `S4=[abc]`
+ *  第 2 组：上一轮给的三条替代判据，加上"对旧上界不再不敏感"
+ *  （写者延后 40000 次让出仍必须送到）：
+ *     B1 写端已关 则 read 立刻回 0（并量耗时，必须是"立刻"不是超时档）
+ *     B2 写端活 + 数据稍后到 则 read 必须等到数据
+ *     子项 3：写者延后 1000/5000/20000/40000 次让出，数据都必须送到
+ *     （更早那一轮 40000 次会丢）
+ *     B4 写端只在僵尸进程里 则 read 回 0（僵尸写端不算活写端）
+ *  W3 单条 argv 超 1024 则 execve 必须回 -E2BIG(-7)（不是静默截断）—— 直接在父进程里试
  *     （失败的 execve 不会替换映像，安全）
- *  W4 argv 条数：10 条必须原样送达；32 条被拒（**可见**的 -E2BIG，不是静默丢）
- *  W5 超时路径**绝不回 0**：写端活着但一直不写 ⇒ read 必须回 **-EAGAIN(-11)**
+ *  W4 argv 条数：10 条必须原样送达；32 条被拒（可见的 -E2BIG，不是静默丢）
+ *  W5 超时路径绝不回 0：写端活着但一直不写 则 read 必须回 -EAGAIN(-11)
  *     并在内核日志里留下那行超时说明（墙钟 30 秒，放最后做）
- * ⚠️ 用户程序不能有 .bss。 */
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    独立验证"管道阻塞语义"那一组修复是否真的成立：慢生产者必须拿到数据，且对旧的上界不再不敏感。
+ * @nonresp 不复用被验证方的判据写法；每一格都自己构造期望值。
+ * @onfail  写者延后 40000 次让出仍必须送到（更早那一轮会丢）—— 丢了就说明上界又回来了。
+ */
 
 #include "probe.hpp"
 
@@ -122,7 +130,7 @@ struct Cap { i64 bytes = 0; char text[160] = { 1 }; };
     return cap;
 }
 
-/* 直接在**当前进程**里试一次会失败的 execve（失败不会替换映像）⇒ 拿它的返回码。 */
+/* 直接在当前进程里试一次会失败的 execve（失败不会替换映像）则 拿它的返回码。 */
 [[nodiscard]] i64 try_execve(const char* path, char** av) noexcept
 {
     return usr::sys4(usr::Nr_execve, reinterpret_cast<u64>(path),
@@ -131,6 +139,16 @@ struct Cap { i64 bytes = 0; char text[160] = { 1 }; };
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
@@ -150,7 +168,7 @@ extern "C" void _start(long argc, char** argv) noexcept
 
     /* ---- W2 三条判据 + 旧上界不再咬人 ---- */
     {
-        /* B1 写端已关 ⇒ 立刻 0 */
+        /* B1 写端已关 则 立刻 0 */
         u32 p[2] = { 0, 0 };
         if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) == 0) {
             (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
@@ -166,7 +184,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                  static_cast<i64>(dt));
             (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
         }
-        /* B2 写端活 + 数据稍后到 ⇒ 必须等到 */
+        /* B2 写端活 + 数据稍后到 则 必须等到 */
         {
             u32 q[2] = { 0, 0 };
             if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(q), 0) == 0) {
@@ -225,7 +243,7 @@ extern "C" void _start(long argc, char** argv) noexcept
                 }
             }
         }
-        /* B4 僵尸写端 ⇒ 0 */
+        /* B4 僵尸写端 则 0 */
         {
             u32 z[2] = { 0, 0 };
             if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(z), 0) == 0) {
@@ -252,7 +270,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
     }
 
-    /* ---- W3 单条 argv 超 1024 ⇒ -E2BIG ---- */
+    /* ---- W3 单条 argv 超 1024 则 -E2BIG ---- */
     {
         static char big[1120] = { 1 };
         for (unsigned i = 0; i < 1120; ++i) { big[i] = 'q'; }
@@ -280,7 +298,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         line("W4", "10 条参数里被回显的条数（期望 10）", static_cast<i64>(seen));
         mark("W4/K5 10 条 argv 原样送达（Max_args 8→32）", seen == 10, static_cast<i64>(seen));
 
-        /* 31 条（= 32 项）应当被**可见地**拒掉 */
+        /* 31 条（= 32 项）应当被可见地拒掉 */
         static char args31[32][5] = { { 1 } };
         for (int i = 0; i < 32; ++i) {
             args31[i][0] = 'a';
@@ -305,7 +323,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(t), 0) == 0) {
             const i64 kid = usr::sys0(usr::Nr_clone);
             if (kid == 0) {
-                /* 子进程握着写端、**一直不写**；用 nanosleep 拖过 30 秒之后才退出 */
+                /* 子进程握着写端、一直不写；用 nanosleep 拖过 30 秒之后才退出 */
                 u64 ts[2] = { 33, 0 };
                 (void)usr::sys2(usr::Nr_nanosleep, reinterpret_cast<u64>(ts), 0);
                 (void)usr::sys1(usr::Nr_exit, 0);

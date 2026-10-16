@@ -1,16 +1,23 @@
-/* ★ t14（verifier）决定性探针：**`dup3` 之后 `execve`，哪些 fd 活下来了？**
+/**
+ * @brief 决定性探针：`dup3` 之后 `execve`，哪些 fd 活下来了？
  *
- * 起因（我自己的观测，`docs/v1/t14-raw/t14_capture.log` 与 `t14_writer.log`）：
- *   E1 = `dup3(pipe_w, 1)` 之后 execve ⇒ exec 出来的映像 `write(1)` = 2（父进程读到 "WW"）；
- *   E2 = 上面再加一次 `dup3(1, 2)` 之后 execve ⇒ exec 出来的映像 `write(fd1)` = **-9**、
- *        `fcntl(1, F_GETFD)` = **-9**（fd 1 的槽位没了）。
+ * 起因（我自己的观测，原始日志在 docs/v1 下那一轮的 raw 目录：
+ * t14_capture.log 与 t14_writer.log）：
+ *   E1 = `dup3(pipe_w, 1)` 之后 execve 则 exec 出来的映像 `write(1)` = 2（父进程读到 "WW"）；
+ *   E2 = 上面再加一次 `dup3(1, 2)` 之后 execve 则 exec 出来的映像 `write(fd1)` = -9、
+ *        `fcntl(1, F_GETFD)` = -9（fd 1 的槽位没了）。
  * 而 `dup3(1,2)` 正是 musl 的 `dup2(1,2)`（= shell 的 `2>&1`）—— 若它真的会在 execve 时
- * 吃掉 fd 1，那是 V14（busybox 的 `2>&1` + exec）级别的问题。
+ * 吃掉 fd 1，那是"busybox 的 `2>&1` + exec"级别的问题。
  *
- * 这条探针把 exec 出来的映像的 **fd 0..7 状态**全打出来（报告走 fd 2），四种形状对照：
+ * 这条探针把 exec 出来的映像的 fd 0..7 状态全打出来（报告走 fd 2），四种形状对照：
  *   E1 `dup3(w,1)`              E2 `dup3(w,1)` + `dup3(1,2)`
  *   E3 只 `dup3(1,2)`           E4 `dup3(w,1)` + `dup3(2,1)`
- * ⚠️ 用户程序不能有 .bss。 */
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    决定性探针：`dup3` 之后再 `execve`，哪些 fd 活下来了（E1 只 dup 到 fd 1，E2 再 `dup3(1,2)`）。
+ * @nonresp 不解释 musl 的 `dup2` 实现；只报 exec 出来的映像看到的 fd 状态。
+ * @onfail  若 `dup3(1,2)` 之后 execve 吃掉了 fd 1，那就是"busybox 的 `2>&1` + exec"级别的问题 —— 报出该格。
+ */
 
 #include "probe.hpp"
 
@@ -37,7 +44,7 @@ void dump_fds(const char* tag) noexcept
     es("\n");
 }
 
-/* exec **之前**的 fd 表：写 fd 0（控制台，任何形状下都不与管道冲突）。 */
+/* exec 之前的 fd 表：写 fd 0（控制台，任何形状下都不与管道冲突）。 */
 void dump_fds_pre(const char* tag) noexcept
 {
     es("V14V INFO exec前[");
@@ -102,6 +109,16 @@ void shape(int variant, const u32* pfd) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     if (argc >= 2) {                       /* ---------- 被 exec 出来的那一份 ---------- */

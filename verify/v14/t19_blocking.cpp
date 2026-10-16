@@ -1,9 +1,15 @@
-/* ★ t19（verifier）：通道读的**阻塞语义**边界 —— 三条判据 + 一条压力。
- *   B1 没有任何写端（写端已关）⇒ read 必须**立刻**回 0（EOF，不是挂住、也不是错误）
- *   B2 写端活着、数据稍后才来 ⇒ read 必须**等到**数据（证明它真的在阻塞，而不是提前 EOF）
- *   B3 **慢写者**（父进程先 yield 30000 次才写）⇒ 读者拿到数据，还是被 20000 次上界提前判 EOF？
- *   B4 写端在**僵尸**进程手里（子进程退出后它的 fd 表按注释"等于关了"）⇒ read 必须回 0
- * ⚠️ 用户程序不能有 .bss。 */
+/**
+ * @brief 复核探针：通道读的阻塞语义边界 —— 三条判据 + 一条压力。
+ *   B1 没有任何写端（写端已关）则 read 必须立刻回 0（EOF，不是挂住、也不是错误）
+ *   B2 写端活着、数据稍后才来 则 read 必须等到数据（证明它真的在阻塞，而不是提前 EOF）
+ *   B3 慢写者（父进程先 yield 30000 次才写）则 读者拿到数据，还是被 20000 次上界提前判 EOF？
+ *   B4 写端在僵尸进程手里（子进程退出后它的 fd 表按注释"等于关了"）则 read 必须回 0
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    判定通道读的阻塞语义边界：写端已关必须立刻 0、数据稍后到必须等到、写端在僵尸进程里必须算已关，以及慢写者的压力格。
+ * @nonresp 不改上界常量；只观测 B1–B4 四格的实际结果。
+ * @onfail  把数据当成 EOF 丢掉（提前回 0）必须被本探针抓到 —— 那正是慢生产者丢数据的那条路径。
+ */
 
 #include "probe.hpp"
 
@@ -23,6 +29,16 @@ void line(const char* tag, const char* what, i64 v) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
@@ -123,7 +139,7 @@ extern "C" void _start(long argc, char** argv) noexcept
             const i64 kid = usr::sys0(usr::Nr_clone);
             if (kid == 0) {
                 for (int i = 0; i < 300; ++i) { (void)usr::sys0(usr::Nr_sched_yield); }
-                (void)usr::sys1(usr::Nr_exit, 0);          // 退出但**不显式关**写端
+                (void)usr::sys1(usr::Nr_exit, 0);          // 退出但不显式关写端
                 for (;;) { }
             }
             (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));   // 只关写端；读端留着

@@ -1,17 +1,23 @@
-/* ★ verifier t8：`clone` 的**容量/泄漏**探针（独立于 t6 的任何测试）。
+/**
+ * @brief 独立探针：`clone` 的容量与泄漏（不依赖被复核方自己的任何测试）。
  *
  * 动机（读源码得到的假设，这里要实测）：`src/tcb/tcb.cpp:21-23` 写着
- *   「槽位要到 `tcb::destroy`（`sched::run_all` 的收尾）才回收，所以**已死的执行体
- *     仍占槽位**」—— 而 `sched::run_all` 的一次收尾发生在**整轮用户态测试结束之后**。
- *   `t6` 把 `Max_tcbs` 从 8 提到 32 是为了让 busybox 那次 fork 不再静默 `-EAGAIN`，
- *   但**没有让槽位可复用**。
+ *   「槽位要到 `tcb::destroy`（`sched::run_all` 的收尾）才回收，所以已死的执行体
+ *     仍占槽位」—— 而 `sched::run_all` 的一次收尾发生在整轮用户态测试结束之后。
+ *   把执行体上限从 8 提到 32，是为了让 busybox 那次 fork 不再静默 `-EAGAIN`，
+ *   但没有让槽位可复用。
  *
  * 这条探针回答两个可量化的问题：
- *   ① 第一次 `clone` 失败发生在第几次？（= 本次运行里**还剩下多少** fork 预算）
- *   ② 失败是不是**静默**的（只看返回值，不看日志）？
+ *   1.  第一次 `clone` 失败发生在第几次？（= 本次运行里还剩下多少 fork 预算）
+ *   2.  失败是不是静默的（只看返回值，不看日志）？
  *
  * 输出：`V14CAP first_fail_at=N err=E` / `V14CAP total_ok=N`
- * ⚠️ 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）。 */
+ * ⚠️ 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）。
+ *
+ * @resp    量 `clone` 的容量与泄漏：第一次失败发生在第几次（= 剩余 fork 预算），以及槽位是否在子进程退出后回收。
+ * @nonresp 不改执行体上限；只给出可量化的次数。
+ * @onfail  若"槽位要到整轮结束才回收"，连续 fork 会在第 N 次失败 —— 本探针报出这个 N。
+ */
 
 #include "sys.hpp"
 
@@ -40,6 +46,16 @@ void en(i64 v) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;

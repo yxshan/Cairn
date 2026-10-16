@@ -1,11 +1,17 @@
-/* ★ t14（verifier）：能力预算到底在**哪里**掉的？
- * 观测（t14_cap.log）：一个**全新的 /init** 里 `dup3(管道写端 → 7)` 连做 60 次都成功；
- * 但 t14_writer 的**第 2 格起**（fork 出来的子进程里）第一次 `dup3` 就回 -24（-EMFILE）。
+/**
+ * @brief 复核探针：能力预算到底在哪里掉的？
+ * 观测（t14_cap.log）：一个全新的 /init 里 `dup3(管道写端 则 7)` 连做 60 次都成功；
+ * 但 t14_writer 的第 2 格起（fork 出来的子进程里）第一次 `dup3` 就回 -24（-EMFILE）。
  * 本探针把预算画出来：
  *   A 父进程一开始能连做几次   B fork 出来的子进程能连做几次
  *   C 子进程退出之后再数一次    D 连着 fork 5 次之后再数一次
  *   E 之后 pipe2+close 20 轮，再数一次
- * ⚠️ 用户程序不能有 .bss。 */
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    把能力预算画出来：父进程、fork 出来的子进程、子进程退出之后、连续 fork 5 次之后，各能连做几次 `dup3`。
+ * @nonresp 不做修复；只提供"预算在哪里掉的"四组对照数字。
+ * @onfail  任一组的第一次 `dup3` 就失败时，说明前置的 fork 改变了预算 —— 报出组号与返回值。
+ */
 
 #include "probe.hpp"
 
@@ -13,7 +19,7 @@ using namespace v14v;
 
 namespace {
 
-/* 最多试 100 次 `dup3(w → 7)`，返回成功次数；把第一次失败的完整返回码写进 *err。 */
+/* 最多试 100 次 `dup3(w 则 7)`，返回成功次数；把第一次失败的完整返回码写进 *err。 */
 [[nodiscard]] int count_dup3(i64 w, i64* err) noexcept
 {
     int ok = 0;
@@ -39,6 +45,16 @@ void show(const char* tag, int n, i64 e) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;

@@ -1,6 +1,12 @@
-/* ★ t10：把 `check_vectors` 拆到单步，找出"哪一步 + 重定向"会复现 a_crash。
- * 阶段 0 是**对照**：什么都不做，直接重定向（t8 的探针 D 里它是干净的）。
- * 每阶段 2 次重定向；第一个出现信号死亡的阶段即触发条件，随后立刻停。 */
+/**
+ * @brief 二分装置：把向量检查拆到单步，找出"哪一步 + 重定向"会复现那次崩溃。
+ * 阶段 0 是对照：什么都不做，直接重定向（在探针 D 里它是干净的）。
+ * 每阶段 2 次重定向；第一个出现信号死亡的阶段即触发条件，随后立刻停。
+ *
+ * @resp    二分装置：把向量检查拆到单步，找出"哪一步 + 重定向"会复现那次崩溃。
+ * @nonresp 不在本探针里修任何东西；每阶段 2 次重定向，见到信号死亡的阶段即停。
+ * @onfail  第一个出现信号死亡的阶段就是触发条件 —— 报出阶段号即可定位。
+ */
 
 #include "probe.hpp"
 
@@ -8,7 +14,7 @@ using namespace v14v;
 
 namespace {
 
-constinit int g_stop = -1;      /* 非零 ⇒ 已定位（= 0 会落 .bss，用户程序不许有 .bss） */
+constinit int g_stop = -1;      /* 非零 则 已定位（= 0 会落 .bss，用户程序不许有 .bss） */
 
 struct Iovec { u64 base; u64 len; };
 
@@ -56,6 +62,16 @@ void stage(const char* name) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -83,7 +99,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     es("V14FN readv0="); en(r0); es("\n");
     stage("stage3_readv0");
 
-    /* 4：readv(iovcnt=9) ⇒ -EINVAL */
+    /* 4：readv(iovcnt=9) 则 -EINVAL */
     const i64 r9 = usr::sys3(usr::Nr_readv, static_cast<u64>(fd), reinterpret_cast<u64>(v), 9);
     es("V14FN readv9="); en(r9); es("\n");
     stage("stage4_readv9");

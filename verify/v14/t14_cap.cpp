@@ -1,13 +1,19 @@
-/* ★ t14（verifier）：把"`dup3` 报 -EMFILE"这件事**量化**。
+/**
+ * @brief 复核探针：把"`dup3` 报 -EMFILE"这件事量化。
  *
  * 我在 `t14_writer.cpp` 里看到的返回码只印了末位数字（-24 被印成 "-4"，是我的探针 bug）。
- * 这条探针把**完整**返回码打出来，并数出：
- *   ① 从头开始，`dup3(管道写端, 7, 0)` 能做成功几次（每次覆盖同一个目标 fd 7 ⇒
- *      若 `close_fd` 真的回收了旧的，成功次数应当**无上限**）；
- *   ② 失败的那一刻，**目标 fd 7 还在不在**（`dup3` 失败时会不会把目标关掉）；
- *   ③ 失败之后 fd 1（一个控制台 fd 1）是否仍然可用（能否继续写日志）；
- *   ④ 对照组：`dup(管道写端)` + `close` 循环 —— 这条路径也走能力槽，看它是否同样撞墙。
- * ⚠️ 用户程序不能有 .bss。 */
+ * 这条探针把完整返回码打出来，并数出：
+ *   1.  从头开始，`dup3(管道写端, 7, 0)` 能做成功几次（每次覆盖同一个目标 fd 7 则
+ *      若 `close_fd` 真的回收了旧的，成功次数应当无上限）；
+ *   2.  失败的那一刻，目标 fd 7 还在不在（`dup3` 失败时会不会把目标关掉）；
+ *   3.  失败之后 fd 1（一个控制台 fd 1）是否仍然可用（能否继续写日志）；
+ *   4.  对照组：`dup(管道写端)` + `close` 循环 —— 这条路径也走能力槽，看它是否同样撞墙。
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    把"`dup3` 报 -EMFILE"量化：连做成功的次数、失败时目标 fd 是否被关、失败后是否还能写日志，以及 `dup`+`close` 的对照。
+ * @nonresp 不改能力表的预算；只把完整返回码与次数打出来（此前只印了末位数字）。
+ * @onfail  判据是"成功次数应当无上限"；一旦出现上限，就报出是在第几次、以及目标 fd 的去向。
+ */
 
 #include "probe.hpp"
 
@@ -26,6 +32,16 @@ void num_full(const char* name, i64 v) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
@@ -38,7 +54,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     if (p != 0) { const int r = finish(); (void)usr::sys1(usr::Nr_exit, static_cast<u64>(r)); for (;;) { } }
     num_full("管道 fds：读端 / 写端", static_cast<i64>(pfd[0] * 100 + pfd[1]));
 
-    /* ① dup3 到固定的目标 fd 7：成功几次？ */
+    /* 1.  dup3 到固定的目标 fd 7：成功几次？ */
     int ok = 0;
     i64 err = 0;
     for (int i = 0; i < 60; ++i) {
@@ -49,15 +65,15 @@ extern "C" void _start(long argc, char** argv) noexcept
     num_full("① dup3(管道写端 → fd 7) 连着成功的次数", ok);
     num_full("① 第一次失败的完整返回码（-24 = -EMFILE）", err);
 
-    /* ② 失败时目标 fd 7 还在吗？（fcntl F_GETFD：-9 = 没了） */
+    /* 2.  失败时目标 fd 7 还在吗？（fcntl F_GETFD：-9 = 没了） */
     num_full("② 失败之后 fcntl(7, F_GETFD)", usr::sys3(usr::Nr_fcntl, 7, 1, 0));
-    /* ③ 我自己的日志 fd 1 还在吗？ */
+    /* 3.  我自己的日志 fd 1 还在吗？ */
     num_full("③ fcntl(1, F_GETFD)（-9 = fd 1 被 dup3 的失败路径关掉了）",
              usr::sys3(usr::Nr_fcntl, 1, 1, 0));
     num_full("③ write(2, …) 还活着吗（报告通道）",
              usr::sys3(usr::Nr_write, 2, reinterpret_cast<u64>("x"), 1));
 
-    /* ④ 对照组：dup + close */
+    /* 4.  对照组：dup + close */
     if (err != 0) {
         int ok2 = 0;
         i64 err2 = 0;

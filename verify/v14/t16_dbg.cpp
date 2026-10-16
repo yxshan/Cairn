@@ -1,6 +1,12 @@
-/* 临时诊断探针：脚本在 B 段之后停住，逐条定位是哪一条命令让 busybox 的 sh 退出。
+/**
+ * @brief 临时诊断探针：脚本在 B 段之后停住，逐条定位是哪一条命令让 busybox 的 sh 退出。
  * 用 `exec 2>&1` 把整个子 shell 的 stderr 并进管道，这样错误信息也看得到。
- * @see docs/v1/子代理-v14-B3-任务单.md */
+ * @see docs/v1/子代理-v14-B3-任务单.md
+ *
+ * @resp    逐条定位"哪一条命令让 busybox 的 sh 退出"（B 段之后脚本停住的那次）。
+ * @nonresp 不做验收判据；它是一次性的诊断装置。
+ * @onfail  用 `exec 2>&1` 把整个子 shell 的 stderr 并进管道，于是出错的那条命令自己会说话。
+ */
 
 #include "probe.hpp"
 
@@ -60,6 +66,16 @@ namespace {
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;

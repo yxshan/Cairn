@@ -1,16 +1,23 @@
-/* 探针 T17：**独立复核** t16 的可写 fs 与 Dir/File 权利层（verifier t17）。
+/**
+ * @brief 探针 T17：独立复核上一轮的可写文件系统与目录/文件权利层。
  *
  * 独立性怎么保证：
- *   · 只复用 `probe.hpp` 的**管道捕获形状**（它是 t8 起的公共复核基建），
- *     全部**断言与期望值都是本轮自己写的**，且与 t16 用的文件名（`/f1`…）、脚本、期望字符串不同；
- *   · 每条判据都有**两条独立测量路径**（shell 的 stdout/stderr 原文 + 探针自己用 openat/read/newfstatat
+ *   · 只复用 `probe.hpp` 的管道捕获形状（它是复核阶段起的公共基建），
+ *     全部断言与期望值都是本轮自己写的，且与被复核方用的文件名（`/f1`…）、脚本、
+ *     期望字符串不同；
+ *   · 每条判据都有两条独立测量路径（shell 的 stdout/stderr 原文 + 探针自己用 openat/read/newfstatat
  *     读回来的字节/大小/mtime），不是"只看 shell 退出码"；
- *   · 带**负对照**：故意写错的期望值必须在比对上判否；失败操作必须证明"状态没变"。
+ *   · 带负对照：故意写错的期望值必须在比对上判否；失败操作必须证明"状态没变"。
  *
  * 只读声明：本探针不改任何实现源码；`run.sh` 只替换嵌入的 initramfs（`/init` = 本探针），
  * 重新链接出的变体内核落在 `build/v14v/`，被测的 `build/kernel.bin` 不被覆盖。
  *
  * @see docs/v1/子代理-t16-实现说明.md、docs/v1/子代理-v14-B3-任务单.md
+
+ *
+ * @resp    独立复核可写文件系统与目录/文件权利层：重定向四条、能力继承、跨进程管道、时间戳，每条都有两条独立测量路径。
+ * @nonresp 不复用被复核方的断言与期望值（只复用管道捕获形状），也不改任何源码。
+ * @onfail  负对照（故意写错的期望值）必须判否；失败操作必须证明"状态没变"，否则该条判据无效。
  */
 
 #include "probe.hpp"
@@ -22,7 +29,7 @@ namespace {
 /* ---------------- 我自己的捕获器与工具 ---------------- */
 
 /* 跑 `busybox sh -c <script>`，把子进程的 stdout+stderr 收进 `buf`。
- * 先 `wait4` 再读：本内核的管道是**非阻塞**的，边写边读会拿到 0（t16 的说明 §4）。
+ * 先等子进程结束再读：本内核的管道是非阻塞的，边写边读会拿到 0（见被复核方的说明第 4 节）。
  * 输出都小于一页，因此等子进程退出后管道里就是全部内容。 */
 u64 cap_sh(const char* script, char* buf, u64 cap, i64* status) noexcept
 {
@@ -139,6 +146,16 @@ i64 parse_rc(const char* hay) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long, char**) noexcept
 {
     begin("t17 独立复核：可写 fs + Dir/File 权利层 + 三处顺带修复");
@@ -154,7 +171,7 @@ extern "C" void _start(long, char**) noexcept
     mark("t17/0 负对照：拿错期望值必须判否",
          st == 0 && !streq(buf, "T17-DELIBERATELY-WRONG\n"), st);
 
-    /* ================= A. V14 四条重定向判据（动作由真实 busybox 的 sh 发起） ================= */
+    /* ================= A. 四条重定向判据（动作由真实 busybox 的 sh 发起） ================= */
     check_sh("t17/A1 > new：shell 退出码 0 且无输出", "echo t17new > /t17a", "");
     {
         const i64 n = slurp("/t17a", back, sizeof(back));
@@ -205,7 +222,7 @@ extern "C" void _start(long, char**) noexcept
         if (stat_of("/t17d", stb)) { t2 = static_cast<i64>(rd64(stb + 88)); }
         es("V14V INFO [t17/A5 newfstatat 的 mtime 前后] before="); en(t1);
         es(" after="); en(t2); es("\n");
-        /* 换 `fstat` 再看一次：它走**另一条**填充路径（`fill_stat`），所以两条路径都要看。 */
+        /* 换 `fstat` 再看一次：它走另一条填充路径（`fill_stat`），所以两条路径都要看。 */
         i64 tf = -1;
         {
             const i64 fd5 = openat1("/t17d", 0, 0);
@@ -267,19 +284,19 @@ extern "C" void _start(long, char**) noexcept
              n == 25 && streq(back2, back), n);
     }
 
-    /* ================= C. t16 顺带修的三处 ================= */
-    /* C1：根目录能力跨 fork 继承 —— 用**两层** shell（我的子进程的子进程）证明 */
+    /* ================= C. 那一轮顺带修的三处 ================= */
+    /* C1：根目录能力跨 fork 继承 —— 用两层 shell（我的子进程的子进程）证明 @see C1 */
     check_sh("t17/C1 两层嵌套 sh 能创建文件", "/bin/busybox sh -c 'echo NEST > /t17e'", "");
     {
         const i64 n = slurp("/t17e", back, sizeof(back));
         mark("t17/C1 孙进程写的文件读回 == 'NEST\\n'", n == 5 && streq(back, "NEST\n"), n);
     }
-    /* C2：跨进程管道不被误回收（父进程关掉自己那份之后，另一端仍能读完） */
+    /* C2：管道的引用计数跨进程，不被误回收（父进程关掉自己那份之后另一端仍能读完） @see C2 */
     check_sh("t17/C2 echo | busybox cat 收到原文",
              "echo t17pipe | /bin/busybox cat", "t17pipe\n");
     check_sh("t17/C2b 三段管道 echo | cat | cat 收到原文",
              "echo t17p3 | /bin/busybox cat | /bin/busybox cat", "t17p3\n");
-    /* C3：utimensat(88) —— 不只判 rc==0，还判**显式时间真的被存下** */
+    /* C3：改文件时间戳（系统调用编号 88）—— 不只判 rc==0，还判显式时间真的被存下 @see C3 */
     {
         static i64 ts[4] = { 0x3FFFFFFE, 0, 1234, 0 };     // atime=UTIME_OMIT, mtime=1234s
         const i64 rc = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
@@ -316,7 +333,7 @@ extern "C" void _start(long, char**) noexcept
                                   reinterpret_cast<u64>(t5), 0);
         es("V14V INFO [t17/C3e 归档条目的 utimensat] rc="); en(rc5); es("\n");
 
-        /* 两条把"缺口"钉成可复算事实的判据：**存下的值读不回来**。 */
+        /* 两条把"缺口"钉成可复算事实的判据：存下的值读不回来。 */
         es("V14V INFO [t17/C3f/C3g] newfstatat="); en(mt2 == mt ? mt : mt3);
         es("（恒 0）；");
         i64 tf = -1;

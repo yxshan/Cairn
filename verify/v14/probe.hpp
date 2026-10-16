@@ -1,10 +1,16 @@
-/* ★ verifier t8：独立探针共用的最小工具（**不属于** t6 的任何交付物）。
+/**
+ * @brief 复核探针（独立验证那一轮）共用的最小工具：不属于被复核方交付物的一部分。
  *
  * 放在这里而不是 `user/sys.hpp`：`user/` 是被测实现的一部分，复核工具不该往里加东西。
  * 只用 `user/sys.hpp` 的 ecall 包装（那是 ABI 事实，不是被测逻辑）。
  *
- * ⚠️ 用户程序**不能有 `.bss`**（`user.ld` 的 ASSERT）⇒ 计数器用非零初值（落 .data），
- *    `_start` 里再复位成 0。 */
+ * ⚠️ 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）则 计数器用非零初值（落 .data），
+ *    `_start` 里再复位成 0。
+ *
+ * @resp    给独立探针提供最小工具：输出、十六进制转储、系统调用包装的形状、进程等待。
+ * @nonresp 不做任何判据，也不碰被测逻辑（`user/` 里的一行都不加）。
+ * @onfail  工具本身不返回失败：探针把"内核行为不对"记成一行日志并计入自己的判据。
+ */
 #ifndef V14V_PROBE_HPP
 #define V14V_PROBE_HPP
 
@@ -88,13 +94,13 @@ inline constexpr u64 Unmapped_va = 0x0000'0000'0090'0000ull;
 
 /* ---------------- fork + exec + wait ---------------- */
 
-/* 返回子进程的退出码；(status>>8)&0xFF。子进程 execve 失败 ⇒ 253；clone 失败 ⇒ -1。 */
+/* 返回子进程的退出码；(status>>8)&0xFF。子进程 execve 失败 则 253；clone 失败 则 -1。 */
 inline i64 run_exec(const char* path, char* const* argv) noexcept
 {
     const i64 kid = usr::sys0(usr::Nr_clone);
     if (kid < 0) {
-        /* ★ 槽位泄漏（`tcb.cpp:21-23` + `sched.hpp` 的 Max_entities）会让 clone
-         *   在某一次之后开始失败；必须**显式**报出来，否则会被误读成"applet 失败了"。 */
+        /*  槽位泄漏（`tcb.cpp:21-23` + `sched.hpp` 的 Max_entities）会让 clone
+         *   在某一次之后开始失败；必须显式报出来，否则会被误读成"applet 失败了"。 */
         es("V14V FAIL clone 失败（执行体槽位耗尽？）= ");
         en(kid);
         es("\n");

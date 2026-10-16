@@ -1,17 +1,23 @@
-/* ★ verifier t8 的独立探针 G：**追查"busybox 重定向打死内核"是否可确定复现**。
+/**
+ * @brief 独立探针 G：追查"busybox 重定向打死内核"是否可确定复现。
  *
- * 事实（两份原始日志都在 docs/v1/t8-raw/）：
- *   · 探针 A 的**第 1 次**运行里，`busybox sh -c 'echo hi > /v14v-out || exit 5'`
+ * 事实（两份原始日志都在 docs/v1 下那一轮的 raw 目录 —— 复核第一轮的原始输出）：
+ *   · 探针 A 的第 1 次运行里，`busybox sh -c 'echo hi > /v14v-out || exit 5'`
  *     触发 `EXCEPTION scause=0xf stval=0x0 sepc=0xac1d8 spp=0` + PANIC，
  *     而 `0xac1d8` 是 busybox 里的 `sb zero,0(zero)`（musl 风格的 `a_crash()`，
  *     二进制里共 12 处）。
- *   · 探针 F（**单独**跑同一条命令）**没有** panic：sh 正常以 5 退出。
- *   ⇒ 差别在"命令之前的系统调用序列"。本探针把探针 A 里那段**前置序列**重现出来再跑同一条命令：
- *      ① open/close 一个文件；② dup 链；③ pipe + `dup3(pipe_w, 1)` + close(1)；
- *      ④ 对已存在文件 `O_WRONLY`/`O_TRUNC` open；⑤ 对不存在文件 `O_CREAT`。
+ *   · 探针 F（单独跑同一条命令）没有 panic：sh 正常以 5 退出。
+ *   则 差别在"命令之前的系统调用序列"。本探针把探针 A 里那段前置序列重现出来再跑同一条命令：
+ *      1.  open/close 一个文件；2.  dup 链；3.  pipe + `dup3(pipe_w, 1)` + close(1)；
+ *      4.  对已存在文件 `O_WRONLY`/`O_TRUNC` open；5.  对不存在文件 `O_CREAT`。
  *
- * 输出：能走到 `V14V DONE` ⇒ 本次没复现（说明它是**间歇**的，不是这条序列注定触发）；
- *       看到 PANIC ⇒ 复现成功（把这条序列交给实现者即可定位）。
+ * 输出：能走到 `V14V DONE` 则 本次没复现（说明它是间歇的，不是这条序列注定触发）；
+ *       看到 PANIC 则 复现成功（把这条序列交给实现者即可定位）。
+
+ *
+ * @resp    追查"busybox 重定向打死内核"是否可确定复现：两份原始日志给出的事实能否再次出现。
+ * @nonresp 不引入新的变量，只重复已知条件。
+ * @onfail  能复现则给出确定条件，不能复现则如实记录"不确定"——不猜。
  */
 
 #include "probe.hpp"
@@ -73,6 +79,16 @@ void fd_churn() noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;

@@ -1,9 +1,15 @@
-/* ★ t14（verifier）：`fcntl` 的几个"标准"命令在本内核上是什么行为？
- * 起因：t14_redirect2 里**嵌套 shell 的 `2>&1` 报 "sh: 1: Bad file descriptor"**，
+/**
+ * @brief 复核探针：`fcntl` 的几个"标准"命令在本内核上是什么行为？
+ * 起因：嵌套 shell 里的 `2>&1` 报 "sh: 1: Bad file descriptor"，
  * 而同一个 `2>&1` 在单层 shell 里正常。shell 做重定向时需要"保存 fd"，
  * busybox 用的是 `fcntl(fd, F_DUPFD_CLOEXEC, 10)`（= cmd 1030）。
  * 这条探针把几个 cmd 的返回值直接打出来，不猜。
- * ⚠️ 用户程序不能有 .bss。 */
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    把 `fcntl` 几个标准命令的返回值直接打出来，看 `F_DUPFD_CLOEXEC`（cmd 1030）在本内核上的行为。
+ * @nonresp 不猜原因；只给出每个 cmd 的原始返回值。
+ * @onfail  与 POSIX 语义不符的命令要能一眼看出（返回码为负即写入日志）。
+ */
 
 #include "probe.hpp"
 
@@ -22,6 +28,16 @@ void one(const char* name, u64 cmd, u64 arg) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;

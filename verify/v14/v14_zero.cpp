@@ -1,17 +1,23 @@
-/* ★ t11 的独立探针：**直接检验"用户新页已清零"这件事本身**（F2 的根因）。
+/**
+ * @brief 独立探针：直接检验"用户新页已清零"这件事本身（那正是数据段读到垃圾的根因）。
  *
- * 为什么必须有它：t10 用"探针不再崩"来支持"根因是帧未清零"，那只是**相关性**。
- * 这一条把根因变成**可判别的因果检验** —— 把帧用过、还回去、再拿回来，逐字节读：
+ * 为什么必须有它：靠"探针不再崩"来支持"根因是帧未清零"只是相关关系，不是因果。
+ * 这一条把根因变成可判别的因果检验 —— 把帧用过、还回去、再拿回来，逐字节读：
  * 必须全是 0（POSIX：`mmap(MAP_ANONYMOUS)` 与 `brk` 增长都保证零页）。
- * 帧池是 first-fit（`phys.cpp` 的 `alloc_frame` = 取最低的空闲帧）⇒ 刚还回去的帧
- * **一定**会被下一次分配拿到 ⇒ 这条判据真的在测"复用帧被清零"，不是空转。
+ * 帧池是 first-fit（`phys.cpp` 的 `alloc_frame` = 取最低的空闲帧）则 刚还回去的帧
+ * 一定会被下一次分配拿到 则 这条判据真的在测"复用帧被清零"，不是空转。
  *
  * 覆盖：
- *   ① `mmap` 一批页 → 全部写 0xAA → `munmap` → 再 `mmap` 同量 → 必须全 0；
- *   ② `brk` 增长 → 写 0xAA → 退回 → 再增长 → 必须全 0；
- *   ③ 对照：**全新**的 mmap 也必须全 0（若这条也红，说明连"第一次"都不保证）。
+ *   1.  `mmap` 一批页 则 全部写 0xAA 则 `munmap` 则 再 `mmap` 同量 则 必须全 0；
+ *   2.  `brk` 增长 则 写 0xAA 则 退回 则 再增长 则 必须全 0；
+ *   3.  对照：全新的 mmap 也必须全 0（若这条也红，说明连"第一次"都不保证）。
  *
- * ⚠️ 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）⇒ 计数器用非零初值。 */
+ * ⚠️ 用户程序不能有 `.bss`（`user.ld` 的 ASSERT）则 计数器用非零初值。
+ *
+ * @resp    直接检验"用户新页已清零"这件事本身（数据段读到垃圾的根因）。
+ * @nonresp 不用"探针不再崩"这种相关性证据；直接读新页的内容。
+ * @onfail  新页里出现非零字节即判否，并打印偏移与内容。
+ */
 
 #include "probe.hpp"
 
@@ -19,7 +25,7 @@ using namespace v14v;
 
 namespace {
 
-constinit int g_dirty = -1;      /* 非零初值 ⇒ 落 .data */
+constinit int g_dirty = -1;      /* 非零初值 则 落 .data */
 
 /* 把 `[p, p+len)` 里非零字节的个数数出来（0 = 全零）。 */
 [[nodiscard]] u64 count_nonzero(const u8* p, u64 len) noexcept
@@ -36,6 +42,16 @@ void dirty_fill(u8* p, u64 len, u8 v) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -45,7 +61,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     constexpr u64 kPages = 32;                 /* 128 KiB：跨多个帧，复用必然发生 */
     constexpr u64 kLen   = kPages * 4096;
 
-    /* ---- ③ 对照：全新的 mmap 必须全零 ---- */
+    /* ---- 3.  对照：全新的 mmap 必须全零 ---- */
     const i64 fresh = usr::sys6(usr::Nr_mmap, 0, kLen,
                                 usr::Prot_read | usr::Prot_write,
                                 usr::Map_private | usr::Map_anonymous,
@@ -62,7 +78,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         mark("munmap 成功", mu == 0, mu);
     }
 
-    /* ---- ① mmap 复用：还回去的帧再拿到时必须是零 ---- */
+    /* ---- 1.  mmap 复用：还回去的帧再拿到时必须是零 ---- */
     {
         const i64 again = usr::sys6(usr::Nr_mmap, 0, kLen,
                                     usr::Prot_read | usr::Prot_write,
@@ -76,7 +92,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
     }
 
-    /* ---- ② brk 复用：增长出来的页也必须零 ---- */
+    /* ---- 2.  brk 复用：增长出来的页也必须零 ---- */
     {
         const i64 b0 = usr::sys1(usr::Nr_brk, 0);
         if (b0 <= 0) { mark("brk 查询成功", false, b0); }

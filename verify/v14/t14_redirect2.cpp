@@ -1,15 +1,21 @@
-/* ★ t14（verifier）：`2>&1` 在**嵌套 shell** 里还成立吗？
+/**
+ * @brief 复核探针：`2>&1` 在嵌套 shell 里还成立吗？
  *
- * 背景：`t14_cap3.log` 的确定性复现显示 —— **父进程 fork 过之后**，子进程里
- * `dup3(管道写端, 1, 0)`（目标是一个**控制台** fd）会返回 **-24（-EMFILE）**，
- * 而且失败路径会**把目标 fd 关掉**。而 shell 的 `2>&1` 正是 `dup2(1,2)`/`dup3(1,2,0)`
+ * 背景：`t14_cap3.log` 的确定性复现显示 —— 父进程 fork 过之后，子进程里
+ * `dup3(管道写端, 1, 0)`（目标是一个控制台 fd）会返回 -24（-EMFILE），
+ * 而且失败路径会把目标 fd 关掉。而 shell 的 `2>&1` 正是 `dup2(1,2)`/`dup3(1,2,0)`
  * 这一类调用（目标 = 控制台 fd 2）。
  *
  * 三格（输出都从管道读，互相对照）：
  *   N1 `sh -c 'ls /nosuchfile 2>&1'`                ← 直接子 shell（第一层 fork）
- *   N2 `sh -c 'busybox sh -c "ls /nosuchfile 2>&1"'` ← **嵌套**：内层 sh 才是做重定向的那个
+ *   N2 `sh -c 'busybox sh -c "ls /nosuchfile 2>&1"'` ← 嵌套：内层 sh 才是做重定向的那个
  *   N3 `sh -c 'busybox sh -c "ls /nosuchfile"'`      ← N2 去掉 `2>&1` 的对照
- * ⚠️ 用户程序不能有 .bss。 */
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    把 `2>&1` 放进嵌套 shell 里再测一次（N1 单层 / N2 嵌套 / N3 嵌套去 `2>&1`）。
+ * @nonresp 不改内核；用三格对照回答"嵌套层是不是另一条路径"。
+ * @onfail  若 N2 失败而 N1 成功，说明问题出在嵌套层的 fd 预算或被覆盖的 fd —— 报出格号。
+ */
 
 #include "probe.hpp"
 
@@ -68,6 +74,16 @@ void report(const char* tag, const Cap& c) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
@@ -80,9 +96,9 @@ extern "C" void _start(long argc, char** argv) noexcept
     const Cap n2 = run_captured("busybox sh -c \"ls /nosuchfile 2>&1\"");
     report("N2 嵌套 shell（内层做 2>&1）", n2);
 
-    /* 对照格原来用 `ls /nosuchfile`（无 2>&1）期望"管道为空"—— 那个前提是**错的**：
+    /* 对照格原来用 `ls /nosuchfile`（无 2>&1）期望"管道为空"—— 那个前提是错的：
      * `verify/v14/t15_streams.cpp` 把 stdout 与 stderr 分开接管道后实测到
-     * `busybox ls` 的报错写在 **stdout** 上（29 字节：stdout 29 / stderr 0）。
+     * `busybox ls` 的报错写在 stdout 上（29 字节：stdout 29 / stderr 0）。
      * 修 H1/H3 之前它显示 0 字节只是因为 shell 死在 `Bad file descriptor`、`ls` 没跑。
      * 现在的对照换成落点确定的写法：`echo ERR 1>&2` 由 shell 自己把 fd 1 接到 fd 2。
      * @see docs/v1/子代理-t15-修复说明.md */

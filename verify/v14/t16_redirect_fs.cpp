@@ -1,4 +1,5 @@
-/* 探针 T16：可写文件系统与 Dir/File 权利层，判据全部经真实 busybox 的 shell。
+/**
+ * @brief 探针 T16：可写文件系统与 Dir/File 权利层，判据全部经真实 busybox 的 shell。
  *
  * 为什么必须经 shell 而不是自写程序：`>`、`>>`、`touch` 这一组是 shell 自己的语法，
  * shell 用 `open(path, O_WRONLY|O_CREAT|O_TRUNC|O_APPEND)` 实现它们。自写程序可以
@@ -19,6 +20,11 @@
  * 已知限制（本层）：覆盖层是内存态，重启即消失；每个文件上限 16 KiB。
  *
  * @see docs/v1/子代理-v14-B3-任务单.md
+
+ *
+ * @resp    验可写文件系统与目录/文件权利层（重定向、追加、截断、touch），全部判据经真实 busybox 的 shell。
+ * @nonresp 不用自写程序绕过 shell：`>`/`>>`/`touch` 是 shell 自己的语法，自写程序证明不了 `sh` 可用。
+ * @onfail  脚本里的命令只要有一条没做到，管道里的原文就对不上期望值 —— 逐格报出差异。
  */
 
 #include "probe.hpp"
@@ -135,6 +141,16 @@ void check_script(const char* what, const char* script, const char* expect,
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
@@ -151,16 +167,16 @@ extern "C" void _start(long argc, char** argv) noexcept
     static char b8[512] = { ' ' };
     static char b9[512] = { ' ' };
 
-    /* ① `> new`：新文件。 */
+    /* 1.  `> new`：新文件。 */
     check_script("t16: > new 成立（新文件内容）", "echo hi-1 > /f1; busybox cat /f1", "hi-1\n",
                  b1, sizeof(b1));
-    /* ② `>> file`：对已存在的文件追加。 */
+    /* 2.  `>> file`：对已存在的文件追加。 */
     check_script("t16: >> 追加（既有文件不丢原内容）",
                  "echo more-2 >> /f1; busybox cat /f1", "hi-1\nmore-2\n", b2, sizeof(b2));
-    /* ③ `> existing`：截断覆盖。 */
+    /* 3.  `> existing`：截断覆盖。 */
     check_script("t16: > existing 截断（只剩新内容）",
                  "echo zz > /f1; busybox cat /f1", "zz\n", b3, sizeof(b3));
-    /* ④ `touch`：已存在文件，内容与大小都不变。 */
+    /* 4.  `touch`：已存在文件，内容与大小都不变。 */
     check_script("t16: touch 后内容不变", "busybox touch /f1; busybox cat /f1", "zz\n",
                  b4, sizeof(b4));
     mark("t16: touch 后大小不变（仍 3 字节）", size_of_file("/f1") == 3, size_of_file("/f1"));

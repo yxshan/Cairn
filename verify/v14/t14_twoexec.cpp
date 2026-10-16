@@ -1,10 +1,16 @@
-/* ★ t14（verifier）：把 t14_redirect2（嵌套 shell 里 `2>&1` 报 "Bad file descriptor"）的
- * 责任面拆开：**内核在连续两次 execve 之后，还把 dup 来的管道 fd 1 留着吗？**
+/**
+ * @brief 复核探针：把"嵌套 shell 里 `2>&1` 报 Bad file descriptor"那件事的
+ * 责任面拆开：内核在连续两次 execve 之后，还把 dup 来的管道 fd 1 留着吗？
  * 全程没有 busybox，只有 /init 自己两次 exec（argv[1] = "1" / "2"）：
- *   引导实例：pipe2 → fork → 子进程 dup3(管道写端, 1, 0) → execve("/init", {"init","1"})
+ *   引导实例：pipe2 则 fork 则 子进程 dup3(管道写端, 1, 0) 则 execve("/init", {"init","1"})
  *   实例 "1"：报告 fd 1 的状态 + write(1)，再 execve("/init", {"init","2"})
  *   实例 "2"：再报告一次 fd 1 的状态
- * ⚠️ 用户程序不能有 .bss。 */
+ * ⚠️ 用户程序不能有 .bss。
+ *
+ * @resp    把责任面拆开：连续两次 execve 之后，dup 来的管道 fd 1 还在不在（全程不用 busybox）。
+ * @nonresp 不涉及 shell；只测"内核在两次 exec 之间怎么处理 fd 表"。
+ * @onfail  实例 1 与实例 2 的 fd 1 报告必须一致；不一致就说明第二次 exec 动了 fd。
+ */
 
 #include "probe.hpp"
 
@@ -27,6 +33,16 @@ void dump(const char* tag) noexcept
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     const int stage = (argc >= 2 && argv[1] != nullptr && argv[1][0] == '1') ? 1

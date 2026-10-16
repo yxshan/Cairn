@@ -1,16 +1,22 @@
-/* ★ t13 的验收探针（G2）：**shell 的重定向必须真的工作** —— 用 busybox 实测 `2>&1`。
+/**
+ * @brief 验收探针：shell 的重定向必须真的工作 —— 用真实 busybox 实测 `2>&1`。
  *
- * 为什么必须用"管道捕获"而不是"看输出"：我们的 fd 1 与 fd 2 **都是控制台**，
+ * 为什么必须用"管道捕获"而不是"看输出"：我们的 fd 1 与 fd 2 都是控制台，
  * 所以 `2>&1` 成功与失败在串口上的样子一模一样（都看得见）。
- * 做法：父进程建管道 → 子进程 `dup3(管道写端 → 1)` → execve `busybox sh -c '<脚本>'`
- * ⇒ sh 的 **stdout 进管道**。于是：
- *   · `ls /nosuchfile 2>&1`：错误信息走 stderr，而 stderr 被 sh 复制成 stdout ⇒ **进管道**；
- *   · 对照 `ls /nosuchfile`（没有 2>&1）：错误信息留在 stderr ⇒ **管道为空**。
+ * 做法：父进程建管道 则 子进程 `dup3(管道写端 则 1)` 则 execve `busybox sh -c '<脚本>'`
+ * 则 sh 的 stdout 进管道。于是：
+ *   · `ls /nosuchfile 2>&1`：错误信息走 stderr，而 stderr 被 sh 复制成 stdout 则 进管道；
+ *   · 对照 `ls /nosuchfile`（没有 2>&1）：错误信息留在 stderr 则 管道为空。
  * 这一对判据互相证伪：只有 `dup3(1,2)` 真的成功时，第一条才有内容。
  *
  * （管道的 `read` 在 v1 是"空就回 0"而不是阻塞 —— B3-3 之前的已知行为，
- *   所以这里用 `wait4(WNOHANG)` + `sched_yield` 轮询，而不是假设阻塞读。）
- * ⚠️ 用户程序不能有 `.bss`。 */
+ *   所以这里用非阻塞的等待（`WNOHANG`）+ `sched::yield` 轮询，而不是假设阻塞读。
+ * ⚠️ 用户程序不能有 `.bss`。
+ *
+ * @resp    用管道捕获真实 busybox 的 `2>&1`：错误信息进管道 = 重定向生效，管道空 = 没生效。
+ * @nonresp 不看串口输出（fd 1 与 fd 2 都是控制台时，成败在串口上长得一样）。
+ * @onfail  两条互斥判据必须一条有内容、一条为空；同真同假都算判据空转，直接判否。
+ */
 
 #include "probe.hpp"
 
@@ -28,7 +34,7 @@ namespace {
     return false;
 }
 
-/* 跑 `busybox sh -c <script>`，把它的 **stdout** 收进 buf；返回字节数。 */
+/* 跑 `busybox sh -c <script>`，把它的 stdout 收进 buf；返回字节数。 */
 [[nodiscard]] u64 capture_sh(const char* script, char* buf, u64 cap, i64* out_status) noexcept
 {
     u32 pfd[2] = { 0, 0 };
@@ -39,13 +45,13 @@ namespace {
     if (kid < 0) { return 0; }
     if (kid == 0) {
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(pfd[0]));
-        /* ★ 这就是 `> file` 与 shell 内部重定向的形状：把 fd 1 接到别处 */
+        /*  这就是 `> file` 与 shell 内部重定向的形状：把 fd 1 接到别处 */
         (void)usr::sys3(usr::Nr_dup3, static_cast<u64>(pfd[1]), 1, 0);
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(pfd[1]));
         static char b0[] = "busybox";
         static char b1[] = "sh";
         static char b2[] = "-c";
-        static char sc[160] = { ' ' };          // 非零初值 ⇒ .data（用户程序不能有 .bss）
+        static char sc[160] = { ' ' };          // 非零初值 则 .data（用户程序不能有 .bss）
         unsigned k = 0;
         while (script[k] != 0 && k < sizeof(sc) - 1) { sc[k] = script[k]; ++k; }
         sc[k] = 0;
@@ -84,13 +90,23 @@ namespace {
 
 } // namespace
 
+/**
+ * @brief 探针入口：跑完本文件的全部判据后以 0/1 退出。
+ *
+ * @param[in] argc 参数个数（多数探针只用它判"是不是被 exec 出来的第 2 个实例"）。
+ * @param[in] argv 参数（同上；不解析成配置）。
+ *
+ * @post 判据全过则 `sys_exit(0)`，任一判据失败则退出码非 0，且每一格都在日志里各占一行。
+ * @note 判据的构造理由与"失败长什么样"写在文件头的文档块里：探针的价值在于
+ *       "缺陷存在时它必须变红"，所以每一格都要能单独指认。
+ */
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc;
     (void)argv;
     begin("探针 T13-REDIRECT：shell 的 `2>&1` 必须真的工作（G2）");
 
-    /* ① `2>&1`：stderr 被复制成 stdout ⇒ 内容进管道 */
+    /* 1.  `2>&1`：stderr 被复制成 stdout 则 内容进管道 */
     static char cap1[512] = { ' ' };
     i64 st1 = 0;
     const u64 n1 = capture_sh("ls /nosuchfile 2>&1", cap1, sizeof(cap1), &st1);
@@ -101,7 +117,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     mark("`2>&1` 把 stderr 送进了 stdout（管道收到内容）", n1 > 0, static_cast<i64>(n1));
     mark("捕获到的内容提到那个不存在的名字", contains(cap1, "nosuchfile"), 0);
 
-    /* ② 对照：没有 `2>&1` ⇒ 错误留在 stderr（控制台）⇒ 管道必须为空 */
+    /* 2.  对照：没有 `2>&1` 则 错误留在 stderr（控制台）则 管道必须为空 */
     static char cap2[512] = { ' ' };
     i64 st2 = 0;
     const u64 n2 = capture_sh("ls /nosuchfile", cap2, sizeof(cap2), &st2);
