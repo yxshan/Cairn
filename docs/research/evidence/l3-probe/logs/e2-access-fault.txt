@@ -1,0 +1,6 @@
+# 实验二：第二串口存在性（对 0x1000a000 的字节读）
+# QEMU 11.0.0 virt machine tree 里只有 0x10000000 一个 serial（见 info mtree 输出）
+# 下面 3 行是 -d int 日志里重复出现的 access fault（每次复位后重现）
+riscv_cpu_do_interrupt: hart:0, async:0, cause:0000000000000005, epc:0x000000008020104a, tval:0x000000001000a005, desc=fault_load
+riscv_cpu_do_interrupt: hart:0, async:0, cause:0000000000000005, epc:0x000000008020104a, tval:0x000000001000a005, desc=fault_load
+riscv_cpu_do_interrupt: hart:0, async:0, cause:0000000000000005, epc:0x000000008020104a, tval:0x000000001000a005, desc=fault_load

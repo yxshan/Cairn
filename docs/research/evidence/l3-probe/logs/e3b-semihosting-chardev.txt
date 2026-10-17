@@ -1,0 +1,11 @@
+# ③-b 调用号放 a0（对）+ 专用 chardev
+$ qemu-system-riscv64 ... -chardev file,id=vcSemi,path=/tmp/e3b.out -semihosting-config enable=on,target=native,chardev=vcSemi -kernel /Users/a1-6/Desktop/chat/build/probe/semi.bin
+--- chardev 文件（semihosting 输出）---
+00000000: 5332 2053 454d 4948 4f53 5449 4e47 2d57  S2 SEMIHOSTING-W
+00000010: 5249 5445 302d 4f4b 0a                   RITE0-OK.
+--- stdout 里有没有 OpenSBI 与 SBI 输出 ---
+3
+--- stderr 里有没有 ---
+0
+--- -serial file: 的字节数 ---
+       0

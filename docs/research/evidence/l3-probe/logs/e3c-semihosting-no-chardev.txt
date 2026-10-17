@@ -1,0 +1,11 @@
+# ③-c 只给 -semihosting（不给 chardev）
+--- stdout 中的关键行 ---
+Platform Console Device     : semihosting
+=== SEMI PROBE START ===
+S1 about-to-call-semihosting
+S3 back-from-semihosting
+=== SEMI PROBE END ===
+--- stderr 中的关键行 ---
+S2 SEMIHOSTING-WRITE0-OK
+--- -serial file: 的字节数（0 表示串口文件什么都没收到）---
+       0

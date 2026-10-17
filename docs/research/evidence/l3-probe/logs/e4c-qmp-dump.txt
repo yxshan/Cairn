@@ -1,0 +1,11 @@
+# ③ QMP human-monitor-command：memsave（虚拟地址语义，用内核 VA）
+  QMP greeting: {'micro': 0, 'minor': 0, 'major': 11}
+  reply: {"return": {}}
+  reply: {"return": ""}
+# ③ QMP human-monitor-command：pmemsave（物理地址语义，用 PA）
+  QMP greeting: {'micro': 0, 'minor': 0, 'major': 11}
+  reply: {"return": {}}
+  reply: {"return": ""}
+# 两个文件的内容（应相同：0x800 = 2048 个 512 B 扇区 = 1 MiB 磁盘）
+00000000: 0008 0000 0000 0000                      ........
+00000000: 0008 0000 0000 0000                      ........

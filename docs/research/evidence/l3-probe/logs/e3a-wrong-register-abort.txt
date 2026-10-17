@@ -1,0 +1,10 @@
+# ③-a 调用号放 a7（错）：QEMU 的 riscv 约定是从 a0 取调用号
+$ qemu-system-riscv64 -machine virt -m 512M -display none -bios default -serial file:/tmp/e3a.log -semihosting -kernel /Users/a1-6/Desktop/chat/build/probe/semi_bad.bin
+docs/research/evidence/l3-probe/semi-test.sh: line 33:  3620 Abort trap: 6           "$QEMU" -machine virt -m 512M -display none -bios default -serial file:/tmp/e3a.log -semihosting -kernel "$OUT/semi_bad.bin" > /tmp/e3a.out 2> /tmp/e3a.err
+--- stdout（前 2 行）---
+
+OpenSBI v1.7
+--- stderr（前 2 行）---
+qemu: Unsupported SemiHosting SWI 0x80200149
+ V      =   0
+--- 进程状态：见上面 kill 前的退出（Abort trap 表示 QEMU 自己 abort）---

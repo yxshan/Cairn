@@ -1,0 +1,5 @@
+# ① 冻结态（-S，satp=0）gdbstub 读物理地址 0x802136f4（__initramfs_start 的 PA）
+  qSupported: PacketSize=20020;qXfer:features:read+;vContSupported+;multiprocess+
+  m802136f4,20 -> 64 hex chars
+  hex   : 3037303730313030303030303031303030303831454430303030303030303030
+  ascii : 07070100000001000081ED0000000000

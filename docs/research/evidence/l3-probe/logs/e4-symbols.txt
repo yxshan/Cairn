@@ -1,0 +1,4 @@
+# 从 build/kernel.elf 取符号（VA）
+ffffffe08034f028 l     O .bss	0000000000000008 _ZN6kernel4arch12_GLOBAL__N_112g_trap_countE
+ffffffe08034f078 l     O .bss	0000000000000008 _ZN6kernel3dev12_GLOBAL__N_15g_capE
+ffffffe0802136f4 g       .initramfs	0000000000000000 __initramfs_start
