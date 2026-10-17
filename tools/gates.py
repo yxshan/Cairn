@@ -12,6 +12,17 @@
      · F11 的函数长度与嵌套深度（clang-tidy 未接入）
 """
 
+# 文件级说明（标签写在 # 注释里，与本仓库其余文件的约定一致）。
+#
+# @brief 门禁的词法级实现：把「注释规范」与几条硬约束变成可复跑的检查。
+# @resp   扫描源码树，检查纯核心无效果、每个纯核心有断言、命名空间作用域无可变对象、
+#         `reinterpret_cast` 的落点、注释规范（粗体、分级符号、裸内部编号、标签表、
+#         模块头），以及源码树里没有残留的编辑器/变异备份。
+# @nonresp 不是 AST 级工具：调用图、成员级可变对象、函数长度与嵌套深度这三项做不到，
+#         脚本在结尾如实列出。也不自动修复任何问题。
+# @onfail 任何一项不通过就打印逐条原因并返回非零退出码，不降级为警告、不跳过。
+#         三项已知做不到的检查在结尾显式列出，避免读者误以为它们已被覆盖。
+
 from __future__ import annotations
 
 import re
@@ -21,13 +32,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-# ---------- S4.9 注释规范（ADR-0021）----------
-# 只扫**注释行**（普通门禁会先剥注释，这里正相反）。
+# ---------- 注释规范（参见 S4.9 与 ADR-0021）----------
+# 只扫注释行（普通门禁会先剥注释，这里正相反）。
 COMMENT_SCOPE = ("src", "include", "user", "test", "verify")
 MARK_RE = re.compile(r"\*\*|★|→|⇒")
 CODE_RE = re.compile(
-    # ★ 每个内部编号都要【前后都有词边界】，否则会误命中单词内部：
-    #   `ELF64` 里的 F64、`wait4` 里的 t4（cmt-archvm 在 D 区实测到）。
+    # 每个内部编号都要【前后都有词边界】，否则会误命中单词内部：
+    #   `ELF64` 里的 F64、`wait4` 里的 t4 都会被误判（D 区整改时实测到，参见当时的记录）。
     r"\bADR-\d{3,4}\b|\bS[0-9]\.[0-9]\b|\bF[0-9]{1,2}\b|\bC[0-9]\b"
     r"|\bP0-[0-9]\b|\bt[0-9]{1,2}\b|\bV[0-9]{1,2}\b")
 
@@ -40,7 +51,8 @@ def comment_counts(path: Path) -> tuple[int, int, int]:
         if not (s.startswith("//") or s.startswith("/*") or s.startswith("*")):
             continue
         if MARK_RE.search(s):
-            # 文档块起始/结束符本身不是 Markdown 粗体：`/**` 与 `*/` 里的星号不算。
+            # 文档块的起止符（斜杠加两颗星、两颗星加斜杠）本身不是 Markdown 粗体，
+            # 所以那两个星号不计入 B1。
             body = s
             if body.startswith("/**"):
                 body = body[3:]
@@ -55,7 +67,7 @@ def comment_counts(path: Path) -> tuple[int, int, int]:
     return b1, b23, b4
 
 
-# S4.9.4b 的 14 个标签（新增须走 ADR-0021 修订）。@ 开头的词必须在此表内。
+# 标签表（参见 S4.9.4b）：共 14 个，新增须走 ADR-0021 修订。@ 开头的词必须在此表内。
 KNOWN_TAGS = frozenset({
     "resp", "nonresp", "onfail",
     "brief", "param", "return", "pre", "post", "invariant",
@@ -144,7 +156,7 @@ def check_comments() -> tuple[list[str], int, int, int]:
                     f"S4.9：{rel} 超过注释基线 —— "
                     f"B1 {got[0]}/{lim[0]}、B2B3 {got[1]}/{lim[1]}、B4 {got[2]}/{lim[2]}"
                     f"（新写的注释必须合规，见 S4.9.3）")
-    # 基线里登记过、但文件已删除/改名 ⇒ 提醒维护基线
+    # 基线里登记过、但文件已删除或改名，就提醒维护基线
     for rel in base:
         if rel not in seen:
             failures.append(f"S4.9：基线里的 {rel} 已不存在，请从 tools/comment_baseline.tsv 删除该行")
@@ -166,9 +178,9 @@ def strip_comments_and_literals(src: str) -> str:
             j = src.find("\n", i)
             i = n if j < 0 else j
         elif c == "'" and i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_"):
-            # C++14 的**数字分隔符**：0x0000'0000、1'234'567。
-            # 初版把它当字符字面量起始，于是吃掉整行往后 —— 门禁因此在**被截断的
-            # 源码**上做扫描，静默漏报（`reinterpret_cast` 就是这么漏掉的）。
+            # C++14 的数字分隔符：0x0000'0000、1'234'567。
+            # 初版把里面的撇号当成字符字面量的起始，于是吃掉整行往后 —— 门禁因此在
+            # 被截断的源码上做扫描，静默漏报（`reinterpret_cast` 就是这么漏掉的）。
             out.append(c)
             i += 1
         elif c in ('"', "'"):
@@ -190,16 +202,17 @@ def sources(pattern: str) -> list[Path]:
 
 def main() -> int:
     failures: list[str] = []
-    # 扫描范围见 ADR-0019：非模板在 src/，模板在 include/
+    # 扫描范围（参见 ADR-0019）：非模板在 src/，模板在 include/
     cores = sources("src/**/core_*.cpp") + sources("include/**/core_*.hpp")
     if not cores:
         print("  ✗ 未找到任何 core_* 文件 —— F1 的分离没有被执行")
         return 1
 
-    # ---------- F1：纯核心不得含效果 ----------
-    # ⚠️ `arch::` 的**调用**未必是效果：`pte_is_leaf(p)` 之类是 `constexpr` 谓词。
-    #    词法代理分不出"constexpr 调用"与"真效果"，所以用**豁免清单制**
-    #    （与 C4 同样的做法）：清单内的名字不算效果，清单外的 `arch::` 调用一律算。
+    # ---------- 门禁 F1：纯核心不得含效果（参见 S6.7 的门禁表）----------
+    # ⚠️ `arch::` 的调用未必是效果：`pte_is_leaf(p)` 之类是 `constexpr` 谓词。
+    #    词法代理分不出"constexpr 调用"与"真效果"，所以用豁免清单制
+    #    （与门禁 C4 同样的做法，参见 C4）：清单内的名字不算效果，
+    #    清单外的 `arch::` 调用一律算。
     #    这是 M0-13 才发现的 —— 从 M0-7 起它一直误报 `vm/core_map.cpp`，
     #    而我此前总是 `grep` 过滤门禁输出，没看见。
     CONSTEXPR_ARCH = r"(?:Pte[A-Za-z]*|pte_is_[a-z_]+|make_[a-z_]+_pte|pte_pa)"
@@ -224,9 +237,9 @@ def main() -> int:
         else:
             print(f"     ✓ {rel}")
 
-    # ---------- F2：每个纯核心至少一条 static_assert ----------
+    # ---------- 门禁 F2：每个纯核心至少一条 static_assert（参见 S6.7 的门禁表）----------
     print("  -- F2：每个**含定义的** core_* 文件至少一条 static_assert（纯粹性证明）--")
-    # 口径（ADR-0019 §1.3）：每个**定义**纯函数的 core_* 文件都要有断言。
+    # 口径（参见 ADR-0019 §1.3）：每个定义纯函数的 core_* 文件都要有断言。
     # 只含声明的头文件合法地一条都没有——豁免，但要显式报出来，不能静默跳过。
     body = re.compile(r"\)\s*(?:const\s+)?(?:noexcept\s*)?(?:->[^{;]*)?\{|\{\s*return\b")
     total_sa = 0
@@ -244,7 +257,7 @@ def main() -> int:
             print(f"     ✗ {rel}  0 条（有函数定义）")
     print(f"     合计 {total_sa} 条（范围：src/**/core_*.cpp + include/**/core_*.hpp）")
 
-    # ---------- F4：命名空间作用域不得有可变对象 ----------
+    # ---------- 门禁 F4：命名空间作用域不得有可变对象（参见 S6.7 的门禁表）----------
     # 词法级近似：只看"列 0 起始"的定义，且排除函数定义与已知关键字。
     print("  -- F4：命名空间作用域的可变对象（词法级近似）--")
     decl = re.compile(
@@ -274,7 +287,7 @@ def main() -> int:
     else:
         failures.append(f"F4：{cands} 处候选")
 
-    # ---------- C4 / ADR-0015：reinterpret_cast 只准出现在 arch/ ----------
+    # ---------- 门禁 C4（参见 ADR-0015）：reinterpret_cast 只准出现在 arch/ ----------
     print("  -- C4/ADR-0015：`reinterpret_cast` 只准出现在 `src/arch/`（豁免清单制）--")
     offenders = []
     for f in sources("src/**/*.cpp") + sources("src/**/*.S") + sources("include/**/*.hpp"):
@@ -304,11 +317,12 @@ def main() -> int:
     else:
         print(f"     \u2713 无文件超过基线（存量 B1={c1} B2B3={c23} B4={c4}，仅要求不增加）")
 
-    # ---------- K6（t20）：源码树不得留编辑器/变异备份 ----------
-    # 为什么进**门禁**而不是只删一次：`*.bak` 被 .gitignore 挡住 ⇒ `git status` 看不见它，
-    # 于是"工作区干净"这句话是**不完整**的（t19 实测：`src/syscall/syscall.cpp.bak` 躺在树里）。
+    # ---------- 门禁 K6（参见 t20 的整改记录）：源码树不得留编辑器/变异备份 ----------
+    # 为什么进"门禁"而不是只删一次：`*.bak` 被 .gitignore 挡住，于是 `git status`
+    # 看不见它，结果"工作区干净"这句话是不完整的 —— 已经实测到
+    # `src/syscall/syscall.cpp.bak` 就这么躺在树里（参见 t19 的记录）。
     # 变异实验本身要求"cp 备份 + cmp 还原"，所以备份文件出现在树里是常态 ——
-    # 必须有一条**机械**的检查，否则每次都要靠人记得删。
+    # 必须有一条机械的检查，否则每次都要靠人记得删。
     print("  -- K6：源码树不得留 *.bak / *.orig / *.rej / *~ / *.swp / *.tmp（变异备份）--")
     stray_pat = ("*.bak", "*.orig", "*.rej", "*~", "*.swp", "*.tmp")
     stray: list[str] = []

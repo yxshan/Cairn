@@ -8,6 +8,17 @@
 
 用法：mkcpio.py <输出文件> <路径=源文件[@八进制权限]>...
 """
+
+# 文件级说明（标签写在 # 注释里，与本仓库其余文件的约定一致）。
+#
+# @brief 把若干源文件打成 CPIO newc 归档（Linux initramfs 用的格式）。
+# @resp   生成归档头与数据段、按 4 字节补齐、给每个条目定一个权限位，
+#         并以 TRAILER 条目收尾。
+# @nonresp 不决定归档里放哪些程序（那份清单在 Makefile 里），
+#         不压缩、不做校验和。
+# @onfail 参数不足时打印用法并返回 2；源文件打不开时由 Python 自身的异常终止，
+#         不会产出半截归档（归档只在全部条目凑齐之后才写盘）。
+
 import sys, os
 
 HDR = 110          # 6(magic) + 13*8
@@ -34,11 +45,11 @@ def main() -> int:
     ino = 1
     for spec in sys.argv[2:]:
         path, src = spec.split("=", 1)
-        # ★ 可执行位按**显式驱动位**：`path=src[@八进制权限]`。
-        #   旧规则是 `src.endswith(".elf")`，于是 `user/busybox`（无后缀、但确实是可执行文件）
-        #   会进归档成 0644 —— `ls -l` 的权限段与 ADR-0014 的 `st_mode` 合成会被它带偏
-        #   （t2 的取得审计与 B3 §P0-8 都点了这一条）。
-        #   默认仍然是 `.elf` ⇒ 0755、其余 ⇒ 0644，所以既有条目一个都没变。
+        # 可执行位改用显式驱动位：`path=src[@八进制权限]`。
+        # 旧规则是 `src.endswith(".elf")`，于是 `user/busybox`（没有后缀、但确实是可执行文件）
+        # 会以 0644 进归档 —— `ls -l` 的权限段与 `st_mode` 的合成都会被它带偏
+        # （取得审计与 B3 的 P0-8 都点了这一条；权限位的语义参见 ADR-0014）。
+        # 默认仍然是 `.elf` 给 0755、其余给 0644，所以既有条目一个都没变。
         mode_oct = None
         if "@" in src:
             src, mode_oct = src.rsplit("@", 1)

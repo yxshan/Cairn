@@ -15,6 +15,16 @@
 @see docs/v1/子代理-t15-修复说明.md
 """
 
+# 文件级说明（标签写在 # 注释里，与本仓库其余文件的约定一致）。
+#
+# @brief 门禁体检：对 test-l2 的全部 grep 门禁做绿 / 红双向体检。
+# @resp   从 Makefile 的 test-l2 配方文本里取出全部门禁，逐条检查「在给定日志上命中」
+#         与「删掉匹配行后不再命中」，并守住「体检不得改动 build/disk.img」这条边界。
+# @nonresp 不产出日志（日志由 make test-l2 产出），不修门禁本身；
+#         也不覆盖计数式、循环式、多趟持久化那几条判据 —— 它们不在删行式体检的能力内。
+# @onfail 绿方向有未命中、红方向有不具判别力的门禁、或体检动了 disk.img 时返回非零退出码；
+#         日志不存在或无从解析时返回 2。不重试、不静默放过。
+
 import os
 import re
 import subprocess
@@ -119,7 +129,7 @@ def main() -> int:
     for p in not_discriminating:
         print(f"  （不具判别力）{p[:70]}")
 
-    # 体检自己不得动 build/disk.img（F4 的判据：并发的 QEMU 测试不该被它破坏）。
+    # 体检自己不得动 build/disk.img —— 并发的 QEMU 测试不该被它破坏（参见 F4 的判据）。
     disk_after = disk_fingerprint()
     if disk_before != disk_after:
         print(f"✗ 体检动了 build/disk.img：{disk_before} -> {disk_after}")
