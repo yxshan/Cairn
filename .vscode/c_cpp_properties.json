@@ -1,0 +1,39 @@
+{
+  "version": 4,
+  "configurations": [
+    {
+      "name": "kernel-riscv64",
+      "compilerPath": "/usr/bin/clang++",
+      "compilerArgs": [
+        "--target=riscv64-unknown-elf",
+        "-march=rv64gc",
+        "-mabi=lp64",
+        "-mcmodel=medany",
+        "-mno-relax",
+        "-std=c++20",
+        "-ffreestanding",
+        "-fno-exceptions",
+        "-fno-rtti",
+        "-fno-threadsafe-statics",
+        "-nostdlib",
+        "-DDSH_RAM_MB=512",
+        "-DDSH_MEMTEST_FAST=0"
+      ],
+      "includePath": [
+        "${workspaceFolder}/include",
+        "${workspaceFolder}/user"
+      ],
+      "cStandard": "c17",
+      "cppStandard": "c++20",
+      "intelliSenseMode": "clang-x64",
+      "_comment": [
+        "旗标取自 Makefile 的 ARCHFLAGS / CXXFLAGS（TARGET=riscv64-unknown-elf，RAM_MB=512，FAST=0）。",
+        "故意省略两项：",
+        "  -nostdinc++：省掉它，test/l1 的宿主测试才能正常解析（内核代码本身不依赖标准库头）。",
+        "  -Werror：省掉它，否则每条 IntelliSense 警告都会变成红波浪线，淹没真正的错误。",
+        "intelliSenseMode 没有 riscv 选项，用 clang-x64 兜底；真正起作用的是 compilerPath + compilerArgs + includePath。",
+        "注意：本仓库用 1'000'000 这类数字分隔符与 UTF-8 中文注释，编辑器若能正常解析即为配置正确。"
+      ]
+    }
+  ]
+}
