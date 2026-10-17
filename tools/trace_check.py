@@ -109,13 +109,41 @@ def check_no_queue() -> list[str]:
     return failures
 
 
+def strip_line_comments(src: str) -> str:
+    """去掉 `//` 行注释，但保留字符串字面量与行结构（Q2 必须看得见 puts 的字面量）。
+
+    ★ 只跟踪双引号、不跟踪字符字面量：本仓库有 1'000'000 这类【数字分隔符】，
+      把撇号当"字符字面量开头"会让解析跑飞（此前实测报出海量假差异）。
+      本文件的判据不依赖单引号内容，这个取舍是安全的。
+    """
+    out = []
+    for line in src.split("\n"):
+        buf, in_str, i = [], False, 0
+        while i < len(line):
+            c = line[i]
+            if in_str:
+                buf.append(c)
+                if c == "\\" and i + 1 < len(line):
+                    buf.append(line[i + 1]); i += 2; continue
+                if c == '"':
+                    in_str = False
+                i += 1; continue
+            if c == '"':
+                in_str = True; buf.append(c); i += 1; continue
+            if c == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                break
+            buf.append(c); i += 1
+        out.append("".join(buf))
+    return "\n".join(out)
+
+
 def check_order() -> list[str]:
     """Q2：panic 里机器可读 sink 必须排在第一条控制台输出之前。"""
-    text = (ROOT / CONSOLE_SOURCE).read_text(encoding="utf-8")
+    text = strip_line_comments((ROOT / CONSOLE_SOURCE).read_text(encoding="utf-8"))
     body = function_body(text, r"\bvoid\s+panic\s*\(\s*const\s+char\s*\*\s*\w+\s*\)")
     if body is None:
         return [f"Q2：{CONSOLE_SOURCE} 里找不到 panic 的函数体（改名了？请同步本脚本）"]
-    sink = body.find("g_panic_sink")
+    sink = body.find("g_panic_sink()")   # 要【调用形式】：一条提到它的注释不算出口
     console = body.find('puts("PANIC: ")')
     if sink < 0:
         return ["Q2：panic 里没有调用 g_panic_sink（机器可读出口丢了）"]
