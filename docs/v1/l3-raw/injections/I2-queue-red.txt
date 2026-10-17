@@ -1,0 +1,9 @@
+$ python3 tools/trace_check.py
+[exit 1]
+  -- L3 源码级门禁（四条形状契约）--
+     ok Q2 先 emerg_wr 再 console
+     ok Q3 记录里不放字符串
+     ok Q4 事件记录 4 个 32 位字段
+
+  x L3 门禁未通过：
+     · Q1：src/dev/trace.cpp 出现了 0x050（崩溃路径与事件出口都不得碰队列/status）

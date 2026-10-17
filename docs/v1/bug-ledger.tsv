@@ -1,0 +1,76 @@
+id	级别	发现者	文件:行	判据	状态	修复提交	来源
+t1-R1	blocker	t1	src/arch/riscv64/trap.S:27-48	arch_trap_entry 破坏了用户的 x5（t0），而用户编译器合法地让 x5 跨 ecall 存活（报告标 ★★★【决定性】）	closed	b8809c8	子代理-t1-审计.md:126；子代理-t4-修复说明.md:8；待完成清单.md:480
+t1-R2	high	t1	src/syscall/syscall.cpp:385	trap 栈只有 1 页，而 execve 路径实测需要 ≈4.0–4.6 KiB（报告标 ★★【高危，独立缺陷】）	closed	unknown	子代理-t1-审计.md:192；子代理-t6-修复说明.md:26
+t1-R3	medium	t1	src/proc/proc.cpp:323-332	每次 clone 净泄漏 4 帧，并用 16 字节余量掩盖症状（报告标 ★【中】）	closed	unknown	子代理-t1-审计.md:216；子代理-t6-修复说明.md:97
+t2-X1	blocker	t2	src/arch/riscv64/trap.S:27-48	X1：arch_trap_entry 在保存 x5 之前使用 x5，U 态陷入后 t0=用户 sp 并被写进帧的 x[5]	closed	b8809c8	子代理-t2-审计.md:339；待完成清单.md:480
+t8-F1	blocker	t8	src/arch/riscv64/trap.cpp:198	用户态 page fault 打死内核	closed	unknown	子代理-t8-独立验证.md:256；子代理-t10-修复说明.md:27；子代理-t11-关闭确认.md:51
+t8-F2	high	t8	src/vm/address_space.cpp:103	busybox 的重定向路径踩到自己的 a_crash()，间歇 1/15；根因是内核不清零用户页	closed	unknown	子代理-t8-独立验证.md:280；子代理-t10-修复说明.md:66；子代理-t11-关闭确认.md:140
+t8-F3	high	t8	src/syscall/syscall.cpp:1271-1285	dup/dup3 不共享文件偏移（复制打开文件描述而不是共享）	closed	unknown	子代理-t8-独立验证.md:344；子代理-t10-修复说明.md:125；子代理-t11-关闭确认.md:156
+t8-F4	high	t8	src/syscall/syscall.cpp:1217-1238	wait4 忽略 a0(pid) 与 a2(options)	closed	unknown	子代理-t8-独立验证.md:356；子代理-t10-修复说明.md:145；子代理-t11-关闭确认.md:187
+t8-F5	medium	t8	src/syscall/syscall.cpp:754-760	openat 忽略 a2(flags)：O_WRONLY 对已存在文件返回只读 fd	closed	unknown	子代理-t8-独立验证.md:367；子代理-t10-修复说明.md:162；子代理-t11-关闭确认.md:225
+t8-F6	medium	t8	unknown	范围外的 rm -r 以 exit 0 结束（验收原文这一条在 applet 层不成立）	closed	unknown	子代理-t8-独立验证.md:376；子代理-t10-修复说明.md:179；子代理-t11-关闭确认.md:252
+t8-F7	medium	t8	src/sched/sched.cpp:91	批次内 clone 预算 = 15，且死掉的执行体不回收	closed	unknown	子代理-t8-独立验证.md:396；子代理-t10-修复说明.md:208；子代理-t11-关闭确认.md:285
+t8-F8	low	t8	unknown	busybox sleep 1 以 exit 0 成功结束且不睡（nanosleep 范围外）	closed	unknown	子代理-t8-独立验证.md:418；子代理-t10-修复说明.md:232；子代理-t11-关闭确认.md:322
+t8-F9	low	t8	unknown	ENOSYS 清单不全：sendfile(71) 与 utimensat(88)	closed	unknown	子代理-t8-独立验证.md:432；子代理-t10-修复说明.md:251；子代理-t11-关闭确认.md:346
+t8-F10	low	t8	src/syscall/syscall.cpp:1101-1110	rt_sigreturn 只清 SPP，用户可从信号上下文写回任意 sstatus 位	closed	unknown	子代理-t8-独立验证.md:440；子代理-t10-修复说明.md:256；子代理-t11-关闭确认.md:356
+t12-G1	high	t12	src/syscall/syscall.cpp:unknown	dup3 覆盖已占用的 fd 时释放能力与管道引用计数，但没有回收 ofd（泄漏，并静默退回私有偏移）	closed	unknown	子代理-t12-独立复核.md:151；子代理-t13-修复说明.md:85
+t12-G2	high	t12	unknown	G2：F6 的关闭理由建立在不存在的 kind == 4 上（fd 0/1/2 本来不是真表项）	closed	unknown	子代理-t12-独立复核.md:181；子代理-t13-修复说明.md:26
+t14-H1	unknown	t14	src/syscall/syscall.cpp:unknown	F_DUPFD_CLOEXEC 未实现 ⇒ 嵌套 shell 的 2>&1 失败	closed	unknown	子代理-t14-独立验证.md:133；子代理-t15-修复说明.md:21
+t14-H2	unknown	t14	src/syscall/syscall.cpp:unknown	dup3 失败时会关掉目标 fd（失败的 dup2(x,1) 静默丢掉 fd 1）	closed	unknown	子代理-t14-独立验证.md:182；子代理-t15-修复说明.md:96
+t14-H3	unknown	t14	unknown	那个 -24 的触发条件：4 轮确定性复现，根因当时未定位	closed	unknown	子代理-t14-独立验证.md:202；子代理-t15-修复说明.md:117
+t16-1	unknown	t16	unknown	根目录能力没有被继承 ⇒ fork 出来的进程 openat 一律 EACCES	closed	unknown	子代理-t16-实现说明.md:155
+t16-2	unknown	t16	unknown	跨进程的管道引用计数：close_fd 只扫本进程 fd 表 ⇒ 父进程关闭时整条通道被回收	closed	unknown	子代理-t16-实现说明.md:161
+t16-3	medium	t16	unknown	单条 argv 字符串被截断到 128 字节（Arg_max_len 参数块上限）	closed	unknown	子代理-t16-实现说明.md:202；子代理-t18-修复说明.md:54
+t16-4	medium	t16	unknown	shell 的 $( ) 拿不到内容（管道非阻塞语义缺失）	closed	unknown	子代理-t16-实现说明.md:203；子代理-t18-修复说明.md:72
+t16-5	low	t16	unknown	busybox touch 失败时仍可能以 0 退出（T16-OK-UTIM 就是为此加的）	closed	unknown	子代理-t16-实现说明.md:205；子代理-t18-修复说明.md:98
+t17-F1	medium	t17	unknown	§9「$() 期间出现 2 个 U 态异常」归因错误	closed	unknown	子代理-t17-验证报告.md:187；子代理-t18-修复说明.md:157
+t17-F2	medium	t17	src/fs/overlay.cpp:217-224	utimensat 的效果在任何 API 上都观测不到（存进去读不回来，newfstatat 恒 0、fstat 恒 now）	closed	unknown	子代理-t17-验证报告.md:198；子代理-t18-修复说明.md:13
+t17-F3	low	t17	tools/gate_audit.py:unknown	make gate-audit 的 60/60 覆盖不到 5~7 条门禁，且看不见 M3 那类缺陷	closed	unknown	子代理-t17-验证报告.md:211；子代理-t18-修复说明.md:139
+t17-F4	low	t17	tools/gate_audit.py:unknown	make -n test-l2 有副作用，会删掉 build/disk.img	closed	unknown	子代理-t17-验证报告.md:216；子代理-t18-修复说明.md:115
+t19-K1	unknown	t19	unknown	$() 正面判据通过，但门禁不敏感：慢生产者那条路径测不到阻塞语义	closed	unknown	子代理-t19-独立验证.md:168；子代理-t20-修复说明.md:93
+t19-K2	unknown	t19	src/syscall/syscall.cpp:unknown	阻塞读被软化：慢生产者场景拿不到数据（K2）	closed	unknown	子代理-t19-独立验证.md:41；子代理-t20-修复说明.md:26
+t19-K3	unknown	t19	user/init.cpp:274-296	判据被软化：那条判据对上界不敏感，且它掩盖了 K2	closed	unknown	子代理-t19-独立验证.md:41；子代理-t20-修复说明.md:65
+t20-1	medium	t20	unknown	Max_args 的边界是「恰好 32 条会被拒」：合法 execve 拿到 -E2BIG	closed	unknown	子代理-t20-修复说明.md:231；子代理-t22-第三波实现说明.md:263
+t21-O1	low	t21	unknown	单条超长那条日志没有明说这次是哪一侧越界（单条太长还是条数太多）	closed	unknown	子代理-t21-独立验证.md:228；子代理-t22-第三波实现说明.md:263
+t21-O2	low	t21	unknown	30 秒墙钟仍是人为上界：生产者更慢时读者回 -EAGAIN 而不是继续等（可见的偏差）	wonfixed	unknown	子代理-t21-独立验证.md:232
+t22-1	unknown	t22	unknown	ppoll 不阻塞、超时被忽略（v1 没有等待队列）	wonfixed	unknown	子代理-t22-第三波实现说明.md:252
+t22-2	unknown	t22	unknown	renameat2 只允许同名目录内改名（跨目录 -EXDEV、目录不搬名字）	wonfixed	unknown	子代理-t22-第三波实现说明.md:255
+t22-3	unknown	t22	unknown	unlinkat 只支持 flags == 0，AT_REMOVEDIR 回 -EINVAL 并打日志	wonfixed	unknown	子代理-t22-第三波实现说明.md:257
+t22-4	unknown	t22	unknown	chdir 不做 . / .. 语义（按字面规范化，只去尾斜杠）	wonfixed	unknown	子代理-t22-第三波实现说明.md:258
+t22-5	unknown	t22	unknown	覆盖层的目录是扁平的显式条目，子目录里的创建仍受派生基线限制	wonfixed	unknown	子代理-t22-第三波实现说明.md:259
+t22-6	unknown	t22	unknown	mprotect 不做 COW、不搬页，也不实现 PROT_NONE 之外的搬页语义	wonfixed	unknown	子代理-t22-第三波实现说明.md:262
+t22-7	unknown	t22	unknown	unlinkat/mkdirat/renameat2 的目录语义只做到能建、能认、能删空目录	wonfixed	unknown	子代理-t22-第三波实现说明.md:265
+t23-O1	low	t23	tools/mutate.py:unknown	t22 的变异 harness 是过程纪律、没进版本控制 ⇒ 换个人跑就是新的假绿风险	closed	unknown	子代理-t23-独立验证.md:157
+t23-O2	low	t23	unknown	通道面两个上限的判据必须写清形状，否则会把正确的 -EMFILE 当成 -ENFILE 缺失	open	unknown	子代理-t23-独立验证.md:159
+t23-O3	low	t23	unknown	unlinkat(AT_REMOVEDIR) → -EINVAL 是对 Linux 的已登记偏离（不是缺陷）	wonfixed	unknown	子代理-t23-独立验证.md:161
+t23-O4	low	t23	unknown	蹦床那类变异会级联（信号是枢纽），缺单条隔离证据（覆盖边界）	open	unknown	子代理-t23-独立验证.md:163
+v14-A1-1	high	v14-A1	src/syscall/syscall.cpp:842-846	rt_sigreturn 未净化 sstatus：用户把 SPP 置 1 ⇒ sret 回 S 模式 ⇒ 特权逃逸	closed	unknown	子代理-v14-A1-浮点审计.md:341；待完成清单.md:527；待完成清单.md:605
+v14-A1-2	low	v14-A1	include/kernel/arch/trap.hpp:36-38	「非法指令都不委派、S 模式看不见」的后半错：OpenSBI 会重定向进来	open	unknown	子代理-v14-A1-浮点审计.md:133
+v14-A1-3	low	v14-A1	src/arch/riscv64/trap.cpp:98-99	同一处记载同样错（S 模式看不见未委派异常）	open	unknown	子代理-v14-A1-浮点审计.md:134
+v14-A1-4	low	v14-A1	docs/v1/现状报告.md:104	「落 M 模式、不可诊断」应改为「不委派，但 OpenSBI 重定向回 S 模式 ⇒ 可诊断」	open	unknown	子代理-v14-A1-浮点审计.md:135
+v14-A1-5	low	v14-A1	docs/v1/verify/V5.md:100	「能到 arch_dispatch_trap 的异常只有 0/3/8/12/13/15」偏保守	open	unknown	子代理-v14-A1-浮点审计.md:136
+v14-A1-6	low	v14-A1	src/arch/riscv64/boot.S:45	注释「-mabi=lp64 也不生成 FP 指令」的后半错	open	unknown	子代理-v14-A1-浮点审计.md:137
+v14-impl-1	unknown	v14-impl	src/vm/core_elf.cpp:unknown	core_elf.cpp 对非 PT_LOAD 段做 memsz < filesz 检查 ⇒ busybox 整个映像回 Truncated	closed	unknown	子代理-v14-实现说明.md:384
+v14-impl-2	unknown	v14-impl	include/kernel/sched/sched.hpp:unknown	两个执行体上限不一致（Max_entities=8 与 Max_tcbs=8），已死执行体仍占槽位	closed	unknown	子代理-v14-实现说明.md:391；子代理-t12-独立复核.md:39
+v14-impl-3	unknown	v14-impl	unknown	vm::user_ok 一开始用错地址空间（引导根表）⇒ 对一切用户指针返回 false	closed	unknown	子代理-v14-实现说明.md:396
+v14-impl-4	unknown	v14-impl	unknown	exit_group 与 exit 之间插进别的 case，fallthrough 断掉 ⇒ 子进程永不退出	closed	unknown	子代理-v14-实现说明.md:401
+注释最终-F1	medium	注释最终	verify/v14/t12_ofd.cpp:unknown	→/⇒ 被机械替换成「则」，出现不可读的句子（63 行 / 24 文件）	closed	unknown	注释整改-最终验证.md:223；注释整改-可读性修复.md:29
+注释最终-F2	medium	注释最终	src/fs/overlay.cpp:unknown	src/fs/overlay.cpp 没有合规模块头（不是 /**，且没有 @brief）	closed	unknown	注释整改-最终验证.md:244；注释整改-可读性修复.md:10
+注释最终-F3	low	注释最终	src/arch/riscv64/boot.S:unknown	4 个 .S 的模块头用 /* */ 而不是 /** */，与 §二.1 字面冲突，需队长仲裁	open	unknown	注释整改-最终验证.md:250
+注释最终-F4	low	注释最终	include/kernel/arch/mem.hpp:unknown	mmio_* 契约丢了就地出处（为什么必须在 arch）	closed	unknown	注释整改-最终验证.md:256；注释整改-可读性修复.md:20
+注释最终-F5	unknown	注释最终	unknown	F5：不是丢失，是修正（informational）	open	unknown	注释整改-最终验证.md:261
+注释C-1	low	注释C	unknown	本区所有文件的空行并未全部用掉（新增讲解只占一部分）	wonfixed	unknown	注释整改-C.md:160
+注释C-2	low	注释C	user/rt.cpp:unknown	user/rt.cpp 原先不在基线表里，本次只加注释、不动代码	wonfixed	unknown	注释整改-C.md:163
+注释C-3	low	注释C	user/busybox:unknown	user/busybox（外部产物）与 user/user.ld 不在本次范围，未改动	wonfixed	unknown	注释整改-C.md:165
+注释D-1	low	注释D	src/arch/riscv64/timer.cpp:unknown	timer.cpp 原本 (0,0,0) 且不在基线表里：按目标状态已达标，但按模块头要求原本什么都没写	closed	unknown	注释整改-D.md:192
+注释D-2	low	注释D	docs/v1/注释整改要求.md:unknown	判据口径是等效不变式（非空行序列），不是要求文档字面上的整串相等	open	unknown	注释整改-D.md:194
+注释构建-1	low	注释构建	tools/__pycache__:unknown	__pycache__/*.pyc 被 git 跟踪，二进制缓存进仓库没有好处	open	unknown	注释整改-构建与脚本.md:439
+t10-fix-V1	high	t10-fix	unknown	7 个文件的字符串字面量需按对象码逐字还原	closed	unknown	修复-t10-V1V2V3V4.md:13
+t10-fix-V2	medium	t10-fix	unknown	函数体内的「为什么」改为 // 整行（394 处）	closed	unknown	修复-t10-V1V2V3V4.md:50
+t10-fix-V3	low	t10-fix	include/kernel/cap/space.hpp:unknown	补回三处被写淡的出处标注	closed	unknown	修复-t10-V1V2V3V4.md:68
+t10-fix-V4	low	t10-fix	docs/v1/注释整改-B.md:unknown	更正 B 报告对 .o 证据的说法	closed	unknown	修复-t10-V1V2V3V4.md:83
+清单-2	high	清单	unknown	安全项：用户指针不校验 ⇒ 可读写内核内存（P0-6）	closed	unknown	待完成清单.md:591；待完成清单.md:605
+清单-3	medium	清单	unknown	未解缺陷：入口 sp 比 &argc 高 16 字节（M0-19）	closed	b8809c8	待完成清单.md:281；待完成清单.md:480
+清单-4	medium	清单	unknown	其余独立缺陷（R2/R3 等，待主链验证后修）	closed	unknown	待完成清单.md:473；待完成清单.md:480
+清单-5	low	清单	unknown	t8 复审留下的四条非阻塞观察（已修）	closed	unknown	待完成清单.md:514
+清单-6	low	清单	unknown	t7 复审 t6 的四条非阻塞观察（归档，第二波处理）	open	unknown	待完成清单.md:614

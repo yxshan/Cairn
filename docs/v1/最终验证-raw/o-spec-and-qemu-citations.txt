@@ -1,0 +1,71 @@
+# 一、QEMU v11.0.0 的 set_config()（报告 §2.3 引用的那段）
+#   独立来源：https://api.github.com/repos/qemu/qemu/contents/hw/char/virtio-serial-bus.c?ref=v11.0.0
+#   sha256 0a1be24ca6736f644654ce6a2c7b203b3bb3a2e82ed3a7b51364321737c024f2
+#   与 t3 留在 /private/tmp/virtio-serial-bus.c 的副本逐字节相同：yes
+#   本机 qemu-system-riscv64 --version：QEMU emulator version 11.0.0
+
+static void set_config(VirtIODevice *vdev, const uint8_t *config_data)
+{
+    VirtIOSerial *vser = VIRTIO_SERIAL(vdev);
+    struct virtio_console_config *config =
+        (struct virtio_console_config *)config_data;
+    VirtIOSerialPort *port = find_first_connected_console(vser);
+    VirtIOSerialPortClass *vsc;
+    uint8_t emerg_wr_lo;
+
+    if (!config->emerg_wr) {
+        return;
+    }
+
+    emerg_wr_lo = le32_to_cpu(config->emerg_wr);
+    /* Make sure we don't misdetect an emergency write when the guest
+     * does a short config write after an emergency write. */
+    config->emerg_wr = 0;
+    if (!port) {
+        return;
+    }
+    vsc = VIRTIO_SERIAL_PORT_GET_CLASS(port);
+    (void)vsc->have_data(port, &emerg_wr_lo, 1);
+}
+
+# 二、virtio 1.2 规范（device-types/console/description.tex，master）
+#   独立来源：https://api.github.com/repos/oasis-tcs/virtio-spec/contents/device-types/console/description.tex?ref=master
+
+
+\subsection{Device Initialization}\label{sec:Device Types / Console Device / Device Initialization}
+
+\begin{enumerate}
+\item If the VIRTIO_CONSOLE_F_EMERG_WRITE feature is offered,
+  \field{emerg_wr} field of the configuration can be written at any time.
+  Thus it works for very early boot debugging output as well as
+  catastophic OS failures (eg. virtio ring corruption).
+
+
+105:The device MUST allow a write to \field{emerg_wr}, even on an
+108:The device SHOULD transmit the lower byte written to \field{emerg_wr} to
+
+#   ⇒ 报告 §2.3 的两句引文逐字成立；但"catastrophic"在规范原文里拼成 "catastophic"（少一个 r），
+#     报告写成 catastrophic 并标"逐字" —— 见报告的发现 D1。
+
+# 三、SBI base 扩展的 FID 表（riscv-non-isa/riscv-sbi-doc，src/ext-base.adoc，master）
+#   独立来源：https://api.github.com/repos/riscv-non-isa/riscv-sbi-doc/contents/src/ext-base.adoc?ref=master
+
+12:struct sbiret sbi_get_spec_version(void);
+25:struct sbiret sbi_get_impl_id(void);
+36:struct sbiret sbi_get_impl_version(void);
+46:struct sbiret sbi_probe_extension(long extension_id);
+56:struct sbiret sbi_get_mvendorid(void);
+66:struct sbiret sbi_get_marchid(void);
+76:struct sbiret sbi_get_mimpid(void);
+89:| sbi_get_spec_version     | 0.2         |   0 | 0x10
+90:| sbi_get_impl_id          | 0.2         |   1 | 0x10
+91:| sbi_get_impl_version     | 0.2         |   2 | 0x10
+92:| sbi_probe_extension      | 0.2         |   3 | 0x10
+93:| sbi_get_mvendorid        | 0.2         |   4 | 0x10
+  ⇒ 功能只有 FID 0..6（spec version / impl id / impl version / probe extension / mvendorid / marchid / mimpid），
+    没有"取 hart id"这一项；FID 3 是 probe_extension，返回 1 表示"该 EID 可用"。
+
+# 四、本机 OpenSBI 版本
+  $ strings /opt/homebrew/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin | grep -m1 '^v1\.'
+v1.7
+  QEMU 启动日志首行：OpenSBI v1.7

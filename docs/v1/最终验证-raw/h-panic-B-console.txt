@@ -1,0 +1,5 @@
+# 变体 B 的控制台（最后 4 行；没有 trace chardev）
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+PANIC: t4 panic probe

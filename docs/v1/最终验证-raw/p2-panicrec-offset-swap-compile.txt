@@ -1,0 +1,19 @@
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/trace.cpp -o build/dev/trace.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/core_trace.cpp -o build/dev/core_trace.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/syscall/boot_seq.cpp -o build/syscall/boot_seq.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/syscall/syscall.cpp -o build/syscall/syscall.cpp.o
+src/dev/core_trace.cpp:42:15: error: static assertion failed due to requirement '__builtin_offsetof(kernel::dev::Panic_rec, pid) == 48'
+   42 | static_assert(__builtin_offsetof(Panic_rec, pid) == 48);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:42:50: note: expression evaluates to '52 == 48'
+   42 | static_assert(__builtin_offsetof(Panic_rec, pid) == 48);
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~
+src/dev/core_trace.cpp:43:15: error: static assertion failed due to requirement '__builtin_offsetof(kernel::dev::Panic_rec, tid) == 52'
+   43 | static_assert(__builtin_offsetof(Panic_rec, tid) == 52);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:43:50: note: expression evaluates to '48 == 52'
+   43 | static_assert(__builtin_offsetof(Panic_rec, tid) == 52);
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~
+2 errors generated.
+make: *** [build/dev/core_trace.cpp.o] Error 1
+make: *** Waiting for unfinished jobs....

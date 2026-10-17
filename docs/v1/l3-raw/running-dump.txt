@@ -1,0 +1,19 @@
+     dsh_trace_ring   va=0xffffffe080350048 pa=0x80350048 size=8192
+     dsh_trace_seq    va=0xffffffe080352048 pa=0x80352048 size=8
+     dsh_trace_panic  va=0xffffffe0803222f8 pa=0x803222f8 size=80
+  -- 环形缓冲（seq=21321）--
+     原始字节已落盘：build/trace-ring-live.bin（8192 字节）
+     前 32 字节：020000000200000003000000c276c902020000000300000004000000de78c902
+     有效记录 512 条（缓冲容量 512 条）；绕圈 是
+     直方图：Switch=512
+  -- 事件（最后 6 条，最旧的在前）--
+     slot=323 id=2  Switch  a=0x1        b=0x2        ts_lo=0x02e28d06
+     slot=324 id=2  Switch  a=0x2        b=0x3        ts_lo=0x02e291ac
+     slot=325 id=2  Switch  a=0x3        b=0x4        ts_lo=0x02e3e66a
+     slot=326 id=2  Switch  a=0x1        b=0x2        ts_lo=0x02f3481c
+     slot=327 id=2  Switch  a=0x2        b=0x3        ts_lo=0x02f34b50
+     slot=328 id=2  Switch  a=0x3        b=0x4        ts_lo=0x02f4c462
+  -- 崩溃记录 panic_rec --
+     magic=0x50414e43 version=1 scause=0x0 stval=0x0
+     sepc=0x0 sstatus=0x0 satp=0x0
+     pid=0 tid=0 hart=0 trap_count=0 trace_seq=0

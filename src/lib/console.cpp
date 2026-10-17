@@ -26,6 +26,9 @@ namespace {
 // 这样 lib 不需要认识 arch 的串口驱动，依赖方向只保持「syscall 到 lib」与「arch 到 lib」。
 constinit void (*g_console_sink)(char) = nullptr;
 constinit void (*g_halt_sink)() = nullptr;
+//  崩溃路径的机器可读出口：由组合根装进来（dev 的 trace 写 panic_rec 与 emerg_wr）。
+//  lib 不认识 dev，所以这里只能是一个函数指针。
+constinit void (*g_panic_sink)() = nullptr;
 
 //  24 字节缓冲够放 u64 的十进制（最长 20 位）加符号，且刻意留了余量：
 // 缓冲一旦偏小，下面的循环只写 r.written 个字节，截断由 core_fmt 报告。
@@ -50,6 +53,7 @@ void write_i64(i64 v) noexcept
 // 之所以用函数而不是让调用方直接写全局：写入点只有这一处可检索。
 void set_console_sink(void (*sink)(char)) noexcept { g_console_sink = sink; }
 void set_halt_sink(void (*sink)()) noexcept { g_halt_sink = sink; }
+void set_panic_sink(void (*sink)()) noexcept { g_panic_sink = sink; }
 
 //  sink 未安装时静默丢弃，而不是 panic：panic 自己也要用 putc 输出，
 // 在这里 panic 会递归。
@@ -100,6 +104,9 @@ void kprintf(const char* fmt, ...) noexcept
 // 最后的 trap 是兜底 —— sink 未安装时也不能「返回」到一个已经不变量尽失的内核。
 void panic(const char* msg) noexcept
 {
+    //  崩溃路径的第一条输出走机器可读的出口（panic_rec 加 emerg_wr），
+    //  再走控制台。顺序是契约：交付报告里的 gate 检查守这一条，别对调。
+    if (g_panic_sink != nullptr) { g_panic_sink(); }
     puts("PANIC: ");
     puts(msg);
     putc('\n');

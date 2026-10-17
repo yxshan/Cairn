@@ -1,0 +1,23 @@
+# L1 门禁的规则表（编辑期也看得见的那一份）。
+#
+# 为什么有这个文件：clangd / clang-tidy 在编辑器里跑的时候读的是它，于是"函数太长 / 嵌套太深 /
+# 多了个可变全局"在写代码的当场就能看到，而不是等到 make gates。
+#
+# 权威口径仍是 tools/l1_ast.py（它用 --config 显式传同一套 CheckOptions 给 clang-tidy）。
+# 两处的阈值必须一致 —— tools/l1_ast.py 每次运行都会读本文件核对，不一致就报错，
+# 所以这里不是"第二份真相"，而是"同一份真相的编辑器副本"。
+#
+# 对应规则原文参见 S4.7 的规则表；阈值策略（棘轮基线）参见 docs/adr/0023-L1门禁的棘轮基线.md。
+---
+Checks: '-*,readability-function-size,cppcoreguidelines-avoid-non-const-global-variables'
+HeaderFilterRegex: '.*/(src|include)/.*'
+CheckOptions:
+  readability-function-size.LineThreshold: 40
+  readability-function-size.NestingThreshold: 3
+  # 其余阈值关掉：F11 只谈行数与嵌套，不借机引入"语句数 / 分支数"这类新口径。
+  readability-function-size.StatementThreshold: none
+  readability-function-size.BranchThreshold: none
+  readability-function-size.ParameterThreshold: none
+  readability-function-size.VariableThreshold: none
+  # 必须显式 false：实测设成 true 会让这条检查整体静默（50 项变 0 项），等于把门禁关掉。
+  cppcoreguidelines-avoid-non-const-global-variables.AllowInternalLinkage: false

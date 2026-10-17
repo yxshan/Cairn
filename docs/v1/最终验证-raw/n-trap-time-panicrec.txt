@@ -1,0 +1,23 @@
+# 探针：S 模式执行 csrr a0, mhartid（CSR 0xF14），这次真 trap 向量已装好（install_trap_vector 之后）
+#   于是走完整的 L2 路径：trap.cpp 报现场 → lib::panic → on_panic 组 panic_rec → dev::trace::panic 落地 + emerg 行
+
+# 控制台
+EXCEPTION scause=0x2 stval=0xf1402573 sepc=0xffffffe080200284 spp=1
+  ↑ scause=2 = 非法指令（经 OpenSBI 重定向回 S 模式）。stval=0xf1402573 是**故障指令编码**，属于 SYSTEM (csrrw/csrr…) —— 未实现的 CSR 访问。
+PANIC: unhandled exception in S-mode
+
+# 宿主 dump（QMP pmemsave）与 emerg 流的独立解码
+  [ring] seq=2 bytes=8192
+  [ring] 有效 2 条；直方图（id→条数）：{1: 1, 4: 1}
+  [ring] 末尾 slot=0 id=1 a=1 b=1 ts_lo=0x00053c96
+  [ring] 末尾 slot=1 id=4 a=2 b=1 ts_lo=0x0005c7c4
+  [panic] magic=0x50414e43 version=1 有效 trace_seq=1 satp=0x80000000000803fa pid=0 tid=0 hart=0
+  [stream] /private/tmp/t4-mh2.out：89 字节
+  [stream] 是否 89 % 20 == 0：False（89 / 20 = 4）
+  [stream] 从头逐 20 B 帧核对：2 帧以 CART 开头并完整；其后剩 49 字节非帧内容
+  [stream] 帧外字节：b'PANIC scause=0x2 sepc=0xffffffe080200284 seq=0x1\n'
+  [stream] 帧数 2 == ring.seq 2 ? True
+  [stream] 最后一帧 id=4 a=2 b=1 ts_lo=0x0005c7c4 | 环末尾 id=4 a=2 b=1 ts_lo=0x0005c7c4 | 逐字段相同：True
+  [stream] 第一帧 id=1 a=1 b=1 ts_lo=0x00053c96 | 环 slot0 id=1 a=1 b=1 ts_lo=0x00053c96
+
+# 对照：EXCEPTION 行里的 scause/stval/sepc 与 panic_rec 的三个字段逐字段相同

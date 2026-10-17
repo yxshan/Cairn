@@ -23,6 +23,8 @@ HOSTCXX  := $(LLVM_DIR)/clang++
 LD       := riscv64-elf-ld
 OBJCOPY  := riscv64-elf-objcopy
 OBJDUMP  := riscv64-elf-objdump
+# L1 门禁的引擎：和编译器同一个 LLVM 目录，路径同样写死（参见 S4.8 与 S6.7 的门禁表）。
+CLANG_TIDY := $(LLVM_DIR)/clang-tidy
 
 TARGET    := riscv64-unknown-elf
 ARCHFLAGS := --target=$(TARGET) -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax
@@ -44,6 +46,11 @@ CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
 
 ASFLAGS  := $(ARCHFLAGS) -Iinclude -DDSH_RAM_MB=$(RAM_MB)
 LDFLAGS  := -T linker.ld -nostdlib --no-relax -Map build/kernel.map
+
+# L1（AST）门禁的旗标：与真实构建同源（直接取自 CXXFLAGS），只去掉两处：
+#   · `-MMD -MP` —— 那是给 -c 用的依赖生成，clang-tidy 会顺手写出 .d 文件，不属它的职责；
+#   · `-Werror`  —— 这一层的判据是 F11 与 F4（参见 S4.7），编译器警告的门禁在 make 本身。
+L1_CXXFLAGS := $(filter-out -MMD -MP -Werror,$(CXXFLAGS))
 
 # L1（宿主）用：纯核心在宿主编译，static_assert 在此求值（参见 F2 的纯粹性判据）
 HOSTCFLAGS := -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -nostdinc++ \
@@ -92,10 +99,17 @@ DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/us
 
 QEMU     := qemu-system-riscv64
 # 块设备走 virtio-mmio（参见 V12 与 04-dev 的 D13：不用 PCIe 主桥）
+# L3 的出口：virtio-serial 的 emerg_wr 把事件流送到宿主文件（阶段 1 的唯一通路）。
+# `-global virtio-mmio.force-legacy=false` 对它是功能性的：emerg_wr 的偏移是 modern 布局。
+# 加这个设备不影响内核启动（实测过：块设备仍能从 8 个槽位里找到），见 docs/v1/检查系统-L3L2.md。
 QEMUFLAGS:= -machine virt -m $(RAM_MB)M -nographic -bios default -kernel $(BIN) \
             -drive if=none,file=$(DISK),format=raw,id=hd0 \
             -device virtio-blk-device,drive=hd0 \
-            -global virtio-mmio.force-legacy=false
+            -global virtio-mmio.force-legacy=false \
+            -chardev file,id=trace,path=$(BUILD)/trace.out \
+            -device virtio-serial-device -device virtconsole,chardev=trace
+# L3 宿主 dump 的时间窗：要等事件通道初始化之后（引导早期就初始化了，12 秒足够）。
+TRACE_SECS ?= 12
 # 启动时限。这是 QEMU 的固定等待，不是性能断言：跑满这么久再 kill，然后查日志。
 # 数值是历次实测逼出来的：引导加全部 L2 检查约 4 秒；此后用户程序要做 128 MiB 的
 # 字节级遍历，4 秒太贴边（慢机器上会被截断，表现成"断言缺失"），于是放宽到 10。
@@ -111,7 +125,7 @@ RUNSECS  := 180
 # 而我以为构建是好的，对着陈旧二进制追了半天幽灵。
 .DEFAULT_GOAL := all
 
-.PHONY: all run test test-l1 test-l2 checks gates gate-audit dump clean
+.PHONY: all run test test-l1 test-l2 checks gates gates-lex gates-l1 gates-l1-baseline gates-ledger gates-trace gate-audit trace-dump trace-stream dump clean
 
 all: $(BIN)
 
@@ -458,9 +472,52 @@ checks: $(ELF)
 	 if [ "$$cx" != 0 ] || [ "$$eh" != 0 ] || [ "$$un" != 0 ]; then echo "  ✗ 体检未通过"; exit 1; fi; \
 	 echo "  ✓ 体检通过"
 
-## 门禁（参见 S6.7；归属为 lib 的构建脚本）。实现见 tools/gates.py
-gates:
+## 门禁（参见 S6.7；归属为 lib 的构建脚本）。词法级见 tools/gates.py，AST 级见 tools/l1_ast.py
+# 两条子目标的顺序是有意的：先把快的词法门禁跑完（它覆盖 F1/F2 的近似、C4、注释、K6，参见 S6.7），
+# 再跑需要 clang-tidy 的 L1。任一子目标非零都会让 make gates 非零。
+gates: gates-lex gates-l1 gates-ledger gates-trace
+
+gates-lex:
 	@python3 tools/gates.py
+
+## L1（编译器层）门禁：F11 与 F4 的 AST 判定，带存量基线棘轮（参见 docs/v1/检查系统-L1L4.md）
+# 存量越线函数登记在 tools/l1_baseline.tsv：只准变短，不准新增、不准变长。
+gates-l1:
+	@python3 tools/l1_ast.py --tidy $(CLANG_TIDY) --flags "$(L1_CXXFLAGS)"
+
+## L4（数据层）门禁：结构化 bug 台账的自证（形状 / 出处 / 编号 / 42 份报告全覆盖）
+# 台账本身是人从 docs/v1 的散文报告里搬的，这条门禁守的是"搬得可追溯"，不是重新判定。
+gates-ledger:
+	@python3 tools/bug_ledger_check.py
+
+## L3（结构化事件通道）的源码级门禁：四条形状契约 + 宿主解码器的自检
+# 四条契约：崩溃路径不碰队列、先 emerg_wr 再 console、记录里不放字符串、记录 16 字节。
+# 解码器自检用同一份 tools/trace_dump.py 的解码代码，避免"解码器自己写错还全绿"。
+gates-trace:
+	@python3 tools/trace_check.py
+	@python3 tools/trace_dump.py --selftest
+
+## L3 的宿主 dump：内核运行中经 QMP 的 pmemsave 取环形缓冲与崩溃记录，按 16 B 解码
+# `--require-live` 把"seq 仍为 0（.bss 初值）"当成失败：这条判据能区分
+# "读到的是运行期写过的值"与"读到的是还没被写过的零"。
+trace-dump: $(BIN) $(DISK)
+	@rm -f $(BUILD)/trace.out $(BUILD)/qmp.sock $(BUILD)/trace-ring.bin \
+	       $(BUILD)/trace-panic.bin $(BUILD)/trace-seq.bin
+	@$(QEMU) $(QEMUFLAGS) -qmp unix:$(BUILD)/qmp.sock,server=on,wait=off \
+	    > $(BUILD)/run-trace.log 2>&1 & \
+	pid=$$!; sleep $(TRACE_SECS); \
+	python3 tools/trace_dump.py --elf $(ELF) --qmp $(BUILD)/qmp.sock \
+	    --raw $(BUILD)/trace-ring.bin --panic-raw $(BUILD)/trace-panic.bin --require-live; \
+	rc=$$?; kill $$pid 2>/dev/null || true; wait $$pid 2>/dev/null || true; exit $$rc
+
+## L3 的 emerg_wr 分帧流解码（build/trace.out 由任何一次 QEMU 运行写出）
+trace-stream:
+	@python3 tools/trace_dump.py --stream $(BUILD)/trace.out
+
+## 重新登记 L1 基线。只在确实要把某个存量偏离写进台账时手工运行 ——
+# 它按当前实测整体重写 tools/l1_baseline.tsv，等于"接受现状"，因此不进 gates 依赖链。
+gates-l1-baseline:
+	@python3 tools/l1_ast.py --tidy $(CLANG_TIDY) --flags "$(L1_CXXFLAGS)" --write-baseline
 
 # 门禁体检（L1）：对 test-l2 的全部 grep 门禁做绿 / 红双向体检。
 # 脚本受版本控制（tools/gate_audit.py），日志默认取 build/run.log —— 可随时复跑。

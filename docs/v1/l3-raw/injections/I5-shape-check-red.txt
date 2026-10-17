@@ -1,0 +1,9 @@
+$ python3 tools/trace_check.py
+[exit 1]
+  -- L3 源码级门禁（四条形状契约）--
+     ok Q1 崩溃路径不碰队列
+     ok Q2 先 emerg_wr 再 console
+     ok Q3 记录里不放字符串
+
+  x L3 门禁未通过：
+     · Q4：Trace_rec 有 5 个字段，契约是 4 个（id/a/b/ts_lo）

@@ -41,6 +41,21 @@ void set_console_sink(void (*sink)(char)) noexcept;
 void set_halt_sink(void (*sink)()) noexcept;
 
 /**
+ * @brief 安装崩溃路径的"机器可读" sink。
+ * @param[in] sink 无参函数：落地 `panic_rec` 并走独立于控制台的出口。
+ * @pre  由组合根（`syscall`）在引导最早期安装，只调用一次。
+ * @post 此后每次 `panic` 都会在控制台输出之前调用它。
+ * @note 为什么用 sink 而不是让 `lib` 直接调 `dev`：`lib` 不依赖任何模块
+ *       （依赖方向见 S3.2，参见之），而崩溃记录要读 CSR、要碰 virtio-serial —— 那些是
+ *       `arch` 与 `dev` 的职责。sink 与既有的 console / halt 两个 sink 是同一个模式。
+ * @note 顺序是契约的一部分：崩溃路径先写机器读的那份（`panic_rec` + `emerg_wr`），
+ *       再写人看的那份（控制台）。`tools/trace_check.py` 的 Q2 检查守这一条。
+ * @warning sink 返回之后 `panic` 还会继续走控制台，所以 sink 不能接管停机；
+ *          它跑在内核已经不正常的时刻，因此不得分配、不得依赖控制台可用。
+ */
+void set_panic_sink(void (*sink)()) noexcept;
+
+/**
  * @brief 逐字符输出。
  * @param[in] c 要输出的字符。
  * @note sink 未安装则静默丢弃：不报错、不缓冲。

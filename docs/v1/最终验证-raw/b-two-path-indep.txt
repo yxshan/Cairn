@@ -1,0 +1,12 @@
+  [ring] seq=36779 bytes=8192
+  [ring] 有效 512 条；直方图（id→条数）：{2: 511, 3: 1}
+  [ring] 末尾 slot=424 id=2 a=1 b=2 ts_lo=0x0460b19e
+  [ring] 末尾 slot=425 id=2 a=2 b=3 ts_lo=0x046220f6
+  [ring] 末尾 slot=426 id=2 a=1 b=2 ts_lo=0x046d5e08
+  [panic] magic=0x50414e43 version=1 有效 trace_seq=0 satp=0x0 pid=0 tid=0 hart=0
+  [stream] /private/tmp/t4-out1b/trace.out：735580 字节
+  [stream] 是否 735580 % 20 == 0：True（735580 / 20 = 36779）
+  [stream] 从头逐 20 B 帧核对：36779 帧以 CART 开头并完整；其后剩 0 字节非帧内容
+  [stream] 帧数 36779 == ring.seq 36779 ? True
+  [stream] 最后一帧 id=2 a=1 b=2 ts_lo=0x046d5e08 | 环末尾 id=2 a=1 b=2 ts_lo=0x046d5e08 | 逐字段相同：True
+  [stream] 第一帧 id=1 a=1 b=1 ts_lo=0x00054f92 | 环 slot0 id=2 a=2 b=3 ts_lo=0x042303f8

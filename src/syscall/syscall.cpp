@@ -19,8 +19,10 @@
  * @see ADR-0021
  */
 
+#include <kernel/arch/csr.hpp>     // 崩溃记录的 CSR 字段（scause / stval / sepc / satp）
 #include <kernel/arch/mem.hpp>
 #include <kernel/arch/timer.hpp>   // `AT_RANDOM` 的熵源（read_time）
+#include <kernel/dev/trace.hpp>    // 结构化事件与崩溃记录（L3 / L2）
 #include <kernel/lib/assert.hpp>
 #include <kernel/lib/console.hpp>
 #include <kernel/sched/sched.hpp>
@@ -3171,11 +3173,40 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 }
 
+//  崩溃路径的机器可读出口（L2 的"失败时吐什么"）。
+// 由 `lib::panic` 的 sink 调用，因此它必须在任何控制台输出之前跑完：
+// 先落地 80 字节的 panic_rec（宿主可用 QMP 直接取），再经 virtio-serial 的
+// emerg_wr 送一行文本 —— 那条通路不需要 virtqueue（崩溃时队列不可信）。
+void on_panic() noexcept
+{
+    dev::Panic_rec r;
+    r.scause  = arch::read_scause();
+    r.stval   = arch::read_stval();
+    r.sepc    = arch::read_sepc();
+    r.sstatus = arch::read_sstatus();
+    r.satp    = arch::read_satp();
+    r.pid     = static_cast<lib::u32>(proc::current());
+    r.tid     = static_cast<lib::u32>(tcb::current());
+    //  hart 恒为 0，这不是读硬件读出来的：`mhartid` 是 M 模式的 CSR，S 模式读不到；
+    // OpenSBI v1.7 的 base 扩展也没有"取 hart id"这个功能（FID 3 是 probe_extension，
+    // 实测返回 1，不是 hart 号）。而本内核是单 hart 的：boot.S 在入口处对 a0（hart id）
+    // 判过 "bnez a0, .Lpark"，非 0 的 hart 走停机循环。所以这里是"已被引导代码证明的常量"。
+    r.hart    = 0;
+    r.trap_count = arch::trap_count();
+    r.trace_seq  = dev::trace::seq();
+    dev::trace::panic(r);
+}
+
 //  U 态故障的处理策略：投信号 + 终止该进程，不 panic 内核。
 // 由 `arch` 的 `Fault_hook` 调用（组合根在 `boot_seq` 里注册）。
 void on_user_fault(arch::Trap_frame& f, lib::u64 scause, lib::u64 stval) noexcept
 {
     const auto me = proc::current();
+
+    //  结构化事件（调用点在这里是安全的：寄存器已经由 trap.S 保存）。
+    //  stval 的高位会在记录里被截掉，完整值在日志行与 panic_rec 里。
+    dev::trace::event(dev::Trace_id::Fault, static_cast<lib::u32>(scause),
+                      static_cast<lib::u32>(stval));
 
     //  Linux 的映射：页错误/访问故障得到 SIGSEGV；非法指令得到 SIGILL；
     // `ebreak` 得到 SIGTRAP；未对齐得到 SIGBUS。
@@ -3210,6 +3241,10 @@ void switch_to_process(tcb::Id next) noexcept
     if (!snap.has_value()) { return; }
 
     if (vm::user_space_root() == snap.value().as.root.raw) { return; }   // 没变就不动
+    //  结构化事件：只有真的换了地址空间才记一条（切换钩子每次调度都跑，
+    //  全记会在几秒内把 512 条的环形缓冲绕好几圈，把引导期的事件挤掉）。
+    dev::trace::event(dev::Trace_id::Switch, static_cast<lib::u32>(pid),
+                      static_cast<lib::u32>(next));
     vm::install_user_space(snap.value().as);
 }
 

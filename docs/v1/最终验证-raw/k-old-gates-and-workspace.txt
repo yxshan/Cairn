@@ -1,0 +1,38 @@
+# 一、工具/hash 对照（工作区 vs t2 期间的干净副本 /private/tmp/l1l4-verify，mtime 11:14–11:17）
+
+$ shasum -a 256 tools/gates.py
+  现在      fcad6ab2e6f1fe6aa9d68b750e97413815260425b4bc4e6db46a3ab707d3cce8
+  t2 副本   fcad6ab2e6f1fe6aa9d68b750e97413815260425b4bc4e6db46a3ab707d3cce8   ⇒ 逐字节相同
+
+$ sha256(test-l2 配方，从 Makefile 抽 206 行)
+  现在      813d0545fe892fe3d95303d618378a6bf42c7c8541ae5908388ec02b1966c12f
+  t2 副本   813d0545fe892fe3d95303d618378a6bf42c7c8541ae5908388ec02b1966c12f   ⇒ 逐字节相同
+
+$ diff <t2 副本>/tools/l1_baseline.tsv tools/l1_baseline.tsv
+--- /private/tmp/l1l4-verify/tools/l1_baseline.tsv	2026-10-17 11:14:29
++++ tools/l1_baseline.tsv	2026-10-17 11:32:41
+@@ -106,3 +106,5 @@
+ F4	src/vm/address_space.cpp	g_user_installed	-	-	命名空间作用域可变对象；登记后只准减少
+ F4	src/vm/phys.cpp	g_reserved	-	-	命名空间作用域可变对象；登记后只准减少
+ F4	src/vm/phys.cpp	g_used	-	-	命名空间作用域可变对象；登记后只准减少
++F4	src/dev/trace.cpp	g_emerg_base	-	-	命名空间作用域可变对象；登记后只准减少
++F4	src/lib/console.cpp	g_panic_sink	-	-	命名空间作用域可变对象；登记后只准减少
+
+# 二、l1_ast.py：与 t2 中途快照（11:14）的差异 = t2 自己最后一笔（加 config_drift，收紧）；
+#    工作区 mtime 11:19:01 < t3 开始时间 11:25:10，且 t3 期间三次快照（11:35/11:41/11:49）与现在同 hash：
+  现在      8b05ef173b69d54f2d55eec6ee98be968e99e4a68507f14a284306a842b96e0d
+  l3l2-verify  8b05ef173b69d54f2d55eec6ee98be968e99e4a68507f14a284306a842b96e0d
+  l3l2-verify2  8b05ef173b69d54f2d55eec6ee98be968e99e4a68507f14a284306a842b96e0d
+  l3l2-verify3  8b05ef173b69d54f2d55eec6ee98be968e99e4a68507f14a284306a842b96e0d
+  t2 副本   2a60b9de81cf30e64f1e55f6c6a74387e9ae522257a207cc8350b9ffc86e0fbb  （11:14，早于 t2 的最后一笔）
+
+# 三、F4 基线新增的两行对应的代码（模块私有状态，都在匿名 namespace 里）
+  src/dev/trace.cpp:47:constinit u64 g_emerg_base = 0;
+  src/lib/console.cpp:31:constinit void (*g_panic_sink)() = nullptr;
+
+# 四、git archive HEAD 导出的树里没有 L3/L2 的代码（本任务的全部改动都还没提交）
+  命中文件数（应为 0）：0
+  HEAD 的 Makefile：grep -c gates-trace = 0（旧的三段门禁）
+
+# 五、工作区状态（我的所有实验都在 /private/tmp 的副本里做）
+  git status 行数：      29

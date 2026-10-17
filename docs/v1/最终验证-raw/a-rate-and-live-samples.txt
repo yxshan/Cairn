@@ -1,0 +1,15 @@
+  elf: /private/tmp/t4-verify/build/kernel.elf
+  dsh_trace_seq   va=0xffffffe080352048 pa=0x80352048 size=8
+  dsh_trace_ring  va=0xffffffe080350048 pa=0x80350048 size=8192
+  dsh_trace_panic va=0xffffffe0803222f8 pa=0x803222f8 size=80
+  t=3.21s seq=1
+  t=6.1s seq=22669
+  t=12.04s seq=36779
+  V0 reached at 7.5s
+  marks=[(3.21, 1), (6.1, 22669), (12.04, 36779)]
+  速率 1→22669：Δn=22668 Δt=2.89s ⇒ 7844 事件/s
+  512 条覆盖 65.3 ms（按该速率）
+  ring 前 32B: 020000000200000003000000f803230402000000030000000400000018072304
+  panic_rec: magic=0x50414e43 ver=1 scause=0x0 satp=0x0 pid=0 tid=0 hart=0 trap_count=0 trace_seq=0
+  trace.out bytes=735580
+  run.log V0=True

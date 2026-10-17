@@ -1,0 +1,8 @@
+     dsh_trace_ring   va=0xffffffe080350048 pa=0x80350048 size=8192
+     dsh_trace_seq    va=0xffffffe080352048 pa=0x80352048 size=8
+     dsh_trace_panic  va=0xffffffe080322338 pa=0x80322338 size=80
+  -- 环形缓冲（seq=0）--
+     原始字节已落盘：build/trace-ring.bin（8192 字节）
+     前 32 字节：0000000000000000000000000000000000000000000000000000000000000000
+     seq=0：这些槽位还是 .bss 的初值，内核一条事件都没写过
+     （内核被 -S 冻结、或者事件通道还没初始化）

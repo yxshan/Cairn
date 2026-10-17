@@ -1,0 +1,104 @@
+$ make gates-l1
+[exit 2]
+  -- L1/F11：函数 ≤40 行、嵌套 ≤3 层（clang-tidy readability-function-size，带存量基线棘轮）--
+     . src/arch/riscv64/trap.cpp:208  arch_dispatch_trap  (54 行)  已登记为存量偏离
+     . src/dev/core_trace.cpp:80  l3_probe_long  (45 行)  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:121  do_io  (72 行)  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:198  init  (70 行)  已登记为存量偏离
+     . src/fs/core_cpio.cpp:57  parse_impl  (53 行)  已登记为存量偏离
+     . src/fs/fs.cpp:301  dir_item  (95 行，嵌套越级)  已登记为存量偏离
+     . src/fs/fs.cpp:401  dir_path  (49 行，嵌套越级)  已登记为存量偏离
+     . src/fs/fs.cpp:201  name_at  (嵌套越级)  已登记为存量偏离
+     . src/fs/fs.cpp:71  open  (嵌套越级)  已登记为存量偏离
+     . src/fs/overlay.cpp:76  find_index  (嵌套越级)  已登记为存量偏离
+     . src/fs/overlay.cpp:270  overlay_dir_at  (嵌套越级)  已登记为存量偏离
+     . src/fs/overlay.cpp:386  overlay_name_at  (嵌套越级)  已登记为存量偏离
+     . src/fs/overlay.cpp:209  overlay_unlink  (嵌套越级)  已登记为存量偏离
+     . src/ipc/channel.cpp:109  send_at  (48 行)  已登记为存量偏离
+     . src/lib/console.cpp:71  kprintf  (嵌套越级)  已登记为存量偏离
+     . src/proc/proc.cpp:452  copy_user_pages  (59 行，嵌套越级)  已登记为存量偏离
+     . src/proc/proc.cpp:84  create_common  (嵌套越级)  已登记为存量偏离
+     . src/proc/proc.cpp:519  free_user_pages  (41 行，嵌套越级)  已登记为存量偏离
+     . src/sched/sched.cpp:91  reclaim_dead  (嵌套越级)  已登记为存量偏离
+     . src/syscall/boot_seq.cpp:867  kernel_main  (71 行)  已登记为存量偏离
+     . src/syscall/boot_seq.cpp:297  run_user_image  (109 行，嵌套越级)  已登记为存量偏离
+     . src/syscall/boot_seq.cpp:453  verify_channel  (68 行)  已登记为存量偏离
+     . src/syscall/boot_seq.cpp:821  verify_phys  (41 行)  已登记为存量偏离
+     . src/syscall/boot_seq.cpp:654  verify_vm_mapping  (84 行)  已登记为存量偏离
+     . src/syscall/syscall.cpp:672  channel_has_reader  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:639  channel_has_writer  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:1297  close_fd  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:506  deliver_signal  (58 行)  已登记为存量偏离
+     . src/syscall/syscall.cpp:1583  do_ppoll  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:1528  do_renameat2  (43 行)  已登记为存量偏离
+     . src/syscall/syscall.cpp:399  exec_into  (91 行)  已登记为存量偏离
+     . src/syscall/syscall.cpp:871  fd_read  (93 行，嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:734  fd_write  (108 行，嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:1729  on_user_ecall  (1444 行，嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:1006  path_join  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:216  push_arg_block  (95 行)  已登记为存量偏离
+     . src/syscall/syscall.cpp:332  read_arg_list  (49 行，嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:83  read_user_cstr_checked  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:1146  resolve_path  (66 行，嵌套越级)  已登记为存量偏离
+     . src/vm/address_space.cpp:111  brk_set  (43 行，嵌套越级)  已登记为存量偏离
+     . src/vm/core_map.cpp:112  all_legal_are_leaves  (嵌套越级)  已登记为存量偏离
+     . src/vm/core_map.cpp:134  legal_count  (嵌套越级)  已登记为存量偏离
+     . src/vm/elf.cpp:43  load_elf  (120 行，嵌套越级)  已登记为存量偏离
+  -- L1/F4：命名空间作用域不得有可变对象（clang-tidy avoid-non-const-global-variables；内部链接的模块私有状态除外）--
+     . src/arch/riscv64/timer.cpp:25  g_period  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:33  g_ecall_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:37  g_ecalls  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:36  g_exceptions  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:32  g_external_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:30  g_fault_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:31  g_timer_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:35  g_timer_irqs  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:34  g_trap_count  已登记为存量偏离
+     . src/cap/space.cpp:28  g_boot_space  已登记为存量偏离
+     . src/dev/trace.cpp:48  g_emerg_base  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:82  g_avail  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:78  g_base  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:79  g_cap  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:80  g_dma_pa  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:81  g_dma_va  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:84  g_probes  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:85  g_ready  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:83  g_seen  已登记为存量偏离
+     . src/fs/fs.cpp:31  g_count  已登记为存量偏离
+     . src/fs/fs.cpp:29  g_img  已登记为存量偏离
+     . src/fs/fs.cpp:30  g_mounted  已登记为存量偏离
+     . src/fs/overlay.cpp:40  g_data  已登记为存量偏离
+     . src/fs/overlay.cpp:39  g_slots  已登记为存量偏离
+     . src/ipc/channel.cpp:53  g_hint  已登记为存量偏离
+     . src/ipc/channel.cpp:52  g_queues  已登记为存量偏离
+     . src/lib/console.cpp:27  g_console_sink  已登记为存量偏离
+     . src/lib/console.cpp:28  g_halt_sink  已登记为存量偏离
+     . src/lib/console.cpp:31  g_panic_sink  已登记为存量偏离
+     . src/proc/proc.cpp:47  g_last_inherit  已登记为存量偏离
+     . src/proc/proc.cpp:48  g_last_inherit_stat  已登记为存量偏离
+     . src/proc/proc.cpp:46  g_next_pid  已登记为存量偏离
+     . src/proc/proc.cpp:45  g_procs  已登记为存量偏离
+     . src/sched/sched.cpp:32  g_count  已登记为存量偏离
+     . src/sched/sched.cpp:33  g_cursor  已登记为存量偏离
+     . src/sched/sched.cpp:31  g_ents  已登记为存量偏离
+     . src/sched/sched.cpp:30  g_idle  已登记为存量偏离
+     . src/sched/sched.cpp:35  g_peak  已登记为存量偏离
+     . src/sched/sched.cpp:34  g_preempt  已登记为存量偏离
+     . src/sched/sched.cpp:36  g_switch_hook  已登记为存量偏离
+     . src/sched/sched.cpp:29  g_ticks  已登记为存量偏离
+     . src/syscall/syscall.cpp:191  g_arg_store  已登记为存量偏离
+     . src/syscall/syscall.cpp:192  g_env_store  已登记为存量偏离
+     . src/syscall/syscall.cpp:1426  g_exit_code  已登记为存量偏离
+     . src/syscall/syscall.cpp:1425  g_exited  已登记为存量偏离
+     . src/tcb/tcb.cpp:59  g_current  已登记为存量偏离
+     . src/tcb/tcb.cpp:60  g_switches  已登记为存量偏离
+     . src/tcb/tcb.cpp:58  g_tcbs  已登记为存量偏离
+     . src/vm/address_space.cpp:351  g_user  已登记为存量偏离
+     . src/vm/address_space.cpp:352  g_user_installed  已登记为存量偏离
+     . src/vm/phys.cpp:29  g_reserved  已登记为存量偏离
+     . src/vm/phys.cpp:28  g_used  已登记为存量偏离
+     基线：F11 42 项、F4 52 项（tools/l1_baseline.tsv；只准减少，见 docs/v1/检查系统-L1L4.md）
+
+  x L1 门禁未通过：
+       . F11（新增违规）src/dev/core_trace.cpp:80 函数 l3_probe_long —— 45 行 > 上限 40（新函数必须直接合规；确属存量的历史债要显式登记）
+make: *** [gates-l1] Error 1

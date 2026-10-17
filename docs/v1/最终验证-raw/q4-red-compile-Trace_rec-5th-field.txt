@@ -1,0 +1,53 @@
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/layout.cpp -o build/arch/riscv64/layout.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/console.cpp -o build/arch/riscv64/console.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/mem.cpp -o build/arch/riscv64/mem.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/trap.cpp -o build/arch/riscv64/trap.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/cap/space.cpp -o build/cap/space.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/cap/core_slot.cpp -o build/cap/core_slot.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/cap/core_rights.cpp -o build/cap/core_rights.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/arch/riscv64/timer.cpp -o build/arch/riscv64/timer.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/core_blk.cpp -o build/dev/core_blk.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/fs/core_cpio.cpp -o build/fs/core_cpio.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/virtio_blk.cpp -o build/dev/virtio_blk.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/trace.cpp -o build/dev/trace.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/core_trace.cpp -o build/dev/core_trace.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/fs/fs.cpp -o build/fs/fs.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/fs/overlay.cpp -o build/fs/overlay.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/ipc/channel.cpp -o build/ipc/channel.cpp.o
+In file included from src/dev/trace.cpp:3:
+include/kernel/dev/core_trace.hpp:79:15: error: static assertion failed due to requirement 'sizeof(kernel::dev::Trace_rec) == Trace_rec_size': 事件记录必须是 16 字节
+   79 | static_assert(sizeof(Trace_rec) == Trace_rec_size, "事件记录必须是 16 字节");
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+include/kernel/dev/core_trace.hpp:79:33: note: expression evaluates to '20 == 16'
+   79 | static_assert(sizeof(Trace_rec) == Trace_rec_size, "事件记录必须是 16 字节");
+      |               ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~
+include/kernel/dev/core_trace.hpp:139:62: error: missing field 'extra' initializer [-Werror,-Wmissing-field-initializers]
+  139 |     return Trace_rec{ static_cast<lib::u32>(id), a, b, ts_lo };
+      |                                                              ^
+2 errors generated.
+In file included from src/dev/core_trace.cpp:1:
+include/kernel/dev/core_trace.hpp:79:15: error: static assertion failed due to requirement 'sizeof(kernel::dev::Trace_rec) == Trace_rec_size': 事件记录必须是 16 字节
+   79 | static_assert(sizeof(Trace_rec) == Trace_rec_size, "事件记录必须是 16 字节");
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+include/kernel/dev/core_trace.hpp:79:33: note: expression evaluates to '20 == 16'
+   79 | static_assert(sizeof(Trace_rec) == Trace_rec_size, "事件记录必须是 16 字节");
+      |               ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~
+include/kernel/dev/core_trace.hpp:139:62: error: missing field 'extra' initializer [-Werror,-Wmissing-field-initializers]
+  139 |     return Trace_rec{ static_cast<lib::u32>(id), a, b, ts_lo };
+      |                                                              ^
+src/dev/core_trace.cpp:21:15: error: static assertion failed due to requirement 'sizeof(kernel::dev::Trace_rec) == Trace_rec_size': 事件记录必须是 16 字节
+   21 | static_assert(sizeof(Trace_rec) == Trace_rec_size, "事件记录必须是 16 字节");
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:21:33: note: expression evaluates to '20 == 16'
+   21 | static_assert(sizeof(Trace_rec) == Trace_rec_size, "事件记录必须是 16 字节");
+      |               ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:22:15: error: static assertion failed due to requirement 'sizeof(kernel::dev::Trace_rec) == 4 * sizeof(unsigned int)': 记录就是 4 个 32 位字，没有填充
+   22 | static_assert(sizeof(Trace_rmake: *** [build/dev/trace.cpp.o] Error 1
+make: *** Waiting for unfinished jobs....
+ec) == 4 * sizeof(lib::u32), "记录就是 4 个 32 位字，没有填充");
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:22:33: note: expression evaluates to '20 == 16'
+   22 | static_assert(sizeof(Trace_rec) == 4 * sizeof(lib::u32), "记录就是 4 个 32 位字，没有填充");
+      |               ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~
+4 errors generated.
+make: *** [build/dev/core_trace.cpp.o] Error 1

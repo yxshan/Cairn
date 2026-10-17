@@ -109,6 +109,17 @@ void on_user_ecall(arch::Trap_frame& f) noexcept;
 void on_user_fault(arch::Trap_frame& f, lib::u64 scause, lib::u64 stval) noexcept;
 
 /**
+ * @brief 崩溃路径的机器可读出口：把崩溃现场装进定长记录并先走 virtio-serial。
+ *
+ * @note 由 `lib::panic` 的 sink 调用（组合根在 `boot_seq` 里安装），所以它读的
+ *       只有"已经保存下来的东西"：CSR 是硬件在陷入时写好的，pid/tid 来自
+ *       `proc` 与 `tcb` 的当前值 —— 这里不碰陷入帧，也不指望任何寄存器还活着。
+ * @note 顺序契约：本函数（落地 `panic_rec` + emerg 一行）必须在控制台输出之前。
+ * @warning 不能分配、不能等锁、不能依赖 `lib` 的输出：崩溃时那些都可能已经坏了。
+ */
+void on_panic() noexcept;
+
+/**
  * @brief 执行体的入口：把自己的用户空间装进 `satp` 并进用户态。不返回。
  * @note `clone` 出的子进程与引导起的第一个进程走的是同一个函数 ——
  *       它从 `tcb::user_data` 里读"我是谁"（`tcb` 不知道那格是 pid）。

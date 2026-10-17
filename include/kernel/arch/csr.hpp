@@ -74,6 +74,19 @@ inline void write_satp(lib::u64 v) noexcept { asm volatile("csrw satp, %0" ::"r"
 }
 
 /**
+ * @brief 读 sepc（本次陷入的返回地址）。
+ * @return 当前 sepc 的原始值。
+ * @note 它的含义取决于上下文：刚进 trap 时是"出错或被中断的那条指令的地址"；
+ *       在普通代码里读到的是上一次 trap 留下的陈旧值。崩溃记录里这个字段
+ *       因此只对"崩溃发生在 trap 处理期间"这一情形有精确定义 ——
+ *       这一点在报告里如实写明，不假装它总是崩溃点。
+ */
+[[nodiscard]] inline lib::u64 read_sepc() noexcept
+{
+    lib::u64 v; asm volatile("csrr %0, sepc" : "=r"(v)); return v;
+}
+
+/**
  * @brief 读 stvec（trap 入口基址；本项目的无栈向量由 boot.S 设置）。
  */
 [[nodiscard]] inline lib::u64 read_stvec() noexcept

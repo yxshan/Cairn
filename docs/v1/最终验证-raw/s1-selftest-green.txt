@@ -1,0 +1,6 @@
+$ cp 还原 && cmp
+CMP_IDENTICAL=yes
+$ python3 tools/trace_dump.py --selftest   # 还原后
+  ok 崩溃记录：魔数不对返回 None
+  解码器自检通过（0 项不成立）
+EXIT=0

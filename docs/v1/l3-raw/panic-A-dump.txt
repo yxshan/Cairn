@@ -1,0 +1,15 @@
+     dsh_trace_ring   va=0xffffffe08034d048 pa=0x8034d048 size=8192
+     dsh_trace_seq    va=0xffffffe08034f048 pa=0x8034f048 size=8
+     dsh_trace_panic  va=0xffffffe08031fc50 pa=0x8031fc50 size=80
+  -- 环形缓冲（seq=2）--
+     原始字节已落盘：build/trace-ring.bin（8192 字节）
+     前 32 字节：010000000100000001000000926d0500040000000000000001000000087a0500
+     有效记录 2 条（缓冲容量 512 条）；绕圈 否
+     直方图：Boot=1，Panic=1
+  -- 事件（最后 2 条，最旧的在前）--
+     slot=0   id=1  Boot    a=0x1        b=0x1        ts_lo=0x00056d92
+     slot=1   id=4  Panic   a=0x0        b=0x1        ts_lo=0x00057a08
+  -- 崩溃记录 panic_rec --
+     magic=0x50414e43 version=1 scause=0x0 stval=0x0
+     sepc=0x0 sstatus=0x8000000200006000 satp=0x80000000000803f7
+     pid=0 tid=0 hart=0 trap_count=0 trace_seq=1

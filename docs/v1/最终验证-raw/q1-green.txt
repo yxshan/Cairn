@@ -1,0 +1,10 @@
+$ cp 还原 && cmp src/dev/trace.cpp <备份>
+CMP_IDENTICAL=yes
+$ python3 tools/trace_check.py   # 还原后
+  -- L3 源码级门禁（四条形状契约）--
+     ok Q1 崩溃路径不碰队列
+     ok Q2 先 emerg_wr 再 console
+     ok Q3 记录里不放字符串
+     ok Q4 事件记录 4 个 32 位字段
+     ok 四条形状契约全部成立
+EXIT=0

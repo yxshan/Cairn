@@ -1,0 +1,14 @@
+# t4 的注入（打进 src/syscall/boot_seq.cpp 的 install_effects() 末尾，跑完 cp 还原）
+
+    const bool emerg = dev::trace::init();
+    dev::trace::event(dev::Trace_id::Boot, 1, emerg ? 1u : 0u);
++   lib::panic("t4 panic probe");   // t4 的独立复核注入
+
+# 注入后的构建与二进制
+$ make -j8
+PANIC_BUILD_EXIT=0
+kernel.bin sha256 = c06ef290bdb8f39edf9269d849e1a91a3777f1531341ef853779d0c4561a0c24
+
+# 还原后的构建（make clean && make -j8）
+RESTORE_BUILD_EXIT=0
+kernel.bin sha256 = 1ce9f58f72faad6e2856c147796c4a77eb56de11fbae806a20034faac4fa319e（与干净构建逐字节相同）

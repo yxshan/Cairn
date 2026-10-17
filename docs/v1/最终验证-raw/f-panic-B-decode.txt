@@ -1,0 +1,5 @@
+  [ring] seq=2 bytes=8192
+  [ring] 有效 2 条；直方图（id→条数）：{1: 1, 4: 1}
+  [ring] 末尾 slot=0 id=1 a=1 b=0 ts_lo=0x00053994
+  [ring] 末尾 slot=1 id=4 a=0 b=1 ts_lo=0x00054056
+  [panic] magic=0x50414e43 version=1 有效 trace_seq=1 satp=0x80000000000803f7 pid=0 tid=0 hart=0

@@ -34,6 +34,7 @@
 #include <kernel/lib/core_result.hpp>
 #include <kernel/lib/core_span.hpp>
 #include <kernel/dev/blk.hpp>
+#include <kernel/dev/trace.hpp>
 #include <kernel/fs/fs.hpp>
 #include <kernel/proc/proc.hpp>
 #include <kernel/sched/sched.hpp>
@@ -62,6 +63,14 @@ void install_effects() noexcept
 {
     lib::set_console_sink(&arch::console_putc);
     lib::set_halt_sink(&arch::halt);
+    //  崩溃路径的机器可读出口（L2）：panic 时先落地 panic_rec 并走 emerg_wr，
+    // 再走控制台。装的是组合根的 on_panic，lib 因此不认识 dev 与 arch。
+    lib::set_panic_sink(&on_panic);
+
+    //  结构化事件通道（L3）：探测 virtio-serial 的 emerg_wr 出口，并立刻记一条引导事件。
+    // b 位记探测结果 —— 设备不在场时事件仍然进环形缓冲，只是不会流出内核。
+    const bool emerg = dev::trace::init();
+    dev::trace::event(dev::Trace_id::Boot, 1, emerg ? 1u : 0u);
 }
 
 //  打印地址一律用 `0x%x` + `u64`，不用 `%p` ——

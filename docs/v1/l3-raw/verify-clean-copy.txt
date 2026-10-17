@@ -1,0 +1,47 @@
+干净副本上的完整验收（t3）
+
+做法：把工作区 rsync 到 /tmp/l3l2-verify3，排除 build/ 与 .agent-teams/，
+      含 .git 与 tools/__pycache__（理由见报告 §六：台账门禁会查 git 历史与
+      tools/__pycache__ 的出处；第一次用 git archive HEAD 导出时这两条变红，
+      那两条不是本任务引入的）。
+副本基线：git 0ff4051（HEAD）+ 工作区未提交改动。
+
+=== make -j8 ===
+  ✓ 链接完成：build/kernel.elf
+  ✓ 裸镜像：build/kernel.bin（1372808 字节）
+MAKE_EXIT=0        real 1.538s
+
+=== make gates（4 段：词法 / L1 / L4 / L3）===
+  （词法段）✓ 门禁通过
+  （L1 段）  ✓ L1 门禁通过（无新增越线，无棘轮被撑大，无待收紧的基线行）
+             基线：F11 42 项、F4 52 项
+  （L4 段）  ✓ L4 台账通过：形状合法、出处可追溯、编号对得上、42 份报告全覆盖
+  （L3 段）  ok Q1 崩溃路径不碰队列 / Q2 先 emerg_wr 再 console /
+              Q3 记录里不放字符串 / Q4 事件记录 4 个 32 位字段
+             解码器自检通过（0 项不成立）
+GATES_EXIT=0       real 1.375s
+
+=== make test ===
+=== L1（hosted）===
+  ✓ src/dev/core_trace.cpp       static_assert 全部成立
+  ...（V1/V2/V3/V4 与 auxv 的全部判据通过，见构建日志）
+=== L2（QEMU 端到端）===
+  ✓ 重启后数据仍在：第 1 趟留下的计数器被第 2 趟读到（1 → 2）
+  ✓ V0 + higher-half + pte 一致性 + vm core + lib + 帧分配 + 能力表 + sstc +
+    页表映射 + 时钟 + 调度 + 通道 + 用户态 + 内存系统调用 + 进程 + 文件系统 +
+    块设备 + 管道与能力传递 + 信号 + 目录（内核侧）
+  ✓ V14 新增：U 态浮点（ADR-0020 544 B 帧）+ 用户指针校验（P0-6）+
+    18 个系统调用语义（/bin/b3）+ 静态 busybox 的 sh -c 真实跑通
+TEST_EXIT=0        real 6m06.694s
+
+=== python3 tools/gate_audit.py build/run.log ===
+门禁 = 94
+绿（在本日志上命中）     = 94/94
+红（删掉匹配行后不命中） = 94/94
+覆盖边界：test-l2 配方共 101 条判据，其中 94 条是读 run.log 的 grep -q（删行式体检覆盖），
+          其余 7 条（计数式 / 循环式 / 多趟持久化）不在本体检内。
+build/disk.img 未被改动（size=1048576）
+AUDIT_EXIT=0
+
+结论：make = 0、make gates = 0、make test = 0、gate_audit = 0（94/94 绿 + 94/94 红），
+      test-l2 的判据一条没改。

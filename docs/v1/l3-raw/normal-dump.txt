@@ -1,0 +1,25 @@
+     dsh_trace_ring   va=0xffffffe080350048 pa=0x80350048 size=8192
+     dsh_trace_seq    va=0xffffffe080352048 pa=0x80352048 size=8
+     dsh_trace_panic  va=0xffffffe0803222f8 pa=0x803222f8 size=80
+  -- 环形缓冲（seq=37034）--
+     原始字节已落盘：build/trace-ring.bin（8192 字节）
+     前 32 字节：02000000030000000400000070062b04020000000400000005000000b4082b04
+     有效记录 512 条（缓冲容量 512 条）；绕圈 是
+     直方图：Switch=511，Fault=1
+  -- 事件（最后 12 条，最旧的在前）--
+     slot=158 id=2  Switch  a=0x3        b=0x4        ts_lo=0x04555b8c
+     slot=159 id=2  Switch  a=0x4        b=0x5        ts_lo=0x0455eb24
+     slot=160 id=2  Switch  a=0x1        b=0x2        ts_lo=0x0456c1a2
+     slot=161 id=2  Switch  a=0x2        b=0x3        ts_lo=0x0456c42c
+     slot=162 id=2  Switch  a=0x1        b=0x2        ts_lo=0x04570ec8
+     slot=163 id=2  Switch  a=0x2        b=0x3        ts_lo=0x04584c8e
+     slot=164 id=2  Switch  a=0x3        b=0x4        ts_lo=0x046596aa
+     slot=165 id=2  Switch  a=0x1        b=0x2        ts_lo=0x04663466
+     slot=166 id=2  Switch  a=0x2        b=0x3        ts_lo=0x04663768
+     slot=167 id=2  Switch  a=0x1        b=0x2        ts_lo=0x04668600
+     slot=168 id=2  Switch  a=0x2        b=0x3        ts_lo=0x0467ed38
+     slot=169 id=2  Switch  a=0x1        b=0x2        ts_lo=0x04732496
+  -- 崩溃记录 panic_rec --
+     magic=0x50414e43 version=1 scause=0x0 stval=0x0
+     sepc=0x0 sstatus=0x0 satp=0x0
+     pid=0 tid=0 hart=0 trap_count=0 trace_seq=0

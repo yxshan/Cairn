@@ -1,0 +1,9 @@
+$ python3 tools/trace_check.py
+[exit 1]
+  -- L3 源码级门禁（四条形状契约）--
+     ok Q1 崩溃路径不碰队列
+     ok Q2 先 emerg_wr 再 console
+     ok Q4 事件记录 4 个 32 位字段
+
+  x L3 门禁未通过：
+     · Q3：event 里调用了 kprintf（记录必须是纯数值，字符串只放宿主侧）

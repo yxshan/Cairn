@@ -1,0 +1,25 @@
+# 探针：在 S 模式执行 csrr a0, mhartid（CSR 0xF14），看会不会陷入
+#   构建：在 src/arch/riscv64/console.cpp 末尾加一个临时函数（asm 只许出现在 arch/）
+extern "C" void t4_probe_mhartid() noexcept
+{
+    kernel::lib::u64 v = 0;
+    asm volatile("csrr %0, 0xf14" : "=r"(v));
+    (void)v;
+}
+#   调用点：kernel_main 的 install_effects() 之后（一次性副本 /private/tmp/t4-mhartid，工作区未改）
+
+$ qemu-system-riscv64 ... -d int -D /tmp/t4-mh-int.log
+
+# QEMU 的 -d int 原文（唯一一条 tval 是 mhartid 的 csrr）：
+riscv_cpu_do_interrupt: hart:0, async:0, cause:0000000000000002, epc:0xffffffe080200284, tval:0x00000000f1402573, desc=illegal_instruction
+
+# 控制台末尾（boot.S 的无栈向量报的）：
+0xffffffe080200284PANIC: unexpected trap, sepc=
+
+# 该地址上的指令：
+ffffffe080200284 <t4_probe_mhartid>:
+ffffffe080200284: f1402573     	csrr	a0, mhartid
+ffffffe080200288: 8082 	ret
+
+# OpenSBI 自己报的 hart 数：
+Platform HART Count         : 1

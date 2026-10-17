@@ -1,0 +1,12 @@
+  [ring] seq=2 bytes=8192
+  [ring] 有效 2 条；直方图（id→条数）：{1: 1, 4: 1}
+  [ring] 末尾 slot=0 id=1 a=1 b=1 ts_lo=0x00054178
+  [ring] 末尾 slot=1 id=4 a=0 b=1 ts_lo=0x00054e20
+  [panic] magic=0x50414e43 version=1 有效 trace_seq=1 satp=0x80000000000803f7 pid=0 tid=0 hart=0
+  [stream] /private/tmp/t4-pa.out：74 字节
+  [stream] 是否 74 % 20 == 0：False（74 / 20 = 3）
+  [stream] 从头逐 20 B 帧核对：2 帧以 CART 开头并完整；其后剩 34 字节非帧内容
+  [stream] 帧外字节：b'PANIC scause=0x0 sepc=0x0 seq=0x1\n'
+  [stream] 帧数 2 == ring.seq 2 ? True
+  [stream] 最后一帧 id=4 a=0 b=1 ts_lo=0x00054e20 | 环末尾 id=4 a=0 b=1 ts_lo=0x00054e20 | 逐字段相同：True
+  [stream] 第一帧 id=1 a=1 b=1 ts_lo=0x00054178 | 环 slot0 id=1 a=1 b=1 ts_lo=0x00054178

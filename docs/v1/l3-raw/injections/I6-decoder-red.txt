@@ -1,0 +1,18 @@
+$ python3 tools/trace_dump.py --selftest
+[exit 1]
+  ok 未绕圈：条数
+  ok 未绕圈：第一条
+  x 未绕圈：最后一条: got (2, 4, 2, 13, 51) want (2, 4, 13, 2, 51)
+  ok 绕圈：条数
+  ok 绕圈：最旧在槽位 1
+  ok 绕圈：最后一条是槽位 0
+  ok 分帧：帧数
+  x 分帧：记录: got (2, 6, 5, 119) want (2, 5, 6, 119)
+  ok 分帧：帧外是那条 ASCII 行
+  ok 分帧：零字节保留
+  ok 崩溃记录：可解码
+  ok 崩溃记录：scause
+  ok 崩溃记录：pid/tid
+  ok 崩溃记录：trap_count
+  ok 崩溃记录：魔数不对返回 None
+  解码器自检失败（2 项不成立）

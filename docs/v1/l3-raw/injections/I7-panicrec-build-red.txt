@@ -1,0 +1,35 @@
+$ make 2>&1
+[exit 2]
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DDSH_RAM_MB=512 -MMD -MP -c src/dev/core_trace.cpp -o build/dev/core_trace.cpp.o
+src/dev/core_trace.cpp:34:15: error: static assertion failed due to requirement 'sizeof(kernel::dev::Panic_rec) == Panic_rec_size': 崩溃记录必须是 80 字节
+   34 | static_assert(sizeof(Panic_rec) == Panic_rec_size, "崩溃记录必须是 80 字节");
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:34:33: note: expression evaluates to '88 == 80'
+   34 | static_assert(sizeof(Panic_rec) == Panic_rec_size, "崩溃记录必须是 80 字节");
+      |               ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:43:15: error: static assertion failed due to requirement '__builtin_offsetof(kernel::dev::Panic_rec, tid) == 52'
+   43 | static_assert(__builtin_offsetof(Panic_rec, tid) == 52);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:43:50: note: expression evaluates to '56 == 52'
+   43 | static_assert(__builtin_offsetof(Panic_rec, tid) == 52);
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~
+src/dev/core_trace.cpp:44:15: error: static assertion failed due to requirement '__builtin_offsetof(kernel::dev::Panic_rec, hart) == 56'
+   44 | static_assert(__builtin_offsetof(Panic_rec, hart) == 56);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:44:51: note: expression evaluates to '60 == 56'
+   44 | static_assert(__builtin_offsetof(Panic_rec, hart) == 56);
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~
+src/dev/core_trace.cpp:45:15: error: static assertion failed due to requirement '__builtin_offsetof(kernel::dev::Panic_rec, trap_count) == 64'
+   45 | static_assert(__builtin_offsetof(Panic_rec, trap_count) == 64);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:45:57: note: expression evaluates to '72 == 64'
+   45 | static_assert(__builtin_offsetof(Panic_rec, trap_count) == 64);
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~
+src/dev/core_trace.cpp:46:15: error: static assertion failed due to requirement '__builtin_offsetof(kernel::dev::Panic_rec, trace_seq) == 72'
+   46 | static_assert(__builtin_offsetof(Panic_rec, trace_seq) == 72);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/dev/core_trace.cpp:46:56: note: expression evaluates to '80 == 72'
+   46 | static_assert(__builtin_offsetof(Panic_rec, trace_seq) == 72);
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~
+5 errors generated.
+make: *** [build/dev/core_trace.cpp.o] Error 1

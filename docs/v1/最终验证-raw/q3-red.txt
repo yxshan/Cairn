@@ -1,0 +1,12 @@
+[路径证明] 变异后 Q3 解析到的 event 体：
+  体内出现 kprintf： True
+  体首行： const auto ts = static_cast<u32>(arch::read_time());
+$ python3 tools/trace_check.py   # 注入后
+  -- L3 源码级门禁（四条形状契约）--
+     ok Q1 崩溃路径不碰队列
+     ok Q2 先 emerg_wr 再 console
+     ok Q4 事件记录 4 个 32 位字段
+
+  x L3 门禁未通过：
+     · Q3：event 里调用了 kprintf（记录必须是纯数值，字符串只放宿主侧）
+EXIT=1

@@ -1,0 +1,9 @@
+  -- emerg_wr 分帧流：build/trace.out（740680 字节）--
+     帧 37034 条；帧外字节 0 字节（一帧不差）
+     第一帧原始字节：4341525401000000010000000100000070940500
+  -- 事件（最后 5 条，最旧的在前）--
+     slot=37029 id=2  Switch  a=0x1        b=0x2        ts_lo=0x04663466
+     slot=37030 id=2  Switch  a=0x2        b=0x3        ts_lo=0x04663768
+     slot=37031 id=2  Switch  a=0x1        b=0x2        ts_lo=0x04668600
+     slot=37032 id=2  Switch  a=0x2        b=0x3        ts_lo=0x0467ed38
+     slot=37033 id=2  Switch  a=0x1        b=0x2        ts_lo=0x04732496
