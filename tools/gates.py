@@ -96,6 +96,60 @@ def check_tags() -> list[str]:
     return failures
 
 
+# 构建脚本与工具：它们不是 C/C++，注释符号是 `#`（Makefile/.py/.sh）或 `/* */`（.ld）。
+# 这些文件原先【完全在门禁之外】：注释整改中实测出 96 处违规，门禁却一路绿。
+BUILD_SCRIPT_FILES = ("Makefile", "linker.ld", "user/user.ld")
+BUILD_SCRIPT_DIRS = ("tools",)
+BUILD_SCRIPT_SUFFIXES = (".py", ".sh")
+
+
+def build_script_paths():
+    for name in BUILD_SCRIPT_FILES:
+        p = ROOT / name
+        if p.exists():
+            yield p
+    for d in BUILD_SCRIPT_DIRS:
+        for p in sorted((ROOT / d).rglob("*")):
+            if p.suffix in BUILD_SCRIPT_SUFFIXES and "__pycache__" not in p.as_posix():
+                yield p
+
+
+def build_script_comment_lines(path):
+    """按类型取注释行：Makefile/.py/.sh 用 `#`；.ld 用 `/* */`/`//`。
+    ★ errors="replace"：仓库里混着被跟踪的 .pyc，严格解码会让这个函数崩掉（t13 实测）。"""
+    out = []
+    is_hash = path.name == "Makefile" or path.suffix in (".py", ".sh")
+    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
+        t = line.strip()
+        if is_hash:
+            if t.startswith("#"):
+                out.append(t)
+        elif t.startswith("/*") or t.startswith("*") or t.startswith("//"):
+            out.append(t)
+    return out
+
+
+def check_build_scripts() -> list[str]:
+    """构建脚本也要过 B1–B4 与标签白名单（不要求 /** */ 模块头 —— 它们不是 C）。"""
+    failures: list[str] = []
+    for p in build_script_paths():
+        rel = p.relative_to(ROOT).as_posix()
+        for i, s in enumerate(build_script_comment_lines(p), 1):
+            body = s[3:] if s.startswith("/**") else s
+            if body.endswith("*/"):
+                body = body[:-2]
+            if "**" in body:
+                failures.append(f"S4.9：{rel} 注释里有 Markdown 粗体（B1）")
+            if "★" in s or "→" in s or "⇒" in s:
+                failures.append(f"S4.9：{rel} 注释里有 ★ / → / ⇒（B2/B3）")
+            if CODE_RE.search(s) and "参见" not in s and "@see" not in s:
+                failures.append(f"S4.9：{rel} 注释里有未解释的内部编号（B4）：{s[:50]}")
+            for tag in TAG_RE.findall(s):
+                if tag not in KNOWN_TAGS:
+                    failures.append(f"S4.9.4b：{rel} 用了未知标签 @{tag}")
+    return failures
+
+
 def check_module_headers() -> list[str]:
     """每个源文件的第一段块注释必须是模块头，且含 @brief（要求文档 §二.1 / S4.9.2）。
 
@@ -312,6 +366,7 @@ def main() -> int:
     cmt_fail, c1, c23, c4 = check_comments()
     cmt_fail.extend(check_tags())
     cmt_fail.extend(check_module_headers())
+    cmt_fail.extend(check_build_scripts())
     if cmt_fail:
         failures.extend(cmt_fail)
     else:
