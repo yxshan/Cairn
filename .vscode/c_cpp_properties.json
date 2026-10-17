@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "kernel-riscv64",
-      "compilerPath": "/usr/bin/clang++",
+      "compilerPath": "/opt/homebrew/opt/llvm/bin/clang++",
       "compilerArgs": [
         "--target=riscv64-unknown-elf",
         "-march=rv64gc",
@@ -27,6 +27,7 @@
       "cppStandard": "c++20",
       "intelliSenseMode": "clang-x64",
       "_comment": [
+        "compilerPath 必须是 Homebrew 的 LLVM：Apple Clang 不支持 --target=riscv64-unknown-elf，用它会让 IntelliSense 满屏错。",
         "旗标取自 Makefile 的 ARCHFLAGS / CXXFLAGS（TARGET=riscv64-unknown-elf，RAM_MB=512，FAST=0）。",
         "故意省略两项：",
         "  -nostdinc++：省掉它，test/l1 的宿主测试才能正常解析（内核代码本身不依赖标准库头）。",
