@@ -1,8 +1,21 @@
-# v1 内核 —— M0 构建
+# 构建入口：把 src/ 与 user/ 编成可引导镜像，并提供测试与门禁的快捷目标。
 #
-# 工具链（ADR-0008/0009，标准 S4.8）：
-#   编译：Homebrew LLVM（Apple clang 无法生成 riscv64）
-#   链接：已装的 GNU riscv64-elf-ld（ld.lld 在本机 macOS 14 不可得）
+# @brief v1 内核的构建入口（M0 里程碑的构建脚本）。
+#
+# @resp   编译并链接内核与用户程序，产出 build/kernel.bin；
+#         生成 initramfs 归档与 virtio 磁盘镜像；
+#         提供 run / test / checks / gates / gate-audit 这些快捷目标，
+#         并把「内存大小」这一个量同时喂给编译器与 QEMU。
+# @nonresp 不实现任何门禁规则本身 —— 规则在 tools/gates.py 与 tools/gate_audit.py 里，
+#         本文件只负责调用；也不决定测试判据，判据就是 test-l2 配方里那一串 grep。
+# @onfail 编译或链接失败时由编译器与链接器的退出码终止 make（不产出半成品镜像）；
+#         测试目标的失败由配方里的 grep 判据累积成非零退出码，本文件不做重试。
+#
+# @note 工具链：编译用 Homebrew LLVM（Apple clang 无法生成 riscv64）；
+#       链接用已装的 GNU riscv64-elf-ld（ld.lld 在本机 macOS 14 不可得）。
+# @see ADR-0008
+# @see ADR-0009
+# @see S4.8
 
 LLVM_DIR := /opt/homebrew/opt/llvm/bin
 CXX      := $(LLVM_DIR)/clang++
@@ -14,10 +27,11 @@ OBJDUMP  := riscv64-elf-objdump
 TARGET    := riscv64-unknown-elf
 ARCHFLAGS := --target=$(TARGET) -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax
 
-# S4.1 的旗标集合（逐条对照标准，勿随意增删）
-# 内存大小：**唯一权威来源**。同时喂给 QEMU 的 -m 与编译器的 -DDSH_RAM_MB，
+# 旗标集合：逐条对照标准写成（参见 S4.1），勿随意增删。
+# 内存大小：唯一权威来源。同时喂给 QEMU 的 -m 与编译器的 -DDSH_RAM_MB，
 # 所以"内核以为有多少内存"与"机器真有多少内存"不可能漂移。
-# 512 MiB 是为了满足 S6.4 的 V9 判据（**单个 128 MiB 分配**）—— 128 MiB 的机器装不下。
+# 取 512 MiB 是为了满足验收判据里的「单个 128 MiB 分配」（参见 S6.4 的 V9）：
+# 128 MiB 的机器装不下这一条。
 RAM_MB   := 512
 
 CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
@@ -31,19 +45,20 @@ CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
 ASFLAGS  := $(ARCHFLAGS) -Iinclude -DDSH_RAM_MB=$(RAM_MB)
 LDFLAGS  := -T linker.ld -nostdlib --no-relax -Map build/kernel.map
 
-# L1（宿主）用：纯核心在宿主编译，static_assert 在此求值（F2）
+# L1（宿主）用：纯核心在宿主编译，static_assert 在此求值（参见 F2 的纯粹性判据）
 HOSTCFLAGS := -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -nostdinc++ \
               -Iinclude -Wall -Wextra -Werror -DDSH_RAM_MB=$(RAM_MB)
 
-# L1 的**测试**文件是 **hosted** 的（它们用 <cstdio> 等），而被测的纯核心是 freestanding 的。
-# 两者旗标不同 —— 混成一套会让测试文件找不到标准头（M0-12 实测踩到）。
+# L1 的测试文件是 hosted 的（它们用 <cstdio> 之类），而被测的纯核心是 freestanding 的。
+# 两者旗标必须分开：混成一套会让测试文件找不到标准头（M0-12 实测踩到）。
 HOSTTESTFLAGS := -std=c++20 -Iinclude -Wall -Wextra -Werror -DDSH_RAM_MB=$(RAM_MB)
 
-# 用户程序（V9）：**独立的编译与链接**，产出 raw binary 供 `src/user/blob.S` 内嵌。
-# 它不在 `src/` 下 —— 因为 `tools/gates.py` 扫 `src/`，
-# 而用户态做 `reinterpret_cast` 是正常的（ADR-0015 的禁令管的是内核代码）。
-# `make FAST=1` ⇒ 跳过 `memtest` 的 128 MiB 逐字节测试（那是整个启动最慢的一段）。
-# **只影响迭代速度**：默认 0 = 完整，所以 `make test` 的判据不变。
+# 用户程序（参见 V9 的判据）：独立编译与链接，产出 raw binary 供 `src/user/blob.S` 内嵌。
+# 它们不放在 `src/` 下，因为 `tools/gates.py` 扫 `src/`，
+# 而用户态做 `reinterpret_cast` 是正常的（`reinterpret_cast` 的禁令只管内核代码，
+# 参见 ADR-0015）。
+# `make FAST=1` 会跳过 `memtest` 的 128 MiB 逐字节测试（那是整个启动最慢的一段）。
+# 它只影响迭代速度：默认 0 表示完整，所以 `make test` 的判据不变。
 FAST     ?= 0
 
 
@@ -59,40 +74,40 @@ BIN      := $(BUILD)/kernel.bin
 
 CSRCS    := $(shell find src -name '*.cpp' | sort)
 ASRCS    := $(shell find src -name '*.S'   | sort)
-# ⚠️ 目标名**带源文件扩展名**（`trap.cpp.o` / `trap.S.o`）。
+# 目标名要带源文件扩展名（`trap.cpp.o` / `trap.S.o`）。
 # 不这样做的话 `trap.S` 与 `trap.cpp` 会产出同一个 `trap.o`，
-# 后者静默覆盖前者 —— 表现为"汇编里定义的符号未定义"（M0-8 实测踩到）。
-# 用 `addsuffix` 而**不是** `$(patsubst ...).o` —— 后者在多元素展开时
+# 后者静默覆盖前者，症状是"汇编里定义的符号未定义"（M0-8 实测踩到）。
+# 另外要用 `addsuffix`，不能用 `$(patsubst ...).o`：后者在多元素展开时
 # 只会给最后一个元素加后缀（M0-8 实测踩到的第二个构建坑）。
 OBJS     := $(addsuffix .o,$(patsubst src/%,$(BUILD)/%,$(CSRCS))) \
             $(addsuffix .o,$(patsubst src/%,$(BUILD)/%,$(ASRCS)))
 CORES    := $(shell find src -name 'core_*.cpp' | sort)
 
-# ★ **头文件依赖**：`-MMD -MP` 产出 .d，这里引入。
-# 少了这一步，**改头文件不触发重编译** —— 症状是"改了看不到效果"，
-# 或者更糟：链接到**旧的函数签名**（M0-17 实测踩到）。这也是前面几次
+# 头文件依赖：`-MMD -MP` 产出 .d，这里引入。
+# 少了这一步，改头文件不会触发重编译，症状是"改了看不到效果"，
+# 或者更糟：链接到旧的函数签名（M0-17 实测踩到）。这也是前面几次
 # "陈旧二进制导致追不存在的 bug"的根因之一。
 DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d
 -include $(DEPS)
 
 QEMU     := qemu-system-riscv64
-# V12：块设备走 **virtio-mmio**（04-dev 的 D13：不用 PCIe 主桥）
+# 块设备走 virtio-mmio（参见 V12 与 04-dev 的 D13：不用 PCIe 主桥）
 QEMUFLAGS:= -machine virt -m $(RAM_MB)M -nographic -bios default -kernel $(BIN) \
             -drive if=none,file=$(DISK),format=raw,id=hd0 \
             -device virtio-blk-device,drive=hd0 \
             -global virtio-mmio.force-legacy=false
-# 引导 + 全部 L2 检查实测约 4 秒；V9 起用户程序要做 128 MiB 的**字节级**遍历，
-# 4 秒太贴边（慢机器上会被截断而看起来像断言缺失），放宽到 10。
-# 实测：V0–V9 约 4 秒；V10 起还要再跑一遍用户态（fork + exec + wait），
-# 整体约 50 秒。被截断会表现为"断言缺失"，很难查 —— 所以放宽到 120。
-# QEMU 的**固定等待**（不是性能断言）：跑满这么久再 kill，然后查日志。
-# M0-17 起提到 180 —— 加了信号测试之后整个用户程序超过了原来的 120。
+# 启动时限。这是 QEMU 的固定等待，不是性能断言：跑满这么久再 kill，然后查日志。
+# 数值是历次实测逼出来的：引导加全部 L2 检查约 4 秒；此后用户程序要做 128 MiB 的
+# 字节级遍历，4 秒太贴边（慢机器上会被截断，表现成"断言缺失"），于是放宽到 10。
+# 再往后还要多跑一遍用户态（fork + exec + wait），整体约 50 秒，于是放宽到 120。
+# M0-17 又提到 180：加了信号测试之后整个用户程序超过了原来的 120。
+# 每一次都是同一条教训 —— 被截断的表现是"断言缺失"，很难查，宁可等久一点。
 RUNSECS  := 180
 
-# ★ **必须显式指定默认目标**。
+# 必须显式指定默认目标。
 # `-include $(DEPS)` 把 .d 文件里的规则也读了进来 —— 如果那些规则出现在 `all:` 之前，
-# make 的**默认目标**就会变成 .d 里的第一个目标（.o 文件），于是
-# `make` **报成功却什么都不建**。M0-17 实测踩到：内核镜像压根没生成，
+# make 的默认目标就会变成 .d 里的第一个目标（.o 文件），于是
+# `make` 报成功却什么都不建。M0-17 实测踩到：内核镜像压根没生成，
 # 而我以为构建是好的，对着陈旧二进制追了半天幽灵。
 .DEFAULT_GOAL := all
 
@@ -112,10 +127,10 @@ $(ELF): $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 	@echo "  ✓ 链接完成：$@"
 
-# ⚠️ 分两步、显式用 `$(LD)`：直接让 clang++ 链接会调**宿主的 ld**（Apple 的），
+# 分两步、显式用 `$(LD)`：直接让 clang++ 链接会调宿主的 ld（Apple 那个），
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
-# 用户程序走同一条流水线：编译 → riscv64-elf-ld → 内嵌进内核镜像
-# `chain` 是"同一进程连续 execve 两次"的最小载体（t6 的 trap 栈越界判据）。
+# 用户程序走同一条流水线：先编译，再用 riscv64-elf-ld 链接，最后内嵌进内核镜像。
+# `chain` 是"同一进程连续 execve 两次"的最小载体（参见 t6 的 trap 栈越界判据）。
 USER_PROGS := memtest init echo ls chain fp b3 fault cloexec
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
@@ -125,8 +140,8 @@ $(BUILD)/user_%.o: user/%.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(USERFLAGS) -c $< -o $@
 
-# ★ **FAST 变化时强制重建 `memtest`。**
-# 否则 `.o` 会被当成"最新"，`make`（FAST=0）沿用上次 FAST=1 编出来的二进制 ——
+# FAST 变化时必须强制重建 `memtest`。
+# 否则 `.o` 会被当成"最新"，`make`（FAST=0）沿用上次 FAST=1 编出来的二进制，
 # 于是 `make test` 会静默地用一个跳过 128 MiB 的 memtest 并报错（实测踩到）。
 $(BUILD)/.fast$(FAST):
 	@rm -f $(BUILD)/.fast*
@@ -141,12 +156,12 @@ $(BUILD)/user_rt.o: user/rt.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(USERFLAGS) -c $< -o $@
 
-# `blob.S` 里 `.incbin` 了那个 **ELF** ⇒ 汇编之前它必须先存在。
-# （V10 起不再转成裸二进制：内核用 `vm::load_elf` 按程序头装载。）
+# `blob.S` 里 `.incbin` 的就是那个 ELF，所以汇编之前它必须先存在。
+# （参见 V10：从那时起不再转成裸二进制，内核改用 `vm::load_elf` 按程序头装载。）
 $(BUILD)/user/blob.S.o: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS)))
 
-# ---- initramfs（V11）：CPIO newc 归档 ----
-# 内容来自**同一个**用户程序列表，所以"内核里内嵌的程序"与"initramfs 里的程序"
+# ---- initramfs（参见 V11）：CPIO newc 归档 ----
+# 内容来自同一个用户程序列表，所以"内核里内嵌的程序"与"initramfs 里的程序"
 # 不可能漂移 —— 这一点由下面那条 blob.S 的依赖关系保证。
 INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf \
                    /bin/ls=$(BUILD)/user_ls.elf /bin/chain=$(BUILD)/user_chain.elf \
@@ -155,8 +170,9 @@ INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf
                    /bin/busybox=user/busybox@755 \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt
 
-# ★ `user/busybox` 是 t2 交付的**外部产物**（无 `.elf` 后缀、不会被上面的规则误编译），
-#   所以它必须作为显式依赖出现 —— 否则删掉 build/ 之后 make 不知道要不要重建归档。
+# `user/busybox` 是外部交付的产物（参见 t2 的交付说明）：它没有 `.elf` 后缀、
+# 不会被上面的规则误编译，所以必须作为显式依赖出现 ——
+# 否则删掉 build/ 之后 make 不知道要不要重建归档。
 $(BUILD)/initramfs.cpio: $(addsuffix .elf,$(addprefix $(BUILD)/user_,$(USER_PROGS))) \
                          user/hello.txt user/busybox tools/mkcpio.py
 	@python3 tools/mkcpio.py $@ $(INITRAMFS_ITEMS)
@@ -174,21 +190,21 @@ $(BIN): $(ELF)
 	@printf "  ✓ 裸镜像：%s（%s 字节）\n" "$@" "$$(wc -c < $@ | tr -d ' ')"
 
 ## 启动并显示输出（QEMU 会一直跑，故限时后杀掉）
-# ★ `run` 必须依赖 `$(DISK)`：它是 virtio-blk 的持久盘，`make clean` 会删掉它。
+# `run` 必须依赖 `$(DISK)`：它是 virtio-blk 的持久盘，而 `make clean` 会删掉它。
 # 不依赖的话，`make clean && make run` 会让 QEMU 直接起不来（实测踩到），
-# 而手敲 qemu 命令时更容易踩 —— 表现为"运行了但什么都没有"。
+# 手敲 qemu 命令时更容易踩 —— 表现为"运行了但什么都没有"。
 run: $(BIN) $(DISK)
 	@$(QEMU) $(QEMUFLAGS) > $(BUILD)/run.log 2>&1 & \
 	pid=$$!; sleep $(RUNSECS); kill $$pid 2>/dev/null || true; wait $$pid 2>/dev/null || true; \
 	cat $(BUILD)/run.log
 
-## S6.2：make test == make test-l1 && make test-l2
+## 验收口径（参见 S6.2）：make test 等于 make test-l1 加 make test-l2
 test: test-l1 test-l2
 	@test "$(FAST)" = "0" || { \
 	  echo "  ✗ make test 需要完整构建（FAST=$(FAST) 的 memtest 跳过 128 MiB）"; \
 	  echo "    请先 make clean，再用默认的 FAST=0"; exit 1; }
 
-## L1 hosted：纯核心在宿主编译（F2 的 static_assert 在此求值）+ 运行期格式化测试
+## L1 hosted：纯核心在宿主编译（static_assert 在此求值，参见 F2），再加运行期格式化测试
 test-l1:
 	@echo "=== L1（hosted）==="
 	@for f in $(CORES); do \
@@ -432,7 +448,7 @@ test-l2: $(BIN) $(DISK)
 	echo "  ✓ V14 新增：U 态浮点（ADR-0020 544 B 帧）+ 用户指针校验（P0-6）+ 18 个系统调用语义（/bin/b3）+ 静态 busybox 的 sh -c 真实跑通"; \
 	else echo "  —— 实际输出："; sed -n '/\[m0\]/p' $(BUILD)/run.log; exit 1; fi
 
-## S4.2 二进制体检（标准要求"每次构建强制"）
+## 二进制体检（参见 S4.2）：标准要求每次构建都做
 checks: $(ELF)
 	@echo "=== S4.2 二进制体检（三项均应为 0）==="
 	@cx=$$($(OBJDUMP) -t $(ELF) | grep -c '__cxa_' || true); \
@@ -442,7 +458,7 @@ checks: $(ELF)
 	 if [ "$$cx" != 0 ] || [ "$$eh" != 0 ] || [ "$$un" != 0 ]; then echo "  ✗ 体检未通过"; exit 1; fi; \
 	 echo "  ✓ 体检通过"
 
-## S6.7 门禁（归属：lib 的构建脚本）。实现见 tools/gates.py
+## 门禁（参见 S6.7；归属为 lib 的构建脚本）。实现见 tools/gates.py
 gates:
 	@python3 tools/gates.py
 

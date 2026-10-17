@@ -1,7 +1,18 @@
-/* M0-2：higher-half 链接脚本（ADR-0011）。
+/* 内核的 higher-half 链接脚本（参见 ADR-0011）。
  *
- * VMA 在上半天（内核直映射窗口），LMA 仍是 OpenSBI 跳转的物理地址。
- * 分离二者正是 higher-half 的代价：需要一个 phys 寻址的蹦床（boot.S）。 */
+ * @brief 把内核映像排到上半天的直映射窗口，并钉住各段的对齐与符号。
+ *
+ * @resp   决定 .text / .rodata / .initramfs / .data / .bss 与引导页表、引导栈的
+ *         虚拟地址布局，并给出 __initramfs_start、__bss_start、__stack_top、
+ *         __kernel_end 这些被汇编与 C++ 共同引用的符号。
+ * @nonresp 不分配物理内存、不建页表（引导页表由 boot.S 填，运行期页表由 vm 建）；
+ *         不决定映像大小上限（那是构建与装载侧的判据）。
+ * @onfail 布局自相矛盾时由链接器报错终止构建（例如段重叠、符号重复定义），
+ *         不会产出可引导的镜像。
+ *
+ * @note 虚拟地址在上半天（内核直映射窗口），加载地址仍是 OpenSBI 跳转的物理地址。
+ *       分离二者正是 higher-half 的代价：需要一个按物理地址寻址的蹦床（boot.S）。
+ */
 ENTRY(_start)
 
 DIRECT_BASE = 0xFFFFFFE000000000;
@@ -20,7 +31,7 @@ SECTIONS
         *(.rodata .rodata.*) *(.srodata .srodata.*)
     }
 
-    /* initramfs：内核只把它当**数据**（V11 的只读文件系统镜像）。 */
+    /* initramfs：内核只把它当数据（参见 V11，这是只读文件系统镜像的来源）。 */
     .initramfs : AT(ADDR(.initramfs) - DIRECT_BASE) ALIGN(4) {
         __initramfs_start = .;
         KEEP(*(.initramfs))
