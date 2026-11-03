@@ -21,6 +21,10 @@ inline constexpr u64 Nr_execve = 221;
 inline constexpr u64 Nr_mmap   = 222;
 inline constexpr u64 Nr_wait4  = 260;
 inline constexpr u64 Nr_openat = 56;
+// 本 OS 的扩展（参见 ADR-0024；编号表见 docs/abi/extensions.tsv）。
+// 掩码打包成一个 32 位字：低 16 位 = 专属权利，次 8 位 = 通用位。
+inline constexpr u64 Nr_cap_rights_limit = 1000;
+inline constexpr u64 Nr_cap_rights_get   = 1001;
 inline constexpr u64 Nr_close  = 57;
 inline constexpr u64 Nr_read   = 63;
 inline constexpr u64 Nr_pipe2  = 59;

@@ -153,6 +153,45 @@ struct Iovec { u64 base; u64 len; };
 
 } // namespace
 // @brief 入口：按编号逐个跑判据，全部通过才以 0 退出（失败计数在 `g_fail` 里，非 0 即失败）。
+/* 句柄权利衰减的判据（参见 ADR-0024）：句柄的权利可以被【单调】收窄，而且收窄之后真的生效。
+ * 每条都走 report()，所以任何一条失败都会让 b3 的汇总行变化、退出码非 0。 */
+static void check_cap_rights() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    report("cap: openat 得到 fd", fd >= 3, fd);
+    if (fd < 3) { return; }
+
+    // 读回当前掩码：不假定位的含义，只用"它自己"构造一个必然合法的子集。
+    const i64 m0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
+    report("cap: get 返回非负掩码", m0 >= 0, m0);
+
+    const u64 narrowed = static_cast<u64>(m0) & 1u;      // 只留最低位（File::Read）
+    const i64 r1 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), narrowed);
+    report("cap: 收窄到子集 = 0", r1 == 0, r1);
+
+    const i64 w = usr::sys3(usr::Nr_write, static_cast<u64>(fd),
+                            reinterpret_cast<u64>("x"), 1);
+    report("cap: 收窄后 write < 0", w < 0, w);
+
+    // 放大必须失败，而且【不改状态】—— 这是 ADR-0024 的核心不变式（参见 ADR-0024）。
+    const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd),
+                             static_cast<u64>(m0) | 0xFFFFu);
+    report("cap: 尝试放大 = -EPERM", r2 == -1, r2);
+    const i64 m2 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
+    report("cap: 放大失败后掩码未变", m2 == static_cast<i64>(narrowed), m2);
+
+    // dup 继承【当时】的权利；控制台没有能力对象，两条都要 -EPERM。
+    const i64 dfd = usr::sys1(usr::Nr_dup, static_cast<u64>(fd));
+    const i64 m3 = dfd >= 3 ? usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(dfd)) : -1;
+    report("cap: dup 继承收窄后的掩码", m3 == static_cast<i64>(narrowed), m3);
+    const i64 c = usr::sys1(usr::Nr_cap_rights_get, 1);
+    report("cap: 控制台 fd 无能力 = -EPERM", c == -1, c);
+
+    if (dfd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(dfd)); }
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -500,6 +539,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         if (fd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); }
     }
 // 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
+    check_cap_rights();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);
