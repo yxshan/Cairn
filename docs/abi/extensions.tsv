@@ -1,0 +1,8 @@
+# 本 OS 的扩展 syscall（不属 Linux UAPI）
+# 与 riscv64-syscalls.tsv 分开维护 —— 那张是 tools/gen-syscalls.sh 的生成产物，勿手改。
+# 编号约定：1000+ 为本 OS 扩展段。原因（ADR-0024 §3.2）：
+#   Linux 已用到 469；riscv 的 arch-specific 段是 244+14/+15（244+16=260 撞 wait4）；
+#   446-452 是 Linux 自己的范围外号，借用会被未来实现撞掉。
+编号	名字	状态	说明
+1000	cap_rights_limit	已决定，待实现	把 fd 的能力权利单调收窄到给定掩码（放大 ⇒ -EPERM，不改状态）
+1001	cap_rights_get	已决定，待实现	读回该 fd 当前的能力权利掩码
