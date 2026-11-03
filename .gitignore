@@ -12,3 +12,4 @@ build/
 # Python 字节码缓存（曾被误提交）
 __pycache__/
 *.pyc
+.DS_Store

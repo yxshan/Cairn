@@ -76,6 +76,13 @@ inline constexpr lib::u64 Nr_getppid       = 173;  // __NR_getppid
 inline constexpr lib::u64 Nr_utimensat     = 88;   // __NR_utimensat
 inline constexpr lib::u64 Nr_prlimit64     = 261;  // __NR_prlimit64
 
+// ---- 本 OS 的扩展（参见 ADR-0024；编号表见 docs/abi/extensions.tsv）----
+// 号放 1000+：Linux 的号段已用到 469，而 riscv 的 arch-specific 段只有 244+14/+15
+// （244+16=260 会撞 wait4）。因此借 Linux 的任何一个号，都会在将来撞上它的语义。
+// 注意：掩码打包成一个 32 位字：低 16 位 = 专属权利，次 8 位 = 通用位（与 mask_of 对称）。
+inline constexpr lib::u64 Nr_cap_rights_limit = 1000;  // 本 OS 扩展：单调收窄 fd 的权利
+inline constexpr lib::u64 Nr_cap_rights_get   = 1001;  // 本 OS 扩展：读回 fd 的权利
+
 //  ---- 本轮 第三波：可写目录面 + 页权限 + 线程信号 ----
 // 依据同上一批：`user/busybox` 的静态画像（这六项都有 `li a7,N; ecall` 位点）
 // 加上"让 busybox 自己报缺什么"。

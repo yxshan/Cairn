@@ -94,6 +94,32 @@ bool Space::usable_raw(lib::Slot_id id, Kind k, lib::u16 rights, lib::u8 generic
     return usable(id, k, rights, generic);
 }
 
+/* 运行期收窄（参见 ADR-0024）：授予只能变小。放大与无效编号都返回 false，且不改状态。 */
+bool Space::narrow(lib::Slot_id id, lib::u16 rights_mask, lib::u8 generic_mask) noexcept
+{
+    if (id.index >= Slot_count) { return false; }
+    auto& s = slots_[id.index];
+    if (!s.live || s.gen != id.gen) { return false; }
+
+    // 单调性：请求的位必须全是当前已有的位（即只能收窄，不能引入新位）。
+    // 两次判定都通过之前不写任何字段 —— 否则会出现"权利收窄了、通用位没动"的半成功。
+    if ((rights_mask & static_cast<lib::u16>(~s.rights)) != 0) { return false; }
+    if ((generic_mask & static_cast<lib::u8>(~s.generic)) != 0) { return false; }
+
+    s.rights = rights_mask;
+    s.generic = generic_mask;
+    return true;
+}
+
+lib::Optional<lib::u32> Space::mask_of(lib::Slot_id id) const noexcept
+{
+    if (id.index >= Slot_count) { return lib::Optional<lib::u32>{}; }
+    const auto& s = slots_[id.index];
+    if (!s.live || s.gen != id.gen) { return lib::Optional<lib::u32>{}; }
+    return lib::Optional<lib::u32>{
+        static_cast<lib::u32>(s.rights) | (static_cast<lib::u32>(s.generic) << 16)};
+}
+
 /* 运行期派生：授予逐位相同，不提升。fd 层只有 Slot_id，用不了模板版的 derive。 */
 lib::Optional<lib::Slot_id> Space::duplicate_slot(lib::Slot_id src) noexcept
 {

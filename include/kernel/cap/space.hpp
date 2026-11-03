@@ -197,6 +197,16 @@ public:
     // 授予逐位相同，不提升。
     [[nodiscard]] lib::Optional<lib::Slot_id> duplicate_slot(lib::Slot_id src) noexcept;
 
+    //  运行期【单调收窄】：把该槽位的专属权利与通用位改成给定掩码。
+    // 为什么必须单调：能力系统的一切安全性归根到底是"权利只能变小"（参见 C3 与 ADR-0024）。
+    // 放大一律拒绝，且【不改任何状态】—— 半成功的收窄比失败更糟。
+    // gen 不变：收窄不是重新授予；gen 的职责是"旧编号不能读到已换主的槽位"。
+    [[nodiscard]] bool narrow(lib::Slot_id id, lib::u16 rights_mask, lib::u8 generic_mask) noexcept;
+
+    //  读回一个槽位当前的掩码，打包成一个 32 位字：低 16 位 = 专属权利，次 8 位 = 通用位。
+    // 空 Optional 表示编号无效（越界 / 不活 / 代数不符）。
+    [[nodiscard]] lib::Optional<lib::u32> mask_of(lib::Slot_id id) const noexcept;
+
     //  按内容安装一个槽位 —— 跨进程传递能力必须走这条路：
     // 槽位号只在自己进程的能力空间里有意义，所以消息里带的是内容，不是编号。
     [[nodiscard]] lib::Optional<lib::Slot_id>

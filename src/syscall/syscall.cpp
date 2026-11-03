@@ -2809,6 +2809,35 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
 
+    case Nr_cap_rights_limit: {
+        /* 单调收窄一个 fd 的能力权利（参见 ADR-0024）。掩码打包格式见 syscall.hpp。 */
+        const auto me = proc::current();
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }   // -EBADF
+        // 控制台 fd 没有能力对象（见 fd_has_cap）：EPERM，不假装收窄成功。
+        if (!fd_has_cap(d.value())) { f.x[10] = static_cast<u64>(-1); break; }              // -EPERM
+        const auto packed  = static_cast<lib::u32>(a1);
+        const auto rights  = static_cast<lib::u16>(packed & 0xFFFFu);
+        const auto generic = static_cast<lib::u8>((packed >> 16) & 0xFFu);
+        // 单调性由 narrow 自己保证：放大时返回 false 且不改任何状态。
+        if (!proc::space_of(me).narrow(d.value().cap, rights, generic)) {
+            f.x[10] = static_cast<u64>(-1);                                                 // -EPERM
+            break;
+        }
+        f.x[10] = 0;
+        break;
+    }
+
+    case Nr_cap_rights_get: {
+        const auto me = proc::current();
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }   // -EBADF
+        if (!fd_has_cap(d.value())) { f.x[10] = static_cast<u64>(-1); break; }              // -EPERM
+        const auto m = proc::space_of(me).mask_of(d.value().cap);
+        f.x[10] = m.has_value() ? static_cast<u64>(m.value()) : static_cast<u64>(-1);
+        break;
+    }
+
     case Nr_dup3: {
         /* dup3(oldfd, newfd, flags)：可以覆盖 0/1/2（这就是重定向的实现基础） */
         const auto me = proc::current();
