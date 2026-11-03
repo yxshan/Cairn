@@ -192,6 +192,37 @@ static void check_cap_rights() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
+/* 管道端（Channel 能力）也要能被收窄 —— 只测文件不够。
+ * 这一段同时钉死一个测量陷阱：`pipe2` 写的是 u32[2]，若用 i64[2] 接，
+ * 读到的就是 fd_r | (fd_w << 32)，那个数当然在 fd 表里查不到。 */
+static void check_cap_rights_channel() noexcept
+{
+    u32 p32[2] = { 0, 0 };
+    const i64 p2 = usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p32), 0);
+    report("pipe2 == 0", p2 == 0, p2);
+    if (p2 != 0) { return; }
+    // 原始 fd 号：判据里的"fd 是多少"必须用真实数字，不能推断。
+    es("b3: INFO 管道整流 u32 读法：fd_r = "); en(static_cast<u64>(p32[0]));
+    es("  fd_w = "); en(static_cast<u64>(p32[1])); es("\n");
+    // 同一块内存按 i64 读一次 —— 这就是上一版探针用的读法。
+    const u64 as_i64 = *reinterpret_cast<u64*>(p32);
+    es("b3: INFO 同一块内存按 i64 读 = "); en(as_i64); es("\n");
+    report("cap: u32[0] 是合法 fd (< Max_fds)", p32[0] < 32, static_cast<i64>(p32[0]));
+
+    const i64 m = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(p32[0]));
+    report("cap: 管道端 get 非负", m >= 0, m);
+    const u64 narrowed = static_cast<u64>(m) & 1u;
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(p32[0]), narrowed);
+    report("cap: 管道端收窄 = 0", r == 0, r);
+    const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(p32[0]),
+                             static_cast<u64>(m) | 0xFFFFu);
+    report("cap: 管道端放大 = -EPERM", r2 == -1, r2);
+    const i64 m2 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(p32[0]));
+    report("cap: 管道端掩码未变", m2 == static_cast<i64>(narrowed), m2);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[1]));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -540,6 +571,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     }
 // 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
     check_cap_rights();
+    check_cap_rights_channel();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);
