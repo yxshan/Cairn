@@ -781,6 +781,19 @@ tools/gen-syscalls.sh   →   docs/abi/riscv64-syscalls.tsv   （纳入版本控
 | `chmod` / `chown` / `seteuid` 等改变身份的调用 | 能力模型中没有原生对应物 → **`EPERM`**（"这个模型里没有对应权力"比"未实现"更诚实）。`st_mode` 的合成规则见附录 D.2 |
 | `mprotect` | 权利基线归 `AddressSpace` 对象；**不得放大**（附录 D.2 冲突 2） |
 
+#### S5.3.1 本 OS 扩展的 syscall（ADR-0024）
+
+以下两条**不属于 Linux UAPI**，编号放在 **1000+** 的扩展段，维护在
+[`docs/abi/extensions.tsv`](abi/extensions.tsv)（与 `riscv64-syscalls.tsv` 分开 —— 那张是生成产物）。
+
+| 号 | 名字 | 签名 | 语义 |
+|---|---|---|---|
+| **1000** | `cap_rights_limit` | `(fd, packed)` | 把该 fd 的能力权利**单调收窄**到 `packed`（低 16 位专属权利 / 次 8 位通用位）。**放大 ⇒ `-EPERM` 且不改任何状态**；控制台 fd 无能力对象 ⇒ `-EPERM` |
+| **1001** | `cap_rights_get` | `(fd)` | 读回该 fd 当前的权利掩码（同一打包格式）；`-EBADF` / `-EPERM` 同上 |
+
+**为什么不在 244+**：riscv 的 arch-specific 段只有 `244+14`/`244+15`，`244+16 = 260` 会撞 `wait4`；
+借 Linux 自己的范围外号（446–452）则会在 Linux 实现它们时撞语义。
+
 ### S5.4 路径与 fd 的语义
 
 | 概念 | 语义 |
