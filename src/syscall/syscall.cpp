@@ -2168,6 +2168,14 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
             f.x[10] = static_cast<u64>(-24); break;                              // -EMFILE
         }
 
+        /* user_ok 必须在【分配任何资源之前】：放到 fd_set 之后的话，指针一非法就回 -EFAULT，
+         * 而两个 fd 与两个通道端已经装上表了 —— 调用方连号都不知道，泄漏无从回收。
+         * 只修顺序：copy_to_user 是 void，它没有失败通道（见下面的说明）。
+         * （参见 docs/v1/调研-管道端能力.md） */
+        if (!vm::user_ok(a0, sizeof(lib::u32) * 2, true)) {
+            f.x[10] = static_cast<u64>(-14); break;                  // -EFAULT
+        }
+
         const auto ends = ipc::create_pipe(proc::space_of(me));
         if (!ends.has_value()) { f.x[10] = static_cast<u64>(channel_full_errno("pipe2")); break; }
 
@@ -2183,7 +2191,9 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         proc::fd_set(me, fd_w, dw);
 
         const lib::u32 pair[2] = { static_cast<lib::u32>(fd_r), static_cast<lib::u32>(fd_w) };
-        if (!vm::user_ok(a0, sizeof(pair), true)) { f.x[10] = static_cast<u64>(-14); break; }
+        /* copy_to_user 是 void —— 它没有失败通道，这是有意的：
+         * 上面那条 user_ok 已经把【整段】范围验过，所以这里不可能 fault。
+         * 因此不要给这里加返回值检查（加了只能得到假的分支）。 */
         arch::copy_to_user(a0, pair, sizeof(pair));
         f.x[10] = 0;
         break;
@@ -2191,6 +2201,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     case Nr_socketpair: {
         /* socketpair(domain, type, protocol, sv[2]) —— v1 忽略前三个参数 */
         const auto me = proc::current();
+        // 同 pipe2：校验必须在分配之前（参见 docs/v1/调研-管道端能力.md）。
+        if (!vm::user_ok(a3, sizeof(lib::u32) * 2, true)) {
+            f.x[10] = static_cast<u64>(-14); break;                  // -EFAULT
+        }
+
         const auto ends = ipc::create_socketpair(proc::space_of(me));
         if (!ends.has_value()) {
             f.x[10] = static_cast<u64>(channel_full_errno("socketpair")); break;
@@ -2214,7 +2229,9 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         proc::fd_set(me, fd_b, db);
 
         const lib::u32 sv[2] = { static_cast<lib::u32>(fd_a), static_cast<lib::u32>(fd_b) };
-        if (!vm::user_ok(a3, sizeof(sv), true)) { f.x[10] = static_cast<u64>(-14); break; }
+        /* copy_to_user 是 void —— 它没有失败通道，这是有意的：
+         * 上面那条 user_ok 已经把【整段】范围验过，所以这里不可能 fault。
+         * 因此不要给这里加返回值检查（加了只能得到假的分支）。 */
         arch::copy_to_user(a3, sv, sizeof(sv));
         f.x[10] = 0;
         break;
