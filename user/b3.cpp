@@ -223,6 +223,64 @@ static void check_cap_rights_channel() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[1]));
 }
 
+/* 目录 fd 也要能被收窄 —— Dir 是路径遍历的授权依据（参见 ADR-0014），
+ * 收窄目录才是"把它交给不可信代码、而它只能看我允许的那一层"的落点。
+ * 旗标 0x10000 = O_DIRECTORY，取值见 src/syscall/syscall.cpp 的 kO_DIRECTORY。 */
+static void check_cap_rights_dir() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/"), 0x10000, 0);
+    report("cap: 打开目录得到 fd", fd >= 3, fd);
+    if (fd < 3) { return; }
+
+    const i64 m = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
+    report("cap: 目录 fd get 非负", m >= 0, m);
+
+    const u64 narrowed = static_cast<u64>(m) & 1u;
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), narrowed);
+    report("cap: 目录收窄 = 0", r == 0, r);
+
+    const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd),
+                             static_cast<u64>(m) | 0xFFFFu);
+    report("cap: 目录放大 = -EPERM", r2 == -1, r2);
+
+    const i64 m2 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
+    report("cap: 目录掩码未变", m2 == static_cast<i64>(narrowed), m2);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+}
+
+/* 收窄到【0 权利】之后，每一个 fd 操作都必须失败 —— 否则收窄就是可以被绕过的。
+ * read 是对照：它已被证明会查（收窄到只剩 Read 时 write 回 -EACCES）。 */
+static void check_cap_enforcement() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    if (fd < 3) { report("enforce: openat 得到 fd", false, fd); return; }
+    // 正对照：还没收窄时，lseek 与 fstat 必须【成功】。
+    // 只证明"收窄后失败"是不够的 —— 那把 lseek 整个弄坏也能过。
+    char pre[128] = { 0 };
+    const i64 sk0 = usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 0);
+    report("enforce: 未收窄时 lseek >= 0", sk0 >= 0, sk0);
+    const i64 fs0 = usr::sys2(usr::Nr_fstat, static_cast<u64>(fd), reinterpret_cast<u64>(pre));
+    report("enforce: 未收窄时 fstat = 0", fs0 == 0, fs0);
+
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), 0);
+    if (r != 0) { report("enforce: 收窄到 0 = 0", false, r); (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); return; }
+    report("enforce: 收窄到 0 = 0", true, r);
+
+    char buf[128] = { 0 };
+    const i64 rd = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                             reinterpret_cast<u64>(buf), 1);
+    report("enforce: 0 权利后 read < 0", rd < 0, rd);          // 对照：应当失败
+    const i64 sk = usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 0);
+    report("enforce: 0 权利后 lseek < 0", sk < 0, sk);          // Seek 权利已被收走
+    const i64 fs = usr::sys2(usr::Nr_fstat, static_cast<u64>(fd),
+                             reinterpret_cast<u64>(buf));
+    report("enforce: 0 权利后 fstat < 0", fs < 0, fs);          // GetAttr 权利已被收走
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -572,6 +630,8 @@ extern "C" void _start(long argc, char** argv) noexcept
 // 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
     check_cap_rights();
     check_cap_rights_channel();
+    check_cap_enforcement();
+    check_cap_rights_dir();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);

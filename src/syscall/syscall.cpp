@@ -2302,7 +2302,14 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used || d.value().kind != 2) {
             f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
+// 收窄必须在这里生效：sendmsg 一直有这条检查而 recvmsg 没有 —— 复核查出的不对称。
+        // 缺 Recv 说明这个通道 fd 的授权上限里就没有收，那是 -EBADF（这个 fd 不能用于收）。
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
+                                           static_cast<lib::u16>(ipc::Channel::R::Recv),
+                                           lib::GAll.mask)) {
+            f.x[10] = static_cast<u64>(-9); break;                                  // -EBADF
         }
+                }
         const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
         if (!r.has_value()) { f.x[10] = static_cast<u64>(-11); break; }      // -EAGAIN
 
@@ -2948,6 +2955,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         if (d.value().kind == 2 || d.value().kind == 3 || d.value().kind == 4) {
             f.x[10] = static_cast<u64>(-29); break;                                  // -ESPIPE
         }
+        // 收窄必须在这里生效：Seek 是文件的专属权利（参见 ADR-0024）。
+        // 能走到这里的 kind 必然是文件 —— 上面已把通道、目录、控制台挡成 ESPIPE。
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                           static_cast<lib::u16>(fs::File_obj::R::Seek),
+                                           lib::GAll.mask)) {
+            f.x[10] = static_cast<u64>(-13); break;                                  // -EACCES
+        }
         const auto sz = fs::size_of(d.value().object);
         const lib::u64 size = sz.has_value() ? sz.value() : 0;
         const auto off = static_cast<lib::i64>(a1);                                  // 有符号
@@ -2986,6 +3000,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto d = proc::fd_get(me, a0);
         if (d.has_value() && d.value().used) {
             if (d.value().kind == 1) {                               // 文件
+                // GetAttr 同理：收窄到 0 之后 fstat 不该再成功（参见 ADR-0024）。
+                // 只对文件生效：目录与控制台没有 GetAttr 权利，加在这里会误伤 ls。
+                if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                                   static_cast<lib::u16>(fs::File_obj::R::GetAttr),
+                                                   lib::GAll.mask)) {
+                    f.x[10] = static_cast<u64>(-13); break;                              // -EACCES
+                }
                 const auto sz = fs::size_of(d.value().object);
                 fill_stat(st, d.value().object, 0o100644u, 1,
                           sz.has_value() ? sz.value() : 0, fs::mtime_of(d.value().object));
