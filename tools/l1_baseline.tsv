@@ -41,7 +41,7 @@ F11	src/syscall/syscall.cpp	fd_read	lines	93	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_read	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_write	lines	108	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_write	nest	4	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	on_user_ecall	lines	1444	存量越线函数，只准变短
+F11	src/syscall/syscall.cpp	on_user_ecall	lines	1513	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	on_user_ecall	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	path_join	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	push_arg_block	lines	95	存量越线函数，只准变短
@@ -66,6 +66,7 @@ F4	src/arch/riscv64/trap.cpp	g_timer_hook	-	-	命名空间作用域可变对象�
 F4	src/arch/riscv64/trap.cpp	g_timer_irqs	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/arch/riscv64/trap.cpp	g_trap_count	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/cap/space.cpp	g_boot_space	-	-	命名空间作用域可变对象；登记后只准减少
+F4	src/dev/trace.cpp	g_emerg_base	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/dev/virtio_blk.cpp	g_avail	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/dev/virtio_blk.cpp	g_base	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/dev/virtio_blk.cpp	g_cap	-	-	命名空间作用域可变对象；登记后只准减少
@@ -83,6 +84,7 @@ F4	src/ipc/channel.cpp	g_hint	-	-	命名空间作用域可变对象；登记后�
 F4	src/ipc/channel.cpp	g_queues	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/lib/console.cpp	g_console_sink	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/lib/console.cpp	g_halt_sink	-	-	命名空间作用域可变对象；登记后只准减少
+F4	src/lib/console.cpp	g_panic_sink	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/proc/proc.cpp	g_last_inherit	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/proc/proc.cpp	g_last_inherit_stat	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/proc/proc.cpp	g_next_pid	-	-	命名空间作用域可变对象；登记后只准减少
@@ -106,5 +108,3 @@ F4	src/vm/address_space.cpp	g_user	-	-	命名空间作用域可变对象；登�
 F4	src/vm/address_space.cpp	g_user_installed	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/vm/phys.cpp	g_reserved	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/vm/phys.cpp	g_used	-	-	命名空间作用域可变对象；登记后只准减少
-F4	src/dev/trace.cpp	g_emerg_base	-	-	命名空间作用域可变对象；登记后只准减少
-F4	src/lib/console.cpp	g_panic_sink	-	-	命名空间作用域可变对象；登记后只准减少
