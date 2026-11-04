@@ -281,6 +281,26 @@ static void check_cap_enforcement() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
+/* recvmsg 必须和 sendmsg 一样受权利约束（复核发现的不对称）。
+ * 只做负对照：0 权利必须失败。正对照要构造真实 msghdr + iovec，
+ * 而那些字段偏移只能靠读内核的 rd_le64 调用确认 —— 不猜，留待下一轮。 */
+static void check_recvmsg_rights() noexcept
+{
+    u32 p32[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p32), 0) != 0) {
+        report("recv: pipe2 成功", false, -1);
+        return;
+    }
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(p32[0]), 0);
+    report("recv: 读端收窄到 0 = 0", r == 0, r);
+    u8 mh[56] = { 0 };
+    const i64 rv = usr::sys3(usr::Nr_recvmsg, static_cast<u64>(p32[0]),
+                             reinterpret_cast<u64>(mh), 0);
+    report("recv: 0 权利后 recvmsg < 0", rv < 0, rv);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[1]));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -631,6 +651,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_cap_rights();
     check_cap_rights_channel();
     check_cap_enforcement();
+    check_recvmsg_rights();
     check_cap_rights_dir();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
