@@ -2302,14 +2302,16 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         const auto d = proc::fd_get(me, a0);
         if (!d.has_value() || !d.value().used || d.value().kind != 2) {
             f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
-// 收窄必须在这里生效：sendmsg 一直有这条检查而 recvmsg 没有 —— 复核查出的不对称。
+        }
+        // 收窄必须在这里生效：sendmsg 一直有这条检查而 recvmsg 没有 —— 复核查出的不对称。
         // 缺 Recv 说明这个通道 fd 的授权上限里就没有收，那是 -EBADF（这个 fd 不能用于收）。
+        // 注意位置：必须在【上面那个 if 块之外】。放进块里的话，只有 fd 非法时才跑得到，
+        // 对合法 fd 永远不生效 —— 我第一版就是这么写错的（判据只断言 "< 0" 也没发现）。
         if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
                                            static_cast<lib::u16>(ipc::Channel::R::Recv),
                                            lib::GAll.mask)) {
             f.x[10] = static_cast<u64>(-9); break;                                  // -EBADF
         }
-                }
         const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
         if (!r.has_value()) { f.x[10] = static_cast<u64>(-11); break; }      // -EAGAIN
 

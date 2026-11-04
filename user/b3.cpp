@@ -296,7 +296,7 @@ static void check_recvmsg_rights() noexcept
     u8 mh[56] = { 0 };
     const i64 rv = usr::sys3(usr::Nr_recvmsg, static_cast<u64>(p32[0]),
                              reinterpret_cast<u64>(mh), 0);
-    report("recv: 0 权利后 recvmsg < 0", rv < 0, rv);
+    report("recv: 0 权利后 recvmsg = -EBADF", rv == -9, rv);   // 必须 -9：-11 是"没数据"，不是"权利被拒"
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[0]));
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[1]));
 }
