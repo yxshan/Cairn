@@ -3337,6 +3337,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
 
+    //  ---- `Deny` 表（06-entry §3 的三态：Route / Deny / Unknown）----
+    // `-EPERM` 而不是 `ENOSYS`：这些调用永远不会在本内核里成立，
+    // 把它们混进 `ENOSYS` 统计会掩盖真缺口，也会让 busybox 走错分支
+    // （"系统调用不存在" vs "权限不允许"）。
     case 53:   // fchmodat
     case 54:   // fchownat
     case 55:   // fchown
