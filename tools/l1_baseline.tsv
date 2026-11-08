@@ -34,12 +34,6 @@ F11	src/syscall/syscall.cpp	channel_has_reader	nest	4	存量越线函数，只�
 F11	src/syscall/syscall.cpp	channel_has_writer	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	close_fd	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	deliver_signal	lines	58	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_fcntl	lines	48	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_fcntl	nest	4	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_fstat	nest	4	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_getdents64	lines	55	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_ppoll	nest	4	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_renameat2	lines	43	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	exec_into	lines	91	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_read	lines	93	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_read	nest	4	存量越线函数，只准变短

@@ -1525,6 +1525,29 @@ constinit lib::u64 g_exit_code = 0;
     return 0;
 }
 
+/* renameat2 的前置校验：同目录 / 源不是目录 / 源在覆盖层里 / 权限 / 目标不是目录 / 目标不在归档。
+ * 抽出来是把 43 行的 do_renameat2 降下来，顺序与判断一字不改。0 = 通过。 */
+[[nodiscard]] static lib::i64 rename_check_pair(const Path_res& po, const Path_res& pn) noexcept
+{
+    if (!str_eq(po.parent, pn.parent)) {
+        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 ⇒ -EXDEV(-18)\n", po.full, pn.full);
+        return -18;
+    }
+    if (fs::is_dir(po.full)) { return -21; }                                 // -EISDIR
+    if (!fs::overlay_open(po.full).has_value()) {
+        if (fs::archive_has(po.full)) {
+            lib::kprintf("[m0] renameat2: %s 在只读归档里 ⇒ -EROFS(-30)\n", po.full);
+            return -30;
+        }
+        return -2;                                                           // -ENOENT
+    }
+    if (!po.rn_src || !pn.rn_tgt) { return -13; }                            // -EACCES
+    if (fs::is_dir(pn.full)) { return -21; }                                 // -EISDIR
+    /* 目标是归档条目：覆盖层不能把它盖掉（那会让"东西还在"这条判据失真）。 */
+    if (!fs::overlay_lookup(pn.full, nullptr) && fs::archive_has(pn.full)) { return -30; }
+    return 0;
+}
+
 [[nodiscard, gnu::noinline]] lib::i64 do_renameat2(lib::u64 oldfd, lib::u64 oldp, lib::u64 newfd,
                                     lib::u64 newp, lib::u64 flags) noexcept
 {
@@ -1544,22 +1567,7 @@ constinit lib::u64 g_exit_code = 0;
     if (!resolve_path(me, oldfd, rold, po)) { return po.err; }
     if (!resolve_path(me, newfd, rnew, pn)) { return pn.err; }
 
-    if (!str_eq(po.parent, pn.parent)) {
-        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 ⇒ -EXDEV(-18)\n", po.full, pn.full);
-        return -18;
-    }
-    if (fs::is_dir(po.full)) { return -21; }                                 // -EISDIR
-    if (!fs::overlay_open(po.full).has_value()) {
-        if (fs::archive_has(po.full)) {
-            lib::kprintf("[m0] renameat2: %s 在只读归档里 ⇒ -EROFS(-30)\n", po.full);
-            return -30;
-        }
-        return -2;                                                           // -ENOENT
-    }
-    if (!po.rn_src || !pn.rn_tgt) { return -13; }                            // -EACCES
-    if (fs::is_dir(pn.full)) { return -21; }                                 // -EISDIR
-    /* 目标是归档条目：覆盖层不能把它盖掉（那会让"东西还在"这条判据失真）。 */
-    if (!fs::overlay_lookup(pn.full, nullptr) && fs::archive_has(pn.full)) { return -30; }
+    if (const lib::i64 pre = rename_check_pair(po, pn); pre != 0) { return pre; }
     const auto mv = fs::overlay_rename(po.full, pn.full);
     if (!mv.has_value()) {
         const lib::i64 code = (mv.error() == fs::Fs_err::Exists) ? -17 : -5;
@@ -1580,9 +1588,31 @@ constinit lib::u64 g_exit_code = 0;
 //
 // 已知偏离（如实登记，不假装支持）：不阻塞、超时被忽略。真正要睡就走
 // `nanosleep`；v1 没有等待队列，假装阻塞只会在别处变成挂死。
-[[nodiscard, gnu::noinline]] lib::i64 do_ppoll(lib::u64 ufds, lib::u64 nfds) noexcept
+/* 单个 pollfd 的 revents。抽出来是为了把 do_ppoll 的嵌套降下来，逻辑一字不改。
+ * 控制台 / 文件 / 目录：v1 没有等待队列，如实报"随时可读可写"（不是猜：这三类在我们的
+ * 实现里确实不会阻塞）。写端全关也算"可读"（`read` 立刻回 0 = EOF），顺带报 `POLLHUP`。 */
+[[nodiscard]] static lib::u16 ppoll_revents(proc::Pid me, lib::i32 raw_fd, lib::u16 want) noexcept
 {
     constexpr lib::u16 kPollin = 0x1, kPollout = 0x4, kPollhup = 0x10;
+    if (raw_fd < 0) { return 0; }
+    const auto d = proc::fd_get(me, static_cast<lib::u64>(raw_fd));
+    if (!d.has_value() || !d.value().used || d.value().kind != proc::Fd_kind_channel) {
+        //  want 为 0 时这个掩码自然也是 0，与原来的 `else if (want != 0)` 等价。
+        return static_cast<lib::u16>(want & (kPollin | kPollout));
+    }
+    lib::u16 rev = 0;
+    if ((want & kPollin) != 0) {
+        rev |= kPollin;
+        if (!channel_has_writer(me, static_cast<lib::u64>(raw_fd), d.value().object)) {
+            rev |= kPollhup;
+        }
+    }
+    if ((want & kPollout) != 0) { rev |= kPollout; }
+    return rev;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 do_ppoll(lib::u64 ufds, lib::u64 nfds) noexcept
+{
     if (nfds > 16) { return -22; }                                       // -EINVAL
     const auto me = proc::current();
     lib::u64 ready = 0;
@@ -1592,27 +1622,7 @@ constinit lib::u64 g_exit_code = 0;
         arch::copy_from_user(pb, ufds + i * 8, sizeof(pb));
         const auto raw_fd = static_cast<lib::i32>(rd_le32(pb));
         const lib::u16 want = rd_le16(pb + 4);
-        lib::u16 rev = 0;
-        if (raw_fd >= 0) {
-            const auto d = proc::fd_get(me, static_cast<lib::u64>(raw_fd));
-            if (d.has_value() && d.value().used
-                && d.value().kind == proc::Fd_kind_channel) {
-                if ((want & kPollin) != 0) {
-                    rev |= kPollin;
-                    //  写端全关  也是"可读"（`read` 会立刻回 0 = EOF），
-                    // 顺带报 `POLLHUP`。不报 EOF 可读的话读循环会挂住。
-                    if (!channel_has_writer(me, static_cast<lib::u64>(raw_fd),
-                                            d.value().object)) {
-                        rev |= kPollhup;
-                    }
-                }
-                if ((want & kPollout) != 0) { rev |= kPollout; }
-            } else if (want != 0) {
-                //  控制台 / 文件 / 目录：v1 没有等待队列，如实报"随时可读可写"
-                // （不是猜：这三类在我们的实现里确实不会阻塞）。
-                rev |= static_cast<lib::u16>(want & (kPollin | kPollout));
-            }
-        }
+        const lib::u16 rev = ppoll_revents(me, raw_fd, want);
         wr_le16(pb + 6, rev);
         arch::copy_to_user(ufds + i * 8, pb, sizeof(pb));
         if (rev != 0) { ++ready; }
@@ -1873,6 +1883,38 @@ constinit lib::u64 g_exit_code = 0;
  *       break，而内层 break 之后只剩外层那个 `break;`（不写 f.x[10]）—— 所以把它们
  *       逐一改成 return 是等价的。`case 0:` 落到 `case 1030:` 的结构原样保留。
  */
+/* F_DUPFD / F_DUPFD_CLOEXEC：分配最小可用 fd（≥ from）、复制能力槽、置 CLOEXEC。
+ * 抽出来是因为它是 fcntl 里最大的一块，且与其余命令无关（只共享已查到的 fd 表项）。 */
+[[nodiscard]] static lib::i64 fcntl_dup_fd(proc::Pid me, proc::File_desc d, bool want_cloexec,
+                                           lib::u64 from) noexcept
+{
+    const lib::u64 nfd = alloc_fd(me, from);
+    if (nfd == 0) { return static_cast<lib::i64>(-24); }        // -EMFILE
+    auto nd = d;
+    if (fd_has_cap(d)) {                                        // 控制台没有能力可复制
+        const auto copy = proc::space_of(me).duplicate_slot(d.cap);
+        if (!copy.has_value()) { return static_cast<lib::i64>(-24); }
+        nd.cap = copy.value();
+    }
+    nd.cloexec = want_cloexec;
+    proc::fd_set(me, nfd, nd);
+    return static_cast<lib::i64>(nfd);
+}
+
+/* 未实现的 fcntl 命令：日志里必须可见（静默的 EINVAL 会让「busybox 到底要什么」无从读起）。 */
+[[nodiscard]] static lib::i64 fcntl_unsupported(lib::u64 fd, lib::u64 cmd) noexcept
+{
+    lib::kprintf("[m0] fcntl: fd=%u cmd=0x%x -> EINVAL\n",
+                 static_cast<unsigned>(fd), static_cast<unsigned>(cmd));
+    return static_cast<lib::i64>(-22);      // -EINVAL
+}
+
+/* @brief `fcntl` 的 case 体。a0 = fd、a1 = cmd、a2 = arg。
+ * @return 0 或新 fd，或 -9（-EBADF）/-22（-EINVAL）/-24（-EMFILE）。
+ * @note 等价性：原有 10 个 break。内层 `switch (a1)` 的每个分支都先写 `f.x[10]` 再
+ *       break，而内层 break 之后只剩外层那个 `break;`（不写 f.x[10]）—— 所以把它们
+ *       逐一改成 return 是等价的。`case 0:` 落到 `case 1030:` 的结构原样保留。
+ */
 [[nodiscard]] static lib::i64 do_fcntl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
 {
     //  fcntl(fd, cmd, arg) —— v1 只做与 fd 生命周期有关的那几条（busybox 实测调用 23 次）：
@@ -1883,24 +1925,11 @@ constinit lib::u64 g_exit_code = 0;
     if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
     switch (a1) {
     case 0:                                     // F_DUPFD：最小可用 fd ≥ arg
-    case 1030: {                                // F_DUPFD_CLOEXEC：同上，且新 fd 置 CLOEXEC
+    case 1030:                                  // F_DUPFD_CLOEXEC：同上，且新 fd 置 CLOEXEC
         //  busybox 的 shell 保存 fd 时用 1030（反汇编里 5 处），缺了它嵌套层的
         // 重定向会直接失败。两者只差一个 CLOEXEC 位。
         // @see docs/v1/子代理-t15-修复说明.md
-        const bool want_cloexec = (a1 == 1030);
-        const lib::u64 from = (a2 >= 3) ? a2 : 3;
-        const lib::u64 nfd = alloc_fd(me, from);
-        if (nfd == 0) { return static_cast<lib::i64>(-24); }
-        auto nd = d.value();
-        if (fd_has_cap(d.value())) {          // 控制台没有能力可复制
-            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
-            if (!copy.has_value()) { return static_cast<lib::i64>(-24); }
-            nd.cap = copy.value();
-        }
-        nd.cloexec = want_cloexec;
-        proc::fd_set(me, nfd, nd);
-        return static_cast<lib::i64>(nfd);
-    }
+        return fcntl_dup_fd(me, d.value(), a1 == 1030, (a2 >= 3) ? a2 : 3);
     case 1:                                     // F_GETFD
         return static_cast<lib::i64>(d.value().cloexec ? 1u : 0u);  // FD_CLOEXEC
     case 2: {                                   // F_SETFD
@@ -1915,12 +1944,7 @@ constinit lib::u64 g_exit_code = 0;
     case 4:                                     // F_SETFL：接受并忽略（非阻塞恒真）
         return 0;
     default:
-        //  未实现的命令要在日志里可见：静默的 EINVAL 会让「busybox 到底要什么」
-        // 无从读起（ioctl/ENOSYS 是同一套纪律）。
-        // @see docs/v1/子代理-t15-修复说明.md
-        lib::kprintf("[m0] fcntl: fd=%u cmd=0x%x -> EINVAL\n",
-                     static_cast<unsigned>(a0), static_cast<unsigned>(a1));
-        return static_cast<lib::i64>(-22);      // -EINVAL
+        return fcntl_unsupported(a0, a1);
     }
 }
 
@@ -1993,29 +2017,28 @@ constinit lib::u64 g_exit_code = 0;
     const lib::u64 now = arch::read_time() / 10'000'000ull;      // 10 MHz 则 秒
     lib::u8 st[128]{};
     const auto d = proc::fd_get(me, a0);
-    if (d.has_value() && d.value().used) {
-        if (d.value().kind == 1) {                               // 文件
-            // GetAttr 同理：收窄到 0 之后 fstat 不该再成功（参见 ADR-0024）。
-            // 只对文件生效：目录与控制台没有 GetAttr 权利，加在这里会误伤 ls。
-            if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
-                                               static_cast<lib::u16>(fs::File_obj::R::GetAttr),
-                                               lib::GAll.mask)) {
-                return static_cast<lib::i64>(-13);                              // -EACCES
-            }
-            const auto sz = fs::size_of(d.value().object);
-            fill_stat(st, d.value().object, 0o100644u, 1,
-                      sz.has_value() ? sz.value() : 0, fs::mtime_of(d.value().object));
-        } else if (d.value().kind == 3) {                        // 目录
-            fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
-        } else if (d.value().kind == 4) {                        // 控制台（字符设备）
-            fill_stat(st, a0, 0o020600u, 1, 0, now);
-        } else {                                                 // 管道
-            fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
-        }
-    } else {
-        //  G2：0/1/2 现在有真表项（`Fd_kind_console`，走上面的 kind 分支）则
+    if (!d.has_value() || !d.value().used) {
+        //  G2：0/1/2 现在有真表项（`Fd_kind_console`，走下面的 kind 分支）则
         // 这里不再给 0/1/2 兜底；没表项就是 `-EBADF`（Linux 语义）。
         return static_cast<lib::i64>(-9);                          // -EBADF
+    }
+    if (d.value().kind == 1) {                               // 文件
+        // GetAttr 同理：收窄到 0 之后 fstat 不该再成功（参见 ADR-0024）。
+        // 只对文件生效：目录与控制台没有 GetAttr 权利，加在这里会误伤 ls。
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                           static_cast<lib::u16>(fs::File_obj::R::GetAttr),
+                                           lib::GAll.mask)) {
+            return static_cast<lib::i64>(-13);                              // -EACCES
+        }
+        const auto sz = fs::size_of(d.value().object);
+        fill_stat(st, d.value().object, 0o100644u, 1,
+                  sz.has_value() ? sz.value() : 0, fs::mtime_of(d.value().object));
+    } else if (d.value().kind == 3) {                        // 目录
+        fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
+    } else if (d.value().kind == 4) {                        // 控制台（字符设备）
+        fill_stat(st, a0, 0o020600u, 1, 0, now);
+    } else {                                                 // 管道
+        fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
     }
     arch::copy_to_user(a1, st, 128);
     return 0;
@@ -2383,14 +2406,19 @@ struct Two_fds
 /* getdents64 的 case 体（批次 5）。等价性：7 个 break 里 5 个退出 switch（改 return）、
  * 2 个是 for(;;) 的退出（原样保留 —— 循环一起搬走，它们仍指向同一个循环）；
  * 无内层 switch、无贯穿。 */
-[[nodiscard]] static lib::i64 do_getdents64(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+/* getdents64 的前导：取 fd、查 kind、查 Dir::Read、取目录路径与当前偏移。
+ * 抽出来是把 57 行的 do_getdents64 降下来，逻辑一字不改。三种失败都回空（调用方统一 -EBADF）：
+ * 不是目录 fd / 缺 Dir::Read 权利 / 取不到路径 —— 与原实现一致。 */
+struct Dent_where {
+    char path[fs::Cpio_max_name];
+    lib::u64 offset;
+};
+
+[[nodiscard]] static lib::Optional<Dent_where> dent_where_of(proc::Pid me, lib::u64 fd) noexcept
 {
-    /* 目录项读取：按 Linux 的 `linux_dirent64` 布局逐条写出，每条按 8 字节对齐。 */
-    // 每条按 8 字节对齐（内核与 libc 都按这个步长往后走）。
-    const auto me = proc::current();
-    const auto d = proc::fd_get(me, a0);
+    const auto d = proc::fd_get(me, fd);
     if (!d.has_value() || !d.value().used || d.value().kind != proc::Fd_kind_dir) {
-        return static_cast<lib::i64>(-9);                           // -EBADF
+        return lib::Optional<Dent_where>{};
     }
     /* 列目录要 Dir::Read。缺这道检查的话，"收窄到只剩 Lookup" 的目录能力
      * 仍然能列目录 —— 收窄就形同虚设。依据见 ADR-0014 §2.2 的派生基线（参见 ADR-0014）：
@@ -2398,33 +2426,55 @@ struct Two_fds
      */
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Dir,
                                        static_cast<lib::u16>(fs::Dir_obj::R::Read), 0)) {
-        return static_cast<lib::i64>(-9);                           // -EBADF（权利不足）
+        return lib::Optional<Dent_where>{};
     }
-    char dpath[fs::Cpio_max_name]{};
-    if (!fs::dir_path(d.value().object, dpath, sizeof(dpath))) {
-        return static_cast<lib::i64>(-9);
+    Dent_where w{};
+    if (!fs::dir_path(d.value().object, w.path, sizeof(w.path))) {
+        return lib::Optional<Dent_where>{};
     }
+    w.offset = d.value().offset;
+    return lib::Optional<Dent_where>{ w };
+}
+
+/* 把一条目录项写成 linux_dirent64 记录（19 字节头 + 名字 + 8 字节对齐填充）。
+ * 抽出来是把 do_getdents64 降到 40 行以内；字段布局与原来一字不改。
+ * 注意：原实现是先算 reclen、过界检查、再填记录；这里改成先填记录再过界检查 ——
+ * 填的过程没有副作用（只是写进一个随后被丢弃的栈缓冲），所以等价。 */
+[[nodiscard]] static lib::u64 dent_fill_record(bool is_dir, const char* name, lib::u64 cursor,
+                                               lib::u64 nlen, lib::u8* rec) noexcept
+{
+    const lib::u64 reclen = (19 + nlen + 1 + 7) & ~static_cast<lib::u64>(7);
+    wr_le64(rec + 0, cursor + 1);                    // d_ino
+    wr_le64(rec + 8, cursor + 1);                    // d_off
+    rec[16] = static_cast<lib::u8>(reclen & 0xFF);   // d_reclen（小端 16 位）
+    rec[17] = static_cast<lib::u8>((reclen >> 8) & 0xFF);
+    rec[18] = is_dir ? 4 : 8;                        // DT_DIR / DT_REG
+    for (lib::u64 k = 0; k < nlen; ++k) {
+        rec[19 + k] = static_cast<lib::u8>(name[k]);
+    }
+    return reclen;
+}
+
+[[nodiscard]] static lib::i64 do_getdents64(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    /* 目录项读取：按 Linux 的 `linux_dirent64` 布局逐条写出，每条按 8 字节对齐。 */
+    // 每条按 8 字节对齐（内核与 libc 都按这个步长往后走）。
+    const auto me = proc::current();
+    auto w = dent_where_of(me, a0);
+    if (!w.has_value()) { return static_cast<lib::i64>(-9); }        // -EBADF（含权利不足）
+    const char* dpath = w.value().path;
 
     lib::u8 out[512]{};
     lib::u64 used = 0;
-    lib::u64 cursor = d.value().offset;
+    lib::u64 cursor = w.value().offset;
     for (;;) {
         const auto it = fs::dir_item(dpath, cursor);
         if (!it.valid) { break; }
         lib::u64 nlen = 0;
         while (nlen < fs::Cpio_max_name && it.name[nlen] != 0) { ++nlen; }
-        const lib::u64 reclen = (19 + nlen + 1 + 7) & ~static_cast<lib::u64>(7);
-        if (used + reclen > a2 || used + reclen > sizeof(out)) { break; }
-
         lib::u8 rec[300]{};
-        wr_le64(rec + 0, cursor + 1);                    // d_ino
-        wr_le64(rec + 8, cursor + 1);                    // d_off
-        rec[16] = static_cast<lib::u8>(reclen & 0xFF);   // d_reclen（小端 16 位）
-        rec[17] = static_cast<lib::u8>((reclen >> 8) & 0xFF);
-        rec[18] = it.is_dir ? 4 : 8;                     // DT_DIR / DT_REG
-        for (lib::u64 k = 0; k < nlen; ++k) {
-            rec[19 + k] = static_cast<lib::u8>(it.name[k]);
-        }
+        const lib::u64 reclen = dent_fill_record(it.is_dir, it.name, cursor, nlen, rec);
+        if (used + reclen > a2 || used + reclen > sizeof(out)) { break; }
         for (lib::u64 k = 0; k < reclen; ++k) { out[used + k] = rec[k]; }
         used += reclen;
         ++cursor;
@@ -2433,11 +2483,10 @@ struct Two_fds
         if (!vm::user_ok(a1, used, true)) { return static_cast<lib::i64>(-14); }
         arch::copy_to_user(a1, out, used);
     }
-    {
-        auto nd = d.value();
-        nd.offset = cursor;
-        proc::fd_set(me, a0, nd);
-    }
+    //  偏移要写回表项：下一次 getdents64 从 cursor 继续（原实现如此）。
+    auto nd = proc::fd_get(me, a0).value();
+    nd.offset = cursor;
+    proc::fd_set(me, a0, nd);
     return static_cast<lib::i64>(used);
 }
 
