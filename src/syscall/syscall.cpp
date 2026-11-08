@@ -2016,6 +2016,176 @@ constinit lib::u64 g_exit_code = 0;
     return 0;
 }
 
+
+/* @brief 从分发表搬出的 Nr_nanosleep case 体（只搬不改：判断 / errno / 顺序 / 日志文本一字未动）。
+ * @note 等价性：原 case 里所有 break 都是 switch 退出 —— 无循环内 break、无内层 switch、
+ *       无贯穿（fallthrough），因此逐一改成 return 与原语义等价。 */
+[[nodiscard]] static lib::i64 do_nanosleep(lib::u64 a0, lib::u64 a1) noexcept
+{
+    // `busybox sleep 1` 曾以 exit 0 结束却根本没睡（`nanosleep` 回了 ENOSYS）。
+    // 这不是"范围外就可以不管"：`sleep` 被用作门禁或节拍时会静默假通过。
+    // v1 的实现是"让出 + 看 `time` CSR"（10 MHz）：它真的等到墙上时间过去，
+    // 而且 `sched::yield()` 让时钟中断与别的进程照常跑（不是忙等独占 hart）。
+    if (a0 == 0 || !vm::user_ok(a0, 16, false)) { return -14; }
+    lib::u8 ts[16]{};
+    arch::copy_from_user(ts, a0, sizeof(ts));
+    const lib::u64 sec  = rd_le64(ts + 0);
+    const lib::u64 nsec = rd_le64(ts + 8);
+    /* 上限 1 小时 + nsec 合法域检查：挡住"回绕成 584 年"的输入 */
+    if (nsec >= 1'000'000'000ull || sec > 3600ull) { return -22; }
+    const lib::u64 ticks = sec * 10'000'000ull + nsec / 100ull;     // 10 MHz 则 100 ns/tick
+    const lib::u64 until = arch::read_time() + ticks;
+    while (arch::read_time() < until) { sched::yield(); }
+    //  没睡满也回 0？——不：v1 不用信号打断睡眠，所以走到这里就是睡满了。
+    // `rem`（a1）只在被信号打断时才有意义，这里显式清零。
+    if (a1 != 0 && vm::user_ok(a1, 16, true)) {
+        const lib::u8 z[16]{};
+        arch::copy_to_user(a1, z, sizeof(z));
+    }
+    return static_cast<lib::i64>(0);
+}
+
+/* @brief 从分发表搬出的 Nr_clock_gettime case 体（只搬不改：判断 / errno / 顺序 / 日志文本一字未动）。
+ * @note 等价性：原 case 里所有 break 都是 switch 退出 —— 无循环内 break、无内层 switch、
+ *       无贯穿（fallthrough），因此逐一改成 return 与原语义等价。 */
+[[nodiscard]] static lib::i64 do_clock_gettime(lib::u64 a0, lib::u64 a1) noexcept
+{
+    //  A7：没有 RTC，所以只有一个时间源 —— `time` CSR（10 MHz）。
+    // REALTIME 从 0 起（= 1970 纪元），MONOTONIC/BOOTTIME/RAW 同源。
+    const lib::u64 c = a0;
+    if (c != 0 && c != 1 && c != 4 && c != 7) { return -22; }  // -EINVAL
+    if (a1 == 0 || !vm::user_ok(a1, 16, true)) { return -14; }
+    const lib::u64 ns = arch::read_time() * 100ull;              // 10 MHz 则 100 ns/tick
+    lib::u8 ts[16]{};
+    wr_le64(ts + 0, ns / 1'000'000'000ull);
+    wr_le64(ts + 8, ns % 1'000'000'000ull);
+    arch::copy_to_user(a1, ts, sizeof(ts));
+    return static_cast<lib::i64>(0);
+}
+
+/* @brief 从分发表搬出的 Nr_uname case 体（只搬不改：判断 / errno / 顺序 / 日志文本一字未动）。
+ * @note 等价性：原 case 里所有 break 都是 switch 退出 —— 无循环内 break、无内层 switch、
+ *       无贯穿（fallthrough），因此逐一改成 return 与原语义等价。 */
+[[nodiscard]] static lib::i64 do_uname(lib::u64 a0) noexcept
+{
+    //  A7/§9 D3 的"合成视图"：libc 与 applet 用它做显示与分支判断。
+    // ⚠️ 明确标注：这是一份合成的 utsname（v1 不是 Linux），
+    // `sysname` 取 "Linux" 是因为很多 applet 以它分支（与 `AT_UID=0` 同一类）。
+    if (a0 == 0 || !vm::user_ok(a0, 390, true)) { return -14; }
+    lib::u8 u[390]{};
+    const char* fields[6] = { "Linux", "dsh", "1.0.0-v14", "#1 v1", "riscv64", "(none)" };
+    for (unsigned i = 0; i < 6; ++i) {
+        lib::u64 n = 0;
+        while (fields[i][n] != 0 && n < 64) { u[i * 65 + n] = static_cast<lib::u8>(fields[i][n]); ++n; }
+    }
+    arch::copy_to_user(a0, u, sizeof(u));
+    return static_cast<lib::i64>(0);
+}
+
+/* @brief 从分发表搬出的 Nr_cap_rights_limit case 体（只搬不改：判断 / errno / 顺序 / 日志文本一字未动）。
+ * @note 等价性：原 case 里所有 break 都是 switch 退出 —— 无循环内 break、无内层 switch、
+ *       无贯穿（fallthrough），因此逐一改成 return 与原语义等价。 */
+[[nodiscard]] static lib::i64 do_cap_rights_limit(lib::u64 a0, lib::u64 a1) noexcept
+{
+    /* 单调收窄一个 fd 的能力权利（参见 ADR-0024）。掩码打包格式见 syscall.hpp。 */
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) { return -9; }   // -EBADF
+    // 控制台 fd 没有能力对象（见 fd_has_cap）：EPERM，不假装收窄成功。
+    if (!fd_has_cap(d.value())) { return -1; }              // -EPERM
+    const auto packed  = static_cast<lib::u32>(a1);
+    const auto rights  = static_cast<lib::u16>(packed & 0xFFFFu);
+    const auto generic = static_cast<lib::u8>((packed >> 16) & 0xFFu);
+    // 单调性由 narrow 自己保证：放大时返回 false 且不改任何状态。
+    if (!proc::space_of(me).narrow(d.value().cap, rights, generic)) {
+        return -1;                                                 // -EPERM
+    }
+    return static_cast<lib::i64>(0);
+}
+
+/* @brief 从分发表搬出的 Nr_cap_rights_get case 体（只搬不改：判断 / errno / 顺序 / 日志文本一字未动）。
+ * @note 等价性：原 case 里所有 break 都是 switch 退出 —— 无循环内 break、无内层 switch、
+ *       无贯穿（fallthrough），因此逐一改成 return 与原语义等价。 */
+[[nodiscard]] static lib::i64 do_cap_rights_get(lib::u64 a0) noexcept
+{
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) { return -9; }   // -EBADF
+    if (!fd_has_cap(d.value())) { return -1; }              // -EPERM
+    const auto m = proc::space_of(me).mask_of(d.value().cap);
+    return static_cast<lib::i64>(m.has_value() ? static_cast<u64>(m.value()) : static_cast<u64>(-1));
+}
+
+/* @brief 从分发表搬出的 Nr_kill case 体（只搬不改：判断 / errno / 顺序 / 日志文本一字未动）。
+ * @note 等价性：原 case 里所有 break 都是 switch 退出 —— 无循环内 break、无内层 switch、
+ *       无贯穿（fallthrough），因此逐一改成 return 与原语义等价。 */
+[[nodiscard]] static lib::i64 do_kill(lib::u64 a0, lib::u64 a1) noexcept
+{
+    // kill(pid, sig) 也必须过能力（第 647 行的规则，参见 S5.3）：
+    // `pid` 只在该调用者已持有的
+    // `Cap<Process>` 里解析，非子进程一律回 `ESRCH`（不靠猜 pid 来授权）。
+    const auto me = proc::current();
+    const auto target = static_cast<proc::Pid>(a0);
+    const auto sig = static_cast<lib::u32>(a1);
+    if (sig == 0 || sig >= proc::Nsig) { return -22; }  // -EINVAL
+
+    lib::Slot_id cap{};
+    if (target == me) {
+        const auto c = proc::self_signal_cap(me);
+        if (!c.has_value()) { return -3; }               // -ESRCH
+        cap = c.value();
+    } else {
+        if (proc::find_child(me, target) == proc::No_pid) {
+            return -3;                                  // -ESRCH
+        }
+        const auto c = proc::signal_cap_for_child(me, target);
+        if (!c.has_value()) { return -3; }
+        cap = c.value();
+    }
+    // 运行期检查：必须在槽位层真的持有带 `Signal` 的 `Cap<Process>`
+    // （静态类型只给权利上界；跨主体传过之后，实际授予可能更窄）。
+    if (!proc::space_of(me).usable_raw(cap, cap::Kind::Process,
+                                       static_cast<lib::u16>(proc::Process_obj::R::Signal),
+                                       lib::GAll.mask)) {
+        return -1;                                      // -EPERM
+    }
+    if (!proc::raise_signal(target, sig)) { return -3; }
+    return static_cast<lib::i64>(0);
+}
+
+/* @brief 从分发表搬出的 Nr_newfstatat case 体（只搬不改：判断 / errno / 顺序 / 日志文本一字未动）。
+ * @note 等价性：原 case 里所有 break 都是 switch 退出 —— 无循环内 break、无内层 switch、
+ *       无贯穿（fallthrough），因此逐一改成 return 与原语义等价。 */
+[[nodiscard]] static lib::i64 do_newfstatat(lib::u64 a1, lib::u64 a2) noexcept
+{
+    //  newfstatat(dirfd, path, statbuf, flags) —— v1 只填 mode/size/ino，
+    // 其余留 0（`struct stat` 布局按 asm-generic）。
+    char path[fs::Cpio_max_name]{};
+    if (!read_user_cstr_checked(a1, path, sizeof(path)) || a2 == 0) {
+        return -14;                           // -EFAULT
+    }
+    if (!vm::user_ok(a2, 128, true)) { return -14; }
+
+    const bool dir = fs::is_dir(path);
+    if (!dir && !fs::open(path).has_value()) {
+        return -2;                           // -ENOENT
+    }
+    lib::u8 st[128]{};
+    wr_le32(st + 16, dir ? 0x41EDu : 0x81A4u);                           // 040755 / 0100644
+    wr_le32(st + 20, 1);                                                 // st_nlink
+    if (!dir) {
+        const auto e = fs::open(path);
+        wr_le64(st + 8, e.value());                                      // st_ino
+        const auto sz = fs::size_of(e.value());
+        wr_le64(st + 48, sz.has_value() ? sz.value() : 0);               // st_size
+        //  时间戳同样从条目来：`utimensat` 写进去的值必须在这里读得回来，
+        // 否则那条系统调用就是假成功（写到 0 与 1970 是同一种病）。
+        const lib::u64 mt = fs::mtime_of(e.value());
+        for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, mt); }
+    }
+    arch::copy_to_user(a2, st, sizeof(st));
+    return static_cast<lib::i64>(0);
+}
 void on_user_ecall(arch::Trap_frame& f) noexcept
 {
     const u64 nr = f.x[17];                     // a7 = 系统调用号
@@ -2619,37 +2789,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = 0;
         break;
     case Nr_kill: {
-        // kill(pid, sig) 也必须过能力（第 647 行的规则，参见 S5.3）：
-        // `pid` 只在该调用者已持有的
-        // `Cap<Process>` 里解析，非子进程一律回 `ESRCH`（不靠猜 pid 来授权）。
-        const auto me = proc::current();
-        const auto target = static_cast<proc::Pid>(a0);
-        const auto sig = static_cast<lib::u32>(a1);
-        if (sig == 0 || sig >= proc::Nsig) { f.x[10] = static_cast<u64>(-22); break; }  // -EINVAL
-
-        lib::Slot_id cap{};
-        if (target == me) {
-            const auto c = proc::self_signal_cap(me);
-            if (!c.has_value()) { f.x[10] = static_cast<u64>(-3); break; }               // -ESRCH
-            cap = c.value();
-        } else {
-            if (proc::find_child(me, target) == proc::No_pid) {
-                f.x[10] = static_cast<u64>(-3); break;                                  // -ESRCH
-            }
-            const auto c = proc::signal_cap_for_child(me, target);
-            if (!c.has_value()) { f.x[10] = static_cast<u64>(-3); break; }
-            cap = c.value();
-        }
-        // 运行期检查：必须在槽位层真的持有带 `Signal` 的 `Cap<Process>`
-        // （静态类型只给权利上界；跨主体传过之后，实际授予可能更窄）。
-        if (!proc::space_of(me).usable_raw(cap, cap::Kind::Process,
-                                           static_cast<lib::u16>(proc::Process_obj::R::Signal),
-                                           lib::GAll.mask)) {
-            f.x[10] = static_cast<u64>(-1); break;                                      // -EPERM
-        }
-        if (!proc::raise_signal(target, sig)) { f.x[10] = static_cast<u64>(-3); break; }
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_kill(a0, a1)); break;
     }
     case Nr_rt_sigaction: {
         //  rt_sigaction(sig, act*, oldact*, sigsetsize)。
@@ -2905,34 +3045,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_newfstatat: {
-        //  newfstatat(dirfd, path, statbuf, flags) —— v1 只填 mode/size/ino，
-        // 其余留 0（`struct stat` 布局按 asm-generic）。
-        char path[fs::Cpio_max_name]{};
-        if (!read_user_cstr_checked(a1, path, sizeof(path)) || a2 == 0) {
-            f.x[10] = static_cast<u64>(-14); break;                           // -EFAULT
-        }
-        if (!vm::user_ok(a2, 128, true)) { f.x[10] = static_cast<u64>(-14); break; }
-
-        const bool dir = fs::is_dir(path);
-        if (!dir && !fs::open(path).has_value()) {
-            f.x[10] = static_cast<u64>(-2); break;                           // -ENOENT
-        }
-        lib::u8 st[128]{};
-        wr_le32(st + 16, dir ? 0x41EDu : 0x81A4u);                           // 040755 / 0100644
-        wr_le32(st + 20, 1);                                                 // st_nlink
-        if (!dir) {
-            const auto e = fs::open(path);
-            wr_le64(st + 8, e.value());                                      // st_ino
-            const auto sz = fs::size_of(e.value());
-            wr_le64(st + 48, sz.has_value() ? sz.value() : 0);               // st_size
-            //  时间戳同样从条目来：`utimensat` 写进去的值必须在这里读得回来，
-            // 否则那条系统调用就是假成功（写到 0 与 1970 是同一种病）。
-            const lib::u64 mt = fs::mtime_of(e.value());
-            for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, mt); }
-        }
-        arch::copy_to_user(a2, st, sizeof(st));
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_newfstatat(a1, a2)); break;
     }
     case Nr_close: {
         f.x[10] = static_cast<u64>(do_close(a0)); break;
@@ -3073,32 +3186,11 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_cap_rights_limit: {
-        /* 单调收窄一个 fd 的能力权利（参见 ADR-0024）。掩码打包格式见 syscall.hpp。 */
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }   // -EBADF
-        // 控制台 fd 没有能力对象（见 fd_has_cap）：EPERM，不假装收窄成功。
-        if (!fd_has_cap(d.value())) { f.x[10] = static_cast<u64>(-1); break; }              // -EPERM
-        const auto packed  = static_cast<lib::u32>(a1);
-        const auto rights  = static_cast<lib::u16>(packed & 0xFFFFu);
-        const auto generic = static_cast<lib::u8>((packed >> 16) & 0xFFu);
-        // 单调性由 narrow 自己保证：放大时返回 false 且不改任何状态。
-        if (!proc::space_of(me).narrow(d.value().cap, rights, generic)) {
-            f.x[10] = static_cast<u64>(-1);                                                 // -EPERM
-            break;
-        }
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_cap_rights_limit(a0, a1)); break;
     }
 
     case Nr_cap_rights_get: {
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }   // -EBADF
-        if (!fd_has_cap(d.value())) { f.x[10] = static_cast<u64>(-1); break; }              // -EPERM
-        const auto m = proc::space_of(me).mask_of(d.value().cap);
-        f.x[10] = m.has_value() ? static_cast<u64>(m.value()) : static_cast<u64>(-1);
-        break;
+        f.x[10] = static_cast<u64>(do_cap_rights_get(a0)); break;
     }
 
     case Nr_dup3: {
@@ -3180,59 +3272,15 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_nanosleep: {
-        // `busybox sleep 1` 曾以 exit 0 结束却根本没睡（`nanosleep` 回了 ENOSYS）。
-        // 这不是"范围外就可以不管"：`sleep` 被用作门禁或节拍时会静默假通过。
-        // v1 的实现是"让出 + 看 `time` CSR"（10 MHz）：它真的等到墙上时间过去，
-        // 而且 `sched::yield()` 让时钟中断与别的进程照常跑（不是忙等独占 hart）。
-        if (a0 == 0 || !vm::user_ok(a0, 16, false)) { f.x[10] = static_cast<u64>(-14); break; }
-        lib::u8 ts[16]{};
-        arch::copy_from_user(ts, a0, sizeof(ts));
-        const lib::u64 sec  = rd_le64(ts + 0);
-        const lib::u64 nsec = rd_le64(ts + 8);
-        /* 上限 1 小时 + nsec 合法域检查：挡住"回绕成 584 年"的输入 */
-        if (nsec >= 1'000'000'000ull || sec > 3600ull) { f.x[10] = static_cast<u64>(-22); break; }
-        const lib::u64 ticks = sec * 10'000'000ull + nsec / 100ull;     // 10 MHz 则 100 ns/tick
-        const lib::u64 until = arch::read_time() + ticks;
-        while (arch::read_time() < until) { sched::yield(); }
-        //  没睡满也回 0？——不：v1 不用信号打断睡眠，所以走到这里就是睡满了。
-        // `rem`（a1）只在被信号打断时才有意义，这里显式清零。
-        if (a1 != 0 && vm::user_ok(a1, 16, true)) {
-            const lib::u8 z[16]{};
-            arch::copy_to_user(a1, z, sizeof(z));
-        }
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_nanosleep(a0, a1)); break;
     }
 
     case Nr_clock_gettime: {
-        //  A7：没有 RTC，所以只有一个时间源 —— `time` CSR（10 MHz）。
-        // REALTIME 从 0 起（= 1970 纪元），MONOTONIC/BOOTTIME/RAW 同源。
-        const lib::u64 c = a0;
-        if (c != 0 && c != 1 && c != 4 && c != 7) { f.x[10] = static_cast<u64>(-22); break; }  // -EINVAL
-        if (a1 == 0 || !vm::user_ok(a1, 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        const lib::u64 ns = arch::read_time() * 100ull;              // 10 MHz 则 100 ns/tick
-        lib::u8 ts[16]{};
-        wr_le64(ts + 0, ns / 1'000'000'000ull);
-        wr_le64(ts + 8, ns % 1'000'000'000ull);
-        arch::copy_to_user(a1, ts, sizeof(ts));
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_clock_gettime(a0, a1)); break;
     }
 
     case Nr_uname: {
-        //  A7/§9 D3 的"合成视图"：libc 与 applet 用它做显示与分支判断。
-        // ⚠️ 明确标注：这是一份合成的 utsname（v1 不是 Linux），
-        // `sysname` 取 "Linux" 是因为很多 applet 以它分支（与 `AT_UID=0` 同一类）。
-        if (a0 == 0 || !vm::user_ok(a0, 390, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        lib::u8 u[390]{};
-        const char* fields[6] = { "Linux", "dsh", "1.0.0-v14", "#1 v1", "riscv64", "(none)" };
-        for (unsigned i = 0; i < 6; ++i) {
-            lib::u64 n = 0;
-            while (fields[i][n] != 0 && n < 64) { u[i * 65 + n] = static_cast<lib::u8>(fields[i][n]); ++n; }
-        }
-        arch::copy_to_user(a0, u, sizeof(u));
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_uname(a0)); break;
     }
 
     case Nr_prlimit64: {
