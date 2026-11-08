@@ -125,6 +125,7 @@ struct Sendmsg_hdr { lib::u64 iov_ptr, iov_cnt, ctl_ptr, ctl_len; };
 
 struct Recvmsg_out { lib::u64 iov_ptr, iov_cnt, ctl_ptr; };
 
+
 /* ---- 由各子系统 TU 提供、供分发表调用的入口 ---- */
 
 [[nodiscard]] bool channel_has_writer(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept;
@@ -159,5 +160,19 @@ struct Recvmsg_out { lib::u64 iov_ptr, iov_cnt, ctl_ptr; };
 
 [[nodiscard]] lib::i64 do_recvmsg(lib::u64 a0, lib::u64 a1) noexcept;
 
+
+
+/* ---- misc ---- */
+[[nodiscard]] lib::i64 do_nanosleep(lib::u64 a0, lib::u64 a1) noexcept;
+[[nodiscard]] lib::i64 do_clock_gettime(lib::u64 a0, lib::u64 a1) noexcept;
+[[nodiscard]] lib::i64 do_uname(lib::u64 a0) noexcept;
+[[nodiscard]] lib::i64 do_cap_rights_limit(lib::u64 a0, lib::u64 a1) noexcept;
+[[nodiscard]] lib::i64 do_cap_rights_get(lib::u64 a0) noexcept;
+[[nodiscard]] lib::i64 do_ioctl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 ioctl_tcgets(lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 ioctl_tcsets(lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 ioctl_winsize(lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 ioctl_pgrp(proc::Pid me, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 ioctl_fionread(lib::u64 a2) noexcept;
 
 } // namespace kernel::syscall
