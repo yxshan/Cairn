@@ -2426,6 +2426,400 @@ struct Two_fds
     return static_cast<lib::i64>(used);
 }
 
+[[nodiscard]] static lib::i64 do_rt_sigaction(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
+{
+    //  rt_sigaction(sig, act*, oldact*, sigsetsize)。
+    //
+    // 布局是 musl 实际传过来的那个内核结构（实测得来，不是照抄某份文档）：
+    // handler@0（8 B）、sa_flags@8（8 B）、sa_mask@16（8 B，因为 sigsetsize = 8）
+    // 一共 24 字节。没有 `sa_restorer` —— 返回地址由内核的蹦床页给。
+    //
+    // 佐证（`riscv64-elf-objdump -d user/busybox`，`__libc_sigaction` @0xb9bbe）：
+    // `lw a4,136(a5)`  读用户态结构的 sa_flags（136 = 8 + 128 的 sa_mask）
+    // `sd a3,0(sp)` / `sd a4,8(sp)` / memcpy(sp+16, a5+8, 8)   内核结构 24 B
+    // `li a3,8`        sigsetsize
+    // 旧实现按 `{handler@0, sa_mask@8, sa_flags@16, sa_restorer@24}` 读
+    // `sa_flags` 落在掩码中段、`sa_restorer` 是垃圾（handler 的偏移恰好相同，
+    // 所以老的信号判据"碰巧过"）。
+    const auto sig = static_cast<lib::u32>(a0);
+    if (sig == 0 || sig >= proc::Nsig || proc::sig_uncatchable(sig)) {
+        return static_cast<lib::i64>(-22);                                     // -EINVAL
+    }
+    //  `sigsetsize` 必须是 sigset_t 的大小（实测 musl 传 8）。Linux 同样校验，
+    // 不校验就等于接受任意布局的指针。
+    if (a3 != 8) {
+        lib::kprintf("[m0] rt_sigaction: sigsetsize=%u != 8 ⇒ -EINVAL\n",
+                     static_cast<unsigned long>(a3));
+        return static_cast<lib::i64>(-22);                                     // -EINVAL
+    }
+    constexpr lib::u64 kKsa_size = 24;
+    const auto me = proc::current();
+    lib::u64 oh = 0, ofl = 0;
+    proc::handler_of(me, sig, oh, ofl);
+
+    if (a2 != 0) {                                    // 回写旧动作（同一布局）
+        if (!vm::user_ok(a2, kKsa_size, true)) { return static_cast<lib::i64>(-14); }
+        lib::u8 ob[kKsa_size]{};
+        wr_le64(ob + 0, oh);
+        wr_le64(ob + 8, ofl);                         // sa_flags
+        wr_le64(ob + 16, 0);                          // sa_mask（v1 不保存掩码）
+        arch::copy_to_user(a2, ob, sizeof(ob));
+    }
+    if (a1 != 0) {
+        if (!vm::user_ok(a1, kKsa_size, false)) { return static_cast<lib::i64>(-14); }
+        lib::u8 nb[kKsa_size]{};
+        arch::copy_from_user(nb, a1, sizeof(nb));
+        proc::set_handler(me, sig, rd_le64(nb + 0), rd_le64(nb + 8));
+    }
+    return static_cast<lib::i64>(0);
+}
+
+[[nodiscard]] static lib::i64 do_sendmsg(lib::u64 a0, lib::u64 a1) noexcept
+{
+    /* sendmsg(sockfd, msghdr*, flags) —— v1 只认第一个 iovec 与一个 SCM_RIGHTS fd */
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used || d.value().kind != 2) {
+        return static_cast<lib::i64>(-9);                           // -EBADF
+    }
+
+    if (!vm::user_ok(a1, 56, false)) { return static_cast<lib::i64>(-14); }
+    lib::u8 hdr[56]{};
+    arch::copy_from_user(hdr, a1, sizeof(hdr));
+    const lib::u64 iov_ptr = rd_le64(hdr + 16);
+    const lib::u64 iov_cnt = rd_le64(hdr + 24);
+    const lib::u64 ctl_ptr = rd_le64(hdr + 32);
+    const lib::u64 ctl_len = rd_le64(hdr + 40);
+
+    ipc::Message msg{};
+    if (iov_cnt > 0 && iov_ptr != 0 && vm::user_ok(iov_ptr, 16, false)) {
+        lib::u8 iov[16]{};
+        arch::copy_from_user(iov, iov_ptr, sizeof(iov));
+        const lib::u64 base = rd_le64(iov + 0);
+        const lib::u64 len  = rd_le64(iov + 8);
+        const lib::u64 n = (len < 16) ? len : 16;
+        lib::u8 tmp[16]{};
+        if (n > 0 && !vm::user_ok(base, n, false)) { return static_cast<lib::i64>(-14); }
+        arch::copy_from_user(tmp, base, n);
+        msg.w0 = rd_le64(tmp);
+        if (n > 8) { msg.w1 = rd_le64(tmp + 8); }
+    }
+
+    /* SCM_RIGHTS：`cmsghdr { size_t len; int level; int type; }` + int fd[] */
+    if (ctl_len >= 20 && ctl_ptr != 0 && vm::user_ok(ctl_ptr, 20, false)) {
+        lib::u8 ctl[32]{};
+        arch::copy_from_user(ctl, ctl_ptr, sizeof(ctl));
+        if (rd_le64(ctl + 0) >= 20 && rd_le32(ctl + 8) == 1 /*SOL_SOCKET*/ &&
+            rd_le32(ctl + 12) == 1 /*SCM_RIGHTS*/) {
+            const lib::u32 fd = rd_le32(ctl + 16);
+            const auto pd = proc::fd_get(me, fd);
+            if (!pd.has_value() || !pd.value().used) {
+                return static_cast<lib::i64>(-9);                   // -EBADF
+            }
+            // 控制台没有能力对象，所以没有东西可传：不能拿空的 `Slot_id` 去复制。
+            if (!fd_has_cap(pd.value())) { return static_cast<lib::i64>(-9); }
+            // 复制一份再送：POSIX 的 `SCM_RIGHTS` 是复制语义（发送方保留自己的
+            // fd），而 `ipc::send_at` 会消耗送出去的那一份。
+            const auto copy = proc::space_of(me).duplicate_slot(pd.value().cap);
+            if (!copy.has_value()) { return static_cast<lib::i64>(-9); }
+            msg.has_cap = true;
+            msg.cap = copy.value();
+        }
+    }
+
+    const auto r = ipc::send_at(proc::space_of(me), d.value().cap, msg);
+    if (!r.has_value()) {
+    }
+    if (!r.has_value()) {
+    }
+    return static_cast<lib::i64>(r.has_value() ? msg.w0 : static_cast<u64>(-11));   // -EAGAIN
+}
+
+[[nodiscard]] static lib::i64 do_recvmsg(lib::u64 a0, lib::u64 a1) noexcept
+{
+    /* recvmsg(sockfd, msghdr*, flags) */
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used || d.value().kind != 2) {
+        return static_cast<lib::i64>(-9);                           // -EBADF
+    }
+    // 收窄必须在这里生效：sendmsg 一直有这条检查而 recvmsg 没有 —— 复核查出的不对称。
+    // 缺 Recv 说明这个通道 fd 的授权上限里就没有收，那是 -EBADF（这个 fd 不能用于收）。
+    // 注意位置：必须在【上面那个 if 块之外】。放进块里的话，只有 fd 非法时才跑得到，
+    // 对合法 fd 永远不生效 —— 我第一版就是这么写错的（判据只断言 "< 0" 也没发现）。
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
+                                       static_cast<lib::u16>(ipc::Channel::R::Recv),
+                                       lib::GAll.mask)) {
+        return static_cast<lib::i64>(-9);                                  // -EBADF
+    }
+    const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
+    if (!r.has_value()) { return static_cast<lib::i64>(-11); }      // -EAGAIN
+
+    if (!vm::user_ok(a1, 56, false)) { return static_cast<lib::i64>(-14); }
+    lib::u8 hdr[56]{};
+    arch::copy_from_user(hdr, a1, sizeof(hdr));
+    const lib::u64 iov_ptr = rd_le64(hdr + 16);
+    const lib::u64 iov_cnt = rd_le64(hdr + 24);
+    const lib::u64 ctl_ptr = rd_le64(hdr + 32);
+
+    if (iov_cnt > 0 && iov_ptr != 0 && vm::user_ok(iov_ptr, 16, false)) {
+        lib::u8 iov[16]{};
+        arch::copy_from_user(iov, iov_ptr, sizeof(iov));
+        lib::u8 tmp[16]{};
+        wr_le64(tmp + 0, r.value().w0);
+        wr_le64(tmp + 8, r.value().w1);
+        // `iov[0].base` 也要校验：不校验就等于让用户指定"内核往哪儿写 16 字节"。
+        if (!vm::user_ok(rd_le64(iov + 0), 16, true)) { return static_cast<lib::i64>(-14); }
+        arch::copy_to_user(rd_le64(iov + 0), tmp, 16);
+    }
+
+    // 收到能力就在接收方的 fd 表里装一个新 fd —— 这一步就是"fd 传递"的本体。
+    if (r.value().has_cap && ctl_ptr != 0 && vm::user_ok(ctl_ptr, 20, true)) {
+        lib::u64 fd = 0;
+        for (lib::u64 k = 3; k < proc::Max_fds; ++k) {
+            const auto x = proc::fd_get(me, k);
+            if (x.has_value() && !x.value().used) { fd = k; break; }
+        }
+        if (fd == 0) { return static_cast<lib::i64>(-24); }         // -EMFILE
+
+        proc::File_desc nd{};
+        nd.used = true;
+        nd.kind = (r.value().cap_kind == cap::Kind::File) ? 1 : 2;
+        nd.object = r.value().cap_object;
+        nd.cap = r.value().cap;
+        proc::fd_set(me, fd, nd);
+
+        lib::u8 ctl[20]{};
+        wr_le64(ctl + 0, 20);
+        wr_le32(ctl + 8, 1);                    // SOL_SOCKET
+        wr_le32(ctl + 12, 1);                   // SCM_RIGHTS
+        wr_le32(ctl + 16, static_cast<lib::u32>(fd));
+        arch::copy_to_user(ctl_ptr, ctl, sizeof(ctl));
+    }
+    return static_cast<lib::i64>(r.value().w0);
+}
+
+[[nodiscard]] static lib::i64 do_ioctl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    //  B3 §6：白名单。没列入的一律 `-ENOTTY` 并留日志 —— A3 是测量项，
+    // 日志里的 `req=` 就是"busybox 到底要什么"的一手答案。
+    const auto me = proc::current();
+    /* G2：所有 fd（含 0/1/2）都必须有真表项 */
+    {
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
+    }
+    const lib::u32 req = static_cast<lib::u32>(a1);
+    switch (req) {
+    case 0x5401u: {           // TCGETS：零化的 termios（c_lflag 摆成 ICANON|ECHO|ISIG|IEXTEN）
+        if (!vm::user_ok(a2, 60, true)) { return static_cast<lib::i64>(-14); }
+        lib::u8 t[60]{};
+        wr_le32(t + 12, 0x800Bu);
+        arch::copy_to_user(a2, t, sizeof(t));
+        return static_cast<lib::i64>(0);
+    }
+    case 0x5402u:             // TCSETS
+    case 0x5403u:             // TCSETSW
+    case 0x5404u:             // TCSETSF
+        if (!vm::user_ok(a2, 60, false)) { return static_cast<lib::i64>(-14); }
+        return 0;             // 接受：v1 不建模终端属性（控制台就是控制台）
+    case 0x5413u: {           // TIOCGWINSZ：24x80
+        if (!vm::user_ok(a2, 8, true)) { return static_cast<lib::i64>(-14); }
+        lib::u8 ws[8]{};
+        ws[0] = 24; ws[2] = 80;
+        arch::copy_to_user(a2, ws, sizeof(ws));
+        return static_cast<lib::i64>(0);
+    }
+    case 0x540Fu: {           // TIOCGPGRP：前台进程组 = 自己
+        if (!vm::user_ok(a2, 4, true)) { return static_cast<lib::i64>(-14); }
+        lib::u8 pg[4]{};
+        wr_le32(pg, static_cast<lib::u32>(me));
+        arch::copy_to_user(a2, pg, sizeof(pg));
+        return static_cast<lib::i64>(0);
+    }
+    case 0x5410u:             // TIOCSPGRP：接受（无会话模型）
+    case 0x540Eu:             // TIOCSCTTY
+    case 0x5422u:             // TIOCNOTTY
+        return static_cast<lib::i64>(0);
+    case 0x541Bu: {           // FIONREAD：v1 不报告可读字节数
+        if (!vm::user_ok(a2, 4, true)) { return static_cast<lib::i64>(-14); }
+        lib::u8 z[4]{};
+        arch::copy_to_user(a2, z, sizeof(z));
+        return static_cast<lib::i64>(0);
+    }
+    default:
+        lib::kprintf("[m0] ioctl: fd=%u req=0x%x -> ENOTTY\n",
+                     static_cast<unsigned long>(a0), static_cast<unsigned long>(a1));
+        return static_cast<lib::i64>(-25);
+    }
+    return 0;   // 不可达：上面每条路径都已 return
+}
+
+[[nodiscard]] static lib::i64 do_utimensat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
+{
+    //  utimensat(dirfd, path, times[2], flags)。
+    //
+    // `times` 为 0 表示"现在"；否则是两项 `timespec`（访问时间、修改时间），
+    // 每项 16 字节。本内核只记修改时间，而且只记在覆盖层条目上 ——
+    // 归档条目不可写，对它"接受但只记内存"（时间戳进不了归档）。
+    // `flags` 只接受 0。
+    constexpr lib::u64 kUtimens_omit = 0x3FFF'FFFEull;
+    const lib::u64 times_va = a2;
+    lib::u64 mtime_sec = static_cast<lib::u64>(arch::read_time() / 10'000'000ull);
+    bool want_time = true;
+
+    if (times_va != 0) {
+        if (!vm::user_ok(times_va, 32, false)) { return static_cast<lib::i64>(-14); }
+        lib::u8 ts[32]{};
+        arch::copy_from_user(ts, times_va, sizeof(ts));
+        const lib::u64 mt_sec = rd_le64(ts + 16);
+        const lib::u64 mt_ns  = rd_le64(ts + 24);
+        if (mt_ns == kUtimens_omit) { want_time = false; }
+        else { mtime_sec = mt_sec; }
+    }
+    if (a3 != 0) { return static_cast<lib::i64>(-22); }                  // -EINVAL
+
+    const auto me = proc::current();
+    lib::u64 entry = 0;
+
+    if (a1 == 0) {
+        /* `futimens(fd, …)`：对打开的文件描述操作 */
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
+        if (d.value().kind == proc::Fd_kind_dir) { return static_cast<lib::i64>(-21); }
+        if (d.value().kind != proc::Fd_kind_file) { return static_cast<lib::i64>(-22); }
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                           static_cast<lib::u16>(fs::File_obj::R::Write),
+                                           lib::GAll.mask)) {
+            return static_cast<lib::i64>(-13);                           // -EACCES
+        }
+        entry = d.value().object;
+    } else {
+        char rel[fs::Cpio_max_name]{};
+        if (!read_user_cstr_checked(a1, rel, sizeof(rel))) {
+            return static_cast<lib::i64>(-14);
+        }
+        const auto snap = proc::get(me);
+        char base_dir[fs::Cpio_max_name]{};
+        lib::Slot_id dir_cap{};
+        if (a0 == static_cast<u64>(-100) || rel[0] == '/') {
+            base_dir[0] = '/'; base_dir[1] = 0;
+            if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+        } else {
+            const auto d = proc::fd_get(me, a0);
+            if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
+            if (d.value().kind != proc::Fd_kind_dir) { return static_cast<lib::i64>(-20); }
+            dir_cap = d.value().cap;
+            if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) {
+                return static_cast<lib::i64>(-9);
+            }
+        }
+        char full[fs::Cpio_max_name]{};
+        if (!path_join(base_dir, rel, full, sizeof(full))) {
+            return static_cast<lib::i64>(-36);
+        }
+        char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
+        if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) {
+            return static_cast<lib::i64>(-36);
+        }
+        if (!fs::is_dir(parent)) { return static_cast<lib::i64>(-2); }   // -ENOENT
+        if (!str_eq(parent, base_dir)) {
+            if (!str_eq(parent, "/")) { return static_cast<lib::i64>(-13); }
+            if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+        }
+        /* 改的是既有对象的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
+        if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
+                                           static_cast<lib::u16>(fs::Dir_obj::R::Write),
+                                           lib::GAll.mask)) {
+            return static_cast<lib::i64>(-13);                           // -EACCES
+        }
+        const auto ovp = fs::overlay_open(full);
+        if (ovp.has_value()) {
+            entry = ovp.value();
+        } else {
+            const auto e = fs::open(full);
+            if (!e.has_value()) { return static_cast<lib::i64>(-2); }    // -ENOENT
+            entry = e.value();
+        }
+    }
+
+    /* 归档条目不可写：接受这次请求，但不记任何东西（时间戳进不了归档）。 */
+    if (fs::overlay_is(entry) && want_time) {
+        const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
+        if (!r.has_value()) { return static_cast<lib::i64>(-5); }
+    }
+    return static_cast<lib::i64>(0);
+}
+
+[[nodiscard]] static lib::i64 do_wait4(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    // 必须读第一个参数（pid）与第三个参数（options）：两个都不读的实现会让
+    // 带具体 pid 的等待（`wait4(9999)`）返回别的子进程（实测回到 2）、
+    // 让 `WNOHANG` 阻塞。语义（Linux）：
+    //   · `a0 > 0`：只等那个 pid；不是自己的孩子回 `-ECHILD`；已经收过也回 `-ECHILD`；
+    //   · `a0 == -1` 或 `0`：任意子进程（v1 没有进程组，`0` 与 `-1` 等价）；
+    //   · `a0 < -1`：进程组等待，v1 不支持，回 `-EINVAL`（不假装支持）；
+    //   · `a2 & WNOHANG(1)`：有僵尸立刻收，没有立刻回 `0`（不阻塞）；
+    //     `WUNTRACED(2)`/`WCONTINUED(8)` v1 接受并忽略（我们从不停止/继续子进程，
+    //     语义上等价于"没有可报告的状态变化"）；其它位回 `-EINVAL`。
+    const auto me = proc::current();
+    const auto want = static_cast<lib::i64>(a0);
+    const lib::u64 opts = a2;
+    if (want < -1 || (opts & ~(1ull | 2ull | 8ull)) != 0) {
+        return static_cast<lib::i64>(-22);                              // -EINVAL
+    }
+    const proc::Pid target = (want > 0) ? static_cast<proc::Pid>(want) : proc::No_pid;
+    const bool nohang = (opts & 1ull) != 0;
+    // `a2` 的其它位要在日志里显式登记，而不只是写在代码注释里：
+    // `WUNTRACED(2)`/`WCONTINUED(8)` 在 v1 不可能有可报告的状态变化
+    // （我们从不停止/继续子进程），所以"接受并忽略"是语义等价 ——
+    // 但它必须在日志里看得见，否则"未支持"与"没有变化"就分不清了。
+    if ((opts & (2ull | 8ull)) != 0) {
+        lib::kprintf("[m0] wait4: options=0x%x（WUNTRACED/WCONTINUED：v1 从不停止子进程"
+                     " ⇒ 无可报告的状态变化，按等价语义处理）\n",
+                     static_cast<unsigned long>(opts));
+    }
+    if (target != proc::No_pid && proc::find_child(me, target) == proc::No_pid) {
+        return static_cast<lib::i64>(-10);                              // -ECHILD
+    }
+    for (;;) {
+        const auto z = proc::find_zombie_child(me, target);
+        if (z.has_value()) {
+            //  POSIX 的 wait 状态统一由 `exit_status_of` 给出：
+            // 正常退出时退出码在 8..15 位；被信号杀死时低 7 位是信号号（WIFSIGNALED）。
+            const u64 code = proc::exit_status_of(z.value());
+            if (a1 != 0) {
+                if (!vm::user_ok(a1, 4, true)) { return static_cast<lib::i64>(-14); }
+                const lib::u8 st[4] = { static_cast<lib::u8>(code & 0xFF),
+                                        static_cast<lib::u8>((code >> 8) & 0xFF), 0, 0 };
+                arch::copy_to_user(a1, st, 4);
+            }
+            //  收尸之前先把它的 fd 收掉：被信号杀死的进程走不到 `exit`
+            // 系统调用（它由 `deliver_signal` 直接 `sched::exit_current`），
+            // 于是它持有的管道端只能在这里回收。
+            release_all_fds(z.value());
+            proc::reap(z.value());
+            // 收尸之后立刻回收已死的执行体槽位：不然一个批次里 fork
+            // 超过 `Max_entities` 就开始失败（容量探针实测卡在第 15 次）。
+            {
+                const lib::usize freed = sched::reclaim_dead();
+                if (freed != 0) {
+                    lib::kprintf("[m0] sched: 回收 %u 个已死执行体（在册 %u/%u，峰值 %u）\n",
+                                 static_cast<unsigned long>(freed),
+                                 static_cast<unsigned long>(sched::entities_in_use()),
+                                 static_cast<unsigned long>(sched::Max_entities),
+                                 static_cast<unsigned long>(sched::entities_peak()));
+                }
+            }
+            return static_cast<lib::i64>(z.value());
+        }
+        if (!proc::has_children(me)) { return static_cast<lib::i64>(-10); }  // -ECHILD
+        if (nohang) { return 0; }                // F4：WNOHANG 不阻塞，无事回 0
+        sched::yield();                         // v1 的"阻塞"：让出，稍后再看
+    }
+    return 0;   // 不可达：上面每条路径都已 return
+}
+
 void on_user_ecall(arch::Trap_frame& f) noexcept
 {
     const u64 nr = f.x[17];                     // a7 = 系统调用号
@@ -2820,127 +3214,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_sendmsg: {
-        /* sendmsg(sockfd, msghdr*, flags) —— v1 只认第一个 iovec 与一个 SCM_RIGHTS fd */
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used || d.value().kind != 2) {
-            f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
-        }
-
-        if (!vm::user_ok(a1, 56, false)) { f.x[10] = static_cast<u64>(-14); break; }
-        lib::u8 hdr[56]{};
-        arch::copy_from_user(hdr, a1, sizeof(hdr));
-        const lib::u64 iov_ptr = rd_le64(hdr + 16);
-        const lib::u64 iov_cnt = rd_le64(hdr + 24);
-        const lib::u64 ctl_ptr = rd_le64(hdr + 32);
-        const lib::u64 ctl_len = rd_le64(hdr + 40);
-
-        ipc::Message msg{};
-        if (iov_cnt > 0 && iov_ptr != 0 && vm::user_ok(iov_ptr, 16, false)) {
-            lib::u8 iov[16]{};
-            arch::copy_from_user(iov, iov_ptr, sizeof(iov));
-            const lib::u64 base = rd_le64(iov + 0);
-            const lib::u64 len  = rd_le64(iov + 8);
-            const lib::u64 n = (len < 16) ? len : 16;
-            lib::u8 tmp[16]{};
-            if (n > 0 && !vm::user_ok(base, n, false)) { f.x[10] = static_cast<u64>(-14); break; }
-            arch::copy_from_user(tmp, base, n);
-            msg.w0 = rd_le64(tmp);
-            if (n > 8) { msg.w1 = rd_le64(tmp + 8); }
-        }
-
-        /* SCM_RIGHTS：`cmsghdr { size_t len; int level; int type; }` + int fd[] */
-        if (ctl_len >= 20 && ctl_ptr != 0 && vm::user_ok(ctl_ptr, 20, false)) {
-            lib::u8 ctl[32]{};
-            arch::copy_from_user(ctl, ctl_ptr, sizeof(ctl));
-            if (rd_le64(ctl + 0) >= 20 && rd_le32(ctl + 8) == 1 /*SOL_SOCKET*/ &&
-                rd_le32(ctl + 12) == 1 /*SCM_RIGHTS*/) {
-                const lib::u32 fd = rd_le32(ctl + 16);
-                const auto pd = proc::fd_get(me, fd);
-                if (!pd.has_value() || !pd.value().used) {
-                    f.x[10] = static_cast<u64>(-9); break;                   // -EBADF
-                }
-                // 控制台没有能力对象，所以没有东西可传：不能拿空的 `Slot_id` 去复制。
-                if (!fd_has_cap(pd.value())) { f.x[10] = static_cast<u64>(-9); break; }
-                // 复制一份再送：POSIX 的 `SCM_RIGHTS` 是复制语义（发送方保留自己的
-                // fd），而 `ipc::send_at` 会消耗送出去的那一份。
-                const auto copy = proc::space_of(me).duplicate_slot(pd.value().cap);
-                if (!copy.has_value()) { f.x[10] = static_cast<u64>(-9); break; }
-                msg.has_cap = true;
-                msg.cap = copy.value();
-            }
-        }
-
-        const auto r = ipc::send_at(proc::space_of(me), d.value().cap, msg);
-        if (!r.has_value()) {
-        }
-        if (!r.has_value()) {
-        }
-        f.x[10] = r.has_value() ? msg.w0 : static_cast<u64>(-11);            // -EAGAIN
-        break;
+        f.x[10] = static_cast<u64>(do_sendmsg(a0, a1)); break;
     }
     case Nr_recvmsg: {
-        /* recvmsg(sockfd, msghdr*, flags) */
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used || d.value().kind != 2) {
-            f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
-        }
-        // 收窄必须在这里生效：sendmsg 一直有这条检查而 recvmsg 没有 —— 复核查出的不对称。
-        // 缺 Recv 说明这个通道 fd 的授权上限里就没有收，那是 -EBADF（这个 fd 不能用于收）。
-        // 注意位置：必须在【上面那个 if 块之外】。放进块里的话，只有 fd 非法时才跑得到，
-        // 对合法 fd 永远不生效 —— 我第一版就是这么写错的（判据只断言 "< 0" 也没发现）。
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
-                                           static_cast<lib::u16>(ipc::Channel::R::Recv),
-                                           lib::GAll.mask)) {
-            f.x[10] = static_cast<u64>(-9); break;                                  // -EBADF
-        }
-        const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
-        if (!r.has_value()) { f.x[10] = static_cast<u64>(-11); break; }      // -EAGAIN
-
-        if (!vm::user_ok(a1, 56, false)) { f.x[10] = static_cast<u64>(-14); break; }
-        lib::u8 hdr[56]{};
-        arch::copy_from_user(hdr, a1, sizeof(hdr));
-        const lib::u64 iov_ptr = rd_le64(hdr + 16);
-        const lib::u64 iov_cnt = rd_le64(hdr + 24);
-        const lib::u64 ctl_ptr = rd_le64(hdr + 32);
-
-        if (iov_cnt > 0 && iov_ptr != 0 && vm::user_ok(iov_ptr, 16, false)) {
-            lib::u8 iov[16]{};
-            arch::copy_from_user(iov, iov_ptr, sizeof(iov));
-            lib::u8 tmp[16]{};
-            wr_le64(tmp + 0, r.value().w0);
-            wr_le64(tmp + 8, r.value().w1);
-            // `iov[0].base` 也要校验：不校验就等于让用户指定"内核往哪儿写 16 字节"。
-            if (!vm::user_ok(rd_le64(iov + 0), 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            arch::copy_to_user(rd_le64(iov + 0), tmp, 16);
-        }
-
-        // 收到能力就在接收方的 fd 表里装一个新 fd —— 这一步就是"fd 传递"的本体。
-        if (r.value().has_cap && ctl_ptr != 0 && vm::user_ok(ctl_ptr, 20, true)) {
-            lib::u64 fd = 0;
-            for (lib::u64 k = 3; k < proc::Max_fds; ++k) {
-                const auto x = proc::fd_get(me, k);
-                if (x.has_value() && !x.value().used) { fd = k; break; }
-            }
-            if (fd == 0) { f.x[10] = static_cast<u64>(-24); break; }         // -EMFILE
-
-            proc::File_desc nd{};
-            nd.used = true;
-            nd.kind = (r.value().cap_kind == cap::Kind::File) ? 1 : 2;
-            nd.object = r.value().cap_object;
-            nd.cap = r.value().cap;
-            proc::fd_set(me, fd, nd);
-
-            lib::u8 ctl[20]{};
-            wr_le64(ctl + 0, 20);
-            wr_le32(ctl + 8, 1);                    // SOL_SOCKET
-            wr_le32(ctl + 12, 1);                   // SCM_RIGHTS
-            wr_le32(ctl + 16, static_cast<lib::u32>(fd));
-            arch::copy_to_user(ctl_ptr, ctl, sizeof(ctl));
-        }
-        f.x[10] = r.value().w0;
-        break;
+        f.x[10] = static_cast<u64>(do_recvmsg(a0, a1)); break;
     }
     case Nr_sched_yield:
         //  主动让出。v1 的阻塞式原语（`recvmsg` 空队列）返回 `-EAGAIN`，
@@ -2952,51 +3229,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = static_cast<u64>(do_kill(a0, a1)); break;
     }
     case Nr_rt_sigaction: {
-        //  rt_sigaction(sig, act*, oldact*, sigsetsize)。
-        //
-        // 布局是 musl 实际传过来的那个内核结构（实测得来，不是照抄某份文档）：
-        // handler@0（8 B）、sa_flags@8（8 B）、sa_mask@16（8 B，因为 sigsetsize = 8）
-        // 一共 24 字节。没有 `sa_restorer` —— 返回地址由内核的蹦床页给。
-        //
-        // 佐证（`riscv64-elf-objdump -d user/busybox`，`__libc_sigaction` @0xb9bbe）：
-        // `lw a4,136(a5)`  读用户态结构的 sa_flags（136 = 8 + 128 的 sa_mask）
-        // `sd a3,0(sp)` / `sd a4,8(sp)` / memcpy(sp+16, a5+8, 8)   内核结构 24 B
-        // `li a3,8`        sigsetsize
-        // 旧实现按 `{handler@0, sa_mask@8, sa_flags@16, sa_restorer@24}` 读
-        // `sa_flags` 落在掩码中段、`sa_restorer` 是垃圾（handler 的偏移恰好相同，
-        // 所以老的信号判据"碰巧过"）。
-        const auto sig = static_cast<lib::u32>(a0);
-        if (sig == 0 || sig >= proc::Nsig || proc::sig_uncatchable(sig)) {
-            f.x[10] = static_cast<u64>(-22); break;                                     // -EINVAL
-        }
-        //  `sigsetsize` 必须是 sigset_t 的大小（实测 musl 传 8）。Linux 同样校验，
-        // 不校验就等于接受任意布局的指针。
-        if (a3 != 8) {
-            lib::kprintf("[m0] rt_sigaction: sigsetsize=%u != 8 ⇒ -EINVAL\n",
-                         static_cast<unsigned long>(a3));
-            f.x[10] = static_cast<u64>(-22); break;                                     // -EINVAL
-        }
-        constexpr lib::u64 kKsa_size = 24;
-        const auto me = proc::current();
-        lib::u64 oh = 0, ofl = 0;
-        proc::handler_of(me, sig, oh, ofl);
-
-        if (a2 != 0) {                                    // 回写旧动作（同一布局）
-            if (!vm::user_ok(a2, kKsa_size, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 ob[kKsa_size]{};
-            wr_le64(ob + 0, oh);
-            wr_le64(ob + 8, ofl);                         // sa_flags
-            wr_le64(ob + 16, 0);                          // sa_mask（v1 不保存掩码）
-            arch::copy_to_user(a2, ob, sizeof(ob));
-        }
-        if (a1 != 0) {
-            if (!vm::user_ok(a1, kKsa_size, false)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 nb[kKsa_size]{};
-            arch::copy_from_user(nb, a1, sizeof(nb));
-            proc::set_handler(me, sig, rd_le64(nb + 0), rd_le64(nb + 8));
-        }
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_rt_sigaction(a0, a1, a2, a3)); break;
     }
     case Nr_rt_sigprocmask: {
         f.x[10] = static_cast<u64>(do_rt_sigprocmask(a0, a1, a2));
@@ -3037,99 +3270,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         return;                                              // 不推进 sepc
     }
     case Nr_utimensat: {
-        //  utimensat(dirfd, path, times[2], flags)。
-        //
-        // `times` 为 0 表示"现在"；否则是两项 `timespec`（访问时间、修改时间），
-        // 每项 16 字节。本内核只记修改时间，而且只记在覆盖层条目上 ——
-        // 归档条目不可写，对它"接受但只记内存"（时间戳进不了归档）。
-        // `flags` 只接受 0。
-        constexpr lib::u64 kUtimens_omit = 0x3FFF'FFFEull;
-        const lib::u64 times_va = a2;
-        lib::u64 mtime_sec = static_cast<lib::u64>(arch::read_time() / 10'000'000ull);
-        bool want_time = true;
-
-        if (times_va != 0) {
-            if (!vm::user_ok(times_va, 32, false)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 ts[32]{};
-            arch::copy_from_user(ts, times_va, sizeof(ts));
-            const lib::u64 mt_sec = rd_le64(ts + 16);
-            const lib::u64 mt_ns  = rd_le64(ts + 24);
-            if (mt_ns == kUtimens_omit) { want_time = false; }
-            else { mtime_sec = mt_sec; }
-        }
-        if (a3 != 0) { f.x[10] = static_cast<u64>(-22); break; }                  // -EINVAL
-
-        const auto me = proc::current();
-        lib::u64 entry = 0;
-
-        if (a1 == 0) {
-            /* `futimens(fd, …)`：对打开的文件描述操作 */
-            const auto d = proc::fd_get(me, a0);
-            if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-            if (d.value().kind == proc::Fd_kind_dir) { f.x[10] = static_cast<u64>(-21); break; }
-            if (d.value().kind != proc::Fd_kind_file) { f.x[10] = static_cast<u64>(-22); break; }
-            if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
-                                               static_cast<lib::u16>(fs::File_obj::R::Write),
-                                               lib::GAll.mask)) {
-                f.x[10] = static_cast<u64>(-13); break;                           // -EACCES
-            }
-            entry = d.value().object;
-        } else {
-            char rel[fs::Cpio_max_name]{};
-            if (!read_user_cstr_checked(a1, rel, sizeof(rel))) {
-                f.x[10] = static_cast<u64>(-14); break;
-            }
-            const auto snap = proc::get(me);
-            char base_dir[fs::Cpio_max_name]{};
-            lib::Slot_id dir_cap{};
-            if (a0 == static_cast<u64>(-100) || rel[0] == '/') {
-                base_dir[0] = '/'; base_dir[1] = 0;
-                if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-            } else {
-                const auto d = proc::fd_get(me, a0);
-                if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-                if (d.value().kind != proc::Fd_kind_dir) { f.x[10] = static_cast<u64>(-20); break; }
-                dir_cap = d.value().cap;
-                if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) {
-                    f.x[10] = static_cast<u64>(-9); break;
-                }
-            }
-            char full[fs::Cpio_max_name]{};
-            if (!path_join(base_dir, rel, full, sizeof(full))) {
-                f.x[10] = static_cast<u64>(-36); break;
-            }
-            char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
-            if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) {
-                f.x[10] = static_cast<u64>(-36); break;
-            }
-            if (!fs::is_dir(parent)) { f.x[10] = static_cast<u64>(-2); break; }   // -ENOENT
-            if (!str_eq(parent, base_dir)) {
-                if (!str_eq(parent, "/")) { f.x[10] = static_cast<u64>(-13); break; }
-                if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-            }
-            /* 改的是既有对象的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
-            if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
-                                               static_cast<lib::u16>(fs::Dir_obj::R::Write),
-                                               lib::GAll.mask)) {
-                f.x[10] = static_cast<u64>(-13); break;                           // -EACCES
-            }
-            const auto ovp = fs::overlay_open(full);
-            if (ovp.has_value()) {
-                entry = ovp.value();
-            } else {
-                const auto e = fs::open(full);
-                if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }    // -ENOENT
-                entry = e.value();
-            }
-        }
-
-        /* 归档条目不可写：接受这次请求，但不记任何东西（时间戳进不了归档）。 */
-        if (fs::overlay_is(entry) && want_time) {
-            const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
-            if (!r.has_value()) { f.x[10] = static_cast<u64>(-5); break; }
-        }
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_utimensat(a0, a1, a2, a3)); break;
     }
     case Nr_getdents64: {
         f.x[10] = static_cast<u64>(do_getdents64(a0, a1, a2));
@@ -3142,72 +3283,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = static_cast<u64>(do_close(a0)); break;
     }
     case Nr_wait4: {
-        // 必须读第一个参数（pid）与第三个参数（options）：两个都不读的实现会让
-        // 带具体 pid 的等待（`wait4(9999)`）返回别的子进程（实测回到 2）、
-        // 让 `WNOHANG` 阻塞。语义（Linux）：
-        //   · `a0 > 0`：只等那个 pid；不是自己的孩子回 `-ECHILD`；已经收过也回 `-ECHILD`；
-        //   · `a0 == -1` 或 `0`：任意子进程（v1 没有进程组，`0` 与 `-1` 等价）；
-        //   · `a0 < -1`：进程组等待，v1 不支持，回 `-EINVAL`（不假装支持）；
-        //   · `a2 & WNOHANG(1)`：有僵尸立刻收，没有立刻回 `0`（不阻塞）；
-        //     `WUNTRACED(2)`/`WCONTINUED(8)` v1 接受并忽略（我们从不停止/继续子进程，
-        //     语义上等价于"没有可报告的状态变化"）；其它位回 `-EINVAL`。
-        const auto me = proc::current();
-        const auto want = static_cast<lib::i64>(a0);
-        const lib::u64 opts = a2;
-        if (want < -1 || (opts & ~(1ull | 2ull | 8ull)) != 0) {
-            f.x[10] = static_cast<u64>(-22); break;                              // -EINVAL
-        }
-        const proc::Pid target = (want > 0) ? static_cast<proc::Pid>(want) : proc::No_pid;
-        const bool nohang = (opts & 1ull) != 0;
-        // `a2` 的其它位要在日志里显式登记，而不只是写在代码注释里：
-        // `WUNTRACED(2)`/`WCONTINUED(8)` 在 v1 不可能有可报告的状态变化
-        // （我们从不停止/继续子进程），所以"接受并忽略"是语义等价 ——
-        // 但它必须在日志里看得见，否则"未支持"与"没有变化"就分不清了。
-        if ((opts & (2ull | 8ull)) != 0) {
-            lib::kprintf("[m0] wait4: options=0x%x（WUNTRACED/WCONTINUED：v1 从不停止子进程"
-                         " ⇒ 无可报告的状态变化，按等价语义处理）\n",
-                         static_cast<unsigned long>(opts));
-        }
-        if (target != proc::No_pid && proc::find_child(me, target) == proc::No_pid) {
-            f.x[10] = static_cast<u64>(-10); break;                              // -ECHILD
-        }
-        for (;;) {
-            const auto z = proc::find_zombie_child(me, target);
-            if (z.has_value()) {
-                //  POSIX 的 wait 状态统一由 `exit_status_of` 给出：
-                // 正常退出时退出码在 8..15 位；被信号杀死时低 7 位是信号号（WIFSIGNALED）。
-                const u64 code = proc::exit_status_of(z.value());
-                if (a1 != 0) {
-                    if (!vm::user_ok(a1, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }
-                    const lib::u8 st[4] = { static_cast<lib::u8>(code & 0xFF),
-                                            static_cast<lib::u8>((code >> 8) & 0xFF), 0, 0 };
-                    arch::copy_to_user(a1, st, 4);
-                }
-                //  收尸之前先把它的 fd 收掉：被信号杀死的进程走不到 `exit`
-                // 系统调用（它由 `deliver_signal` 直接 `sched::exit_current`），
-                // 于是它持有的管道端只能在这里回收。
-                release_all_fds(z.value());
-                proc::reap(z.value());
-                // 收尸之后立刻回收已死的执行体槽位：不然一个批次里 fork
-                // 超过 `Max_entities` 就开始失败（容量探针实测卡在第 15 次）。
-                {
-                    const lib::usize freed = sched::reclaim_dead();
-                    if (freed != 0) {
-                        lib::kprintf("[m0] sched: 回收 %u 个已死执行体（在册 %u/%u，峰值 %u）\n",
-                                     static_cast<unsigned long>(freed),
-                                     static_cast<unsigned long>(sched::entities_in_use()),
-                                     static_cast<unsigned long>(sched::Max_entities),
-                                     static_cast<unsigned long>(sched::entities_peak()));
-                    }
-                }
-                f.x[10] = z.value();
-                break;
-            }
-            if (!proc::has_children(me)) { f.x[10] = static_cast<u64>(-10); break; }  // -ECHILD
-            if (nohang) { f.x[10] = 0; break; }      // F4：WNOHANG 不阻塞，无事回 0
-            sched::yield();                         // v1 的"阻塞"：让出，稍后再看
-        }
-        break;
+        f.x[10] = static_cast<u64>(do_wait4(a0, a1, a2)); break;
     }
     /* ================= 由 busybox 的 ENOSYS 报告驱动补上的一批系统调用 ================= */
 
@@ -3289,65 +3365,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_ioctl: {
-        //  B3 §6：白名单。没列入的一律 `-ENOTTY` 并留日志 —— A3 是测量项，
-        // 日志里的 `req=` 就是"busybox 到底要什么"的一手答案。
-        const auto me = proc::current();
-        /* G2：所有 fd（含 0/1/2）都必须有真表项 */
-        {
-            const auto d = proc::fd_get(me, a0);
-            if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-        }
-        const lib::u32 req = static_cast<lib::u32>(a1);
-        switch (req) {
-        case 0x5401u: {           // TCGETS：零化的 termios（c_lflag 摆成 ICANON|ECHO|ISIG|IEXTEN）
-            if (!vm::user_ok(a2, 60, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 t[60]{};
-            wr_le32(t + 12, 0x800Bu);
-            arch::copy_to_user(a2, t, sizeof(t));
-            f.x[10] = 0;
-            break;
-        }
-        case 0x5402u:             // TCSETS
-        case 0x5403u:             // TCSETSW
-        case 0x5404u:             // TCSETSF
-            if (!vm::user_ok(a2, 60, false)) { f.x[10] = static_cast<u64>(-14); break; }
-            f.x[10] = 0;          // 接受：v1 不建模终端属性（控制台就是控制台）
-            break;
-        case 0x5413u: {           // TIOCGWINSZ：24x80
-            if (!vm::user_ok(a2, 8, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 ws[8]{};
-            ws[0] = 24; ws[2] = 80;
-            arch::copy_to_user(a2, ws, sizeof(ws));
-            f.x[10] = 0;
-            break;
-        }
-        case 0x540Fu: {           // TIOCGPGRP：前台进程组 = 自己
-            if (!vm::user_ok(a2, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 pg[4]{};
-            wr_le32(pg, static_cast<lib::u32>(me));
-            arch::copy_to_user(a2, pg, sizeof(pg));
-            f.x[10] = 0;
-            break;
-        }
-        case 0x5410u:             // TIOCSPGRP：接受（无会话模型）
-        case 0x540Eu:             // TIOCSCTTY
-        case 0x5422u:             // TIOCNOTTY
-            f.x[10] = 0;
-            break;
-        case 0x541Bu: {           // FIONREAD：v1 不报告可读字节数
-            if (!vm::user_ok(a2, 4, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 z[4]{};
-            arch::copy_to_user(a2, z, sizeof(z));
-            f.x[10] = 0;
-            break;
-        }
-        default:
-            lib::kprintf("[m0] ioctl: fd=%u req=0x%x -> ENOTTY\n",
-                         static_cast<unsigned long>(a0), static_cast<unsigned long>(a1));
-            f.x[10] = static_cast<u64>(-25);
-            break;
-        }
-        break;
+        f.x[10] = static_cast<u64>(do_ioctl(a0, a1, a2)); break;
     }
 
     case Nr_nanosleep: {
