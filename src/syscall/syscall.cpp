@@ -1726,6 +1726,23 @@ constinit lib::u64 g_exit_code = 0;
 
 } // namespace
 
+/* @brief `read` 的 case 体（从 `on_user_ecall` 搬出；B 批次 1 的第一个）。
+ * 搬运规则：只改形状 —— `f.x[10] = X; break;` 变成 `return X;`，
+ * 判断、errno、顺序、日志文本一字未动。
+ * a0 = fd、a1 = buf、a2 = count；分块流式与整段用户范围校验都在 `fd_read` 里。 */
+[[nodiscard]] static lib::i64 do_read(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    return static_cast<lib::i64>(fd_read(proc::current(), a0, a1, a2));
+}
+
+/* @brief `write` 的 case 体（同上）。a0 = fd、a1 = buf、a2 = count。
+ * 分块流式（不再有"256 字节上限就回 EFAULT"的语义错误），
+ * 并且先做整段 `vm::user_ok` 校验；细节全在 `fd_write` 里。 */
+[[nodiscard]] static lib::i64 do_write(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    return static_cast<lib::i64>(fd_write(proc::current(), a0, a1, a2));
+}
+
 void on_user_ecall(arch::Trap_frame& f) noexcept
 {
     const u64 nr = f.x[17];                     // a7 = 系统调用号
@@ -1792,11 +1809,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_write: {
-        // a0 = fd、a1 = buf、a2 = count。
-        // 分块流式（不再有"256 字节上限就回 EFAULT"的语义错误），
-        // 并且先做整段 `vm::user_ok` 校验；细节全在 `fd_write` 里。
-        f.x[10] = static_cast<u64>(fd_write(proc::current(), a0, a1, a2));
-        break;
+        f.x[10] = static_cast<u64>(do_write(a0, a1, a2)); break;
     }
     case Nr_writev: {
         /* writev(fd, iov, iovcnt) —— 逐项写，返回累计字节数（POSIX 允许短写） */
@@ -2143,9 +2156,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
     }
     case Nr_read: {
-        // a0 = fd、a1 = buf、a2 = count；分块流式与整段用户范围校验都在 `fd_read` 里。
-        f.x[10] = static_cast<u64>(fd_read(proc::current(), a0, a1, a2));
-        break;
+        f.x[10] = static_cast<u64>(do_read(a0, a1, a2)); break;
     }
     case Nr_pipe2: {
         //  `pipe2(fds, flags)` —— `fds` 是用户内存里的 int[2]。
