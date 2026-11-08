@@ -1743,6 +1743,279 @@ constinit lib::u64 g_exit_code = 0;
     return static_cast<lib::i64>(fd_write(proc::current(), a0, a1, a2));
 }
 
+/* @brief `close` 的 case 体。a0 = fd。
+ * @return 0，或 -9（-EBADF）。
+ * @note 0/1/2 也是合法 fd：重定向靠 `dup3` 把文件/管道接上去，接上去之后当然要能 `close`；
+ *       无条件拒绝 a0 < 3 会让"重定向过 fd 1"变成关不掉的状态（验收程序实测踩到过）。
+ * @note 等价性：本 case 原有 2 个 break，都在 switch 级（没有循环、没有内层 switch），
+ *       逐一改成 return；判断、errno、顺序、日志一字未动。
+ */
+[[nodiscard]] static lib::i64 do_close(lib::u64 a0) noexcept
+{
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) {
+        return static_cast<lib::i64>(-9);                            // -EBADF
+    }
+    close_fd(me, a0);            // 能力 + 通道引用计数 + ofd（三件事在同一处）
+    return 0;
+}
+
+/* @brief `dup` 的 case 体。a0 = 旧 fd。
+ * @return 新 fd，或 -9（-EBADF）/-24（-EMFILE）。
+ * @note 等价性：本 case 原有 4 个 break，都在 switch 级（第 3 个虽嵌在 if 里，
+ *       但那个 if 不是循环也不是 switch），逐一改成 return；其余一字未动。
+ */
+[[nodiscard]] static lib::i64 do_dup(lib::u64 a0) noexcept
+{
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
+    const lib::u64 nfd = alloc_fd(me, 3);
+    if (nfd == 0) { return static_cast<lib::i64>(-24); }        // -EMFILE
+    auto nd = d.value();
+    if (fd_has_cap(d.value())) {              // G2：控制台没有能力可复制
+        const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+        if (!copy.has_value()) { return static_cast<lib::i64>(-24); }
+        nd.cap = copy.value();
+    }
+    nd.cloexec = false;                       // `dup` 恒清 CLOEXEC（POSIX）
+    proc::fd_set(me, nfd, nd);
+    return static_cast<lib::i64>(nfd);
+}
+
+/* @brief `dup3` 的 case 体。a0 = 旧 fd、a1 = 新 fd、a2 = flags。
+ * @return 成功返回 a1，或 -9（-EBADF）/-22（-EINVAL）/-24（-EMFILE）。
+ * @note 等价性：本 case 原有 6 个 break，都在 switch 级（第 5 个嵌在 if 里，
+ *       但不是循环也不是 switch），逐一改成 return；其余一字未动。
+ */
+[[nodiscard]] static lib::i64 do_dup3(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    const auto me = proc::current();
+    if ((a2 & ~0x8'0000ull) != 0) { return static_cast<lib::i64>(-22); }   // -EINVAL
+    if (a0 == a1) { return static_cast<lib::i64>(-22); }                    // -EINVAL
+    if (a1 >= proc::Max_fds) { return static_cast<lib::i64>(-9); }          // -EBADF
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
+
+    //  先把新描述符准备好，成功之后才动目标：Linux 的 dup2/dup3 在失败时
+    // 不改变 newfd（do_dup2 直到最后一步才 fd_install）。先把目标关掉会让一次
+    // 失败的 dup3(x, 1) 静默丢掉 fd 1。
+    // @see docs/v1/子代理-t15-修复说明.md
+    auto nd = d.value();
+    if (fd_has_cap(d.value())) {              // 控制台没有能力可复制
+        const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+        if (!copy.has_value()) { return static_cast<lib::i64>(-24); }       // -EMFILE
+        nd.cap = copy.value();
+    }
+    nd.cloexec = (a2 & 0x8'0000ull) != 0;
+
+    //  目标已被占用时，用与 close 完全同一条收尾路径释放被覆盖者：
+    // 能力、通道引用计数、以及打开文件描述（ofd）。
+    close_fd(me, a1);
+    proc::fd_set(me, a1, nd);
+    return static_cast<lib::i64>(a1);
+}
+
+/* @brief `writev` 的 case 体。a0 = fd、a1 = iov 数组、a2 = iovcnt。
+ * @return 累计写入字节数，或 -22（-EINVAL，iovcnt 过大）/-14（-EFAULT）。
+ * @note 等价性：本 case 原有 5 个 break —— ① a2 > 8 的提前退出（switch 级 => return）；
+ *       ②③④ 都在 for 循环里（循环 break，原样保留）；⑤ 收尾（switch 级 => return）。
+ *       判断、errno、顺序、日志一字未动。
+ */
+[[nodiscard]] static lib::i64 do_writev(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    /* writev(fd, iov, iovcnt) —— 逐项写，返回累计字节数（POSIX 允许短写） */
+    const auto me = proc::current();
+    if (a2 > 8) { return static_cast<lib::i64>(-22); }              // -EINVAL
+    lib::i64 total = 0;
+    for (lib::u64 i = 0; i < a2; ++i) {
+        if (!vm::user_ok(a1 + i * 16, 16, false)) { total = -14; break; }
+        lib::u8 iov[16]{};
+        arch::copy_from_user(iov, a1 + i * 16, sizeof(iov));
+        const lib::u64 base = rd_le64(iov + 0);
+        const lib::u64 len  = rd_le64(iov + 8);
+        const lib::i64 r = fd_write(me, a0, base, len);
+        if (r < 0) { total = (total > 0) ? total : r; break; }
+        total += r;
+        if (r < static_cast<lib::i64>(len)) { break; }                   // 短写
+    }
+    return total;
+}
+
+/* @brief `readv` 的 case 体。a0 = fd、a1 = iov 数组、a2 = iovcnt。
+ * @return 累计读出字节数，或 -22（-EINVAL）/-14（-EFAULT）。
+ * @note 等价性：同 `do_writev` —— 1 个 switch 级（a2 > 8）与 1 个收尾改成 return，
+ *       循环里的 3 个 break 原样保留；其余一字未动。
+ */
+[[nodiscard]] static lib::i64 do_readv(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    const auto me = proc::current();
+    if (a2 > 8) { return static_cast<lib::i64>(-22); }
+    lib::i64 total = 0;
+    for (lib::u64 i = 0; i < a2; ++i) {
+        if (!vm::user_ok(a1 + i * 16, 16, false)) { total = -14; break; }
+        lib::u8 iov[16]{};
+        arch::copy_from_user(iov, a1 + i * 16, sizeof(iov));
+        const lib::u64 base = rd_le64(iov + 0);
+        const lib::u64 len  = rd_le64(iov + 8);
+        const lib::i64 r = fd_read(me, a0, base, len);
+        if (r < 0) { total = (total > 0) ? total : r; break; }
+        total += r;
+        if (r < static_cast<lib::i64>(len)) { break; }                   // 短读/EOF
+    }
+    return total;
+}
+
+/* @brief `fcntl` 的 case 体。a0 = fd、a1 = cmd、a2 = arg。
+ * @return 0 或新 fd，或 -9（-EBADF）/-22（-EINVAL）/-24（-EMFILE）。
+ * @note 等价性：原有 10 个 break。内层 `switch (a1)` 的每个分支都先写 `f.x[10]` 再
+ *       break，而内层 break 之后只剩外层那个 `break;`（不写 f.x[10]）—— 所以把它们
+ *       逐一改成 return 是等价的。`case 0:` 落到 `case 1030:` 的结构原样保留。
+ */
+[[nodiscard]] static lib::i64 do_fcntl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    //  fcntl(fd, cmd, arg) —— v1 只做与 fd 生命周期有关的那几条（busybox 实测调用 23 次）：
+    // F_DUPFD(0) / F_GETFD(1) / F_SETFD(2) / F_GETFL(3) / F_SETFL(4)；
+    // 其余（F_GETLK/F_SETLK/F_SETLKW/F_GETOWN…）则 `-EINVAL`，不假装支持锁。
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
+    switch (a1) {
+    case 0:                                     // F_DUPFD：最小可用 fd ≥ arg
+    case 1030: {                                // F_DUPFD_CLOEXEC：同上，且新 fd 置 CLOEXEC
+        //  busybox 的 shell 保存 fd 时用 1030（反汇编里 5 处），缺了它嵌套层的
+        // 重定向会直接失败。两者只差一个 CLOEXEC 位。
+        // @see docs/v1/子代理-t15-修复说明.md
+        const bool want_cloexec = (a1 == 1030);
+        const lib::u64 from = (a2 >= 3) ? a2 : 3;
+        const lib::u64 nfd = alloc_fd(me, from);
+        if (nfd == 0) { return static_cast<lib::i64>(-24); }
+        auto nd = d.value();
+        if (fd_has_cap(d.value())) {          // 控制台没有能力可复制
+            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
+            if (!copy.has_value()) { return static_cast<lib::i64>(-24); }
+            nd.cap = copy.value();
+        }
+        nd.cloexec = want_cloexec;
+        proc::fd_set(me, nfd, nd);
+        return static_cast<lib::i64>(nfd);
+    }
+    case 1:                                     // F_GETFD
+        return static_cast<lib::i64>(d.value().cloexec ? 1u : 0u);  // FD_CLOEXEC
+    case 2: {                                   // F_SETFD
+        auto nd = d.value();
+        nd.cloexec = (a2 & 1u) != 0;
+        proc::fd_set(me, a0, nd);
+        return 0;
+    }
+    case 3:                                     // F_GETFL：v1 只有"读/写"两种能力
+        return static_cast<lib::i64>((d.value().kind == 2) ? 0x800u   /* O_NONBLOCK（管道是非阻塞的） */
+                                     : ((d.value().kind == 1) ? 0u : 0u));
+    case 4:                                     // F_SETFL：接受并忽略（非阻塞恒真）
+        return 0;
+    default:
+        //  未实现的命令要在日志里可见：静默的 EINVAL 会让「busybox 到底要什么」
+        // 无从读起（ioctl/ENOSYS 是同一套纪律）。
+        // @see docs/v1/子代理-t15-修复说明.md
+        lib::kprintf("[m0] fcntl: fd=%u cmd=0x%x -> EINVAL\n",
+                     static_cast<unsigned>(a0), static_cast<unsigned>(a1));
+        return static_cast<lib::i64>(-22);      // -EINVAL
+    }
+}
+
+/* @brief `lseek` 的 case 体。a0 = fd、a1 = 偏移（有符号）、a2 = whence。
+ * @return 新偏移，或 -9/-29/-13/-22。
+ * @note 等价性：原有 10 个 break，其中 4 个必须保留 —— 内层 `switch (a2)` 里的
+ *       `case 0/1/2/default: base = …; break;` 不写 `f.x[10]`，它们只是选基准并把
+ *       控制权交回本函数体；改成 return 会错。其余 6 个（3 个提前退出、2 个 -22、
+ *       1 个收尾）都写了 `f.x[10]`，逐一改成 return。
+ */
+[[nodiscard]] static lib::i64 do_lseek(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
+    if (d.value().kind == 2 || d.value().kind == 3 || d.value().kind == 4) {
+        return static_cast<lib::i64>(-29);                                  // -ESPIPE
+    }
+    // 收窄必须在这里生效：Seek 是文件的专属权利（参见 ADR-0024）。
+    // 能走到这里的 kind 必然是文件 —— 上面已把通道、目录、控制台挡成 ESPIPE。
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                       static_cast<lib::u16>(fs::File_obj::R::Seek),
+                                       lib::GAll.mask)) {
+        return static_cast<lib::i64>(-13);                                  // -EACCES
+    }
+    const auto sz = fs::size_of(d.value().object);
+    const lib::u64 size = sz.has_value() ? sz.value() : 0;
+    const auto off = static_cast<lib::i64>(a1);                                  // 有符号
+    // `SEEK_CUR` 的基准与结果的落点都必须是共享的打开文件描述：
+    // 用 fd 的私有偏移会让 `dup` 出来的另一个 fd 看不到这次移动。
+    const auto ofd = proc::ofd_get(me, d.value().ofd);
+    const lib::u64 cur = ofd.has_value() ? ofd.value().offset : d.value().offset;
+    lib::i64 base = 0;
+    switch (a2) {
+    case 0: base = 0; break;                                                     // SEEK_SET
+    case 1: base = static_cast<lib::i64>(cur); break;                             // SEEK_CUR
+    case 2: base = static_cast<lib::i64>(size); break;                            // SEEK_END
+    default: base = -1; break;
+    }
+    if (base < 0) { return static_cast<lib::i64>(-22); }                     // -EINVAL
+    const lib::i64 nv = base + off;
+    if (nv < 0) { return static_cast<lib::i64>(-22); }
+    if (ofd.has_value()) {
+        auto o = ofd.value();
+        o.offset = static_cast<lib::u64>(nv);
+        proc::ofd_set(me, d.value().ofd, o);
+    } else {
+        auto nd = d.value();
+        nd.offset = static_cast<lib::u64>(nv);
+        proc::fd_set(me, a0, nd);
+    }
+    return nv;
+}
+
+/* @brief `fstat` 的 case 体。a0 = fd、a1 = 用户 stat 缓冲。
+ * @return 0，或 -9（-EBADF）/-13（-EACCES）/-14（-EFAULT）。
+ * @note 等价性：原有 4 个 break，每一个都先写了 `f.x[10]`（含 else 分支里的 -9），
+ *       所以全部改成 return，不需要传"原 f.x[10] 初值"。任务说明里"有一个 break
+ *       前面没有赋值"的前提经实测不成立（那一行是先写 -9 再 break）。
+ */
+[[nodiscard]] static lib::i64 do_fstat(lib::u64 a0, lib::u64 a1) noexcept
+{
+    const auto me = proc::current();
+    if (a1 == 0 || !vm::user_ok(a1, 128, true)) { return static_cast<lib::i64>(-14); }
+    const lib::u64 now = arch::read_time() / 10'000'000ull;      // 10 MHz 则 秒
+    lib::u8 st[128]{};
+    const auto d = proc::fd_get(me, a0);
+    if (d.has_value() && d.value().used) {
+        if (d.value().kind == 1) {                               // 文件
+            // GetAttr 同理：收窄到 0 之后 fstat 不该再成功（参见 ADR-0024）。
+            // 只对文件生效：目录与控制台没有 GetAttr 权利，加在这里会误伤 ls。
+            if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                               static_cast<lib::u16>(fs::File_obj::R::GetAttr),
+                                               lib::GAll.mask)) {
+                return static_cast<lib::i64>(-13);                              // -EACCES
+            }
+            const auto sz = fs::size_of(d.value().object);
+            fill_stat(st, d.value().object, 0o100644u, 1,
+                      sz.has_value() ? sz.value() : 0, fs::mtime_of(d.value().object));
+        } else if (d.value().kind == 3) {                        // 目录
+            fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
+        } else if (d.value().kind == 4) {                        // 控制台（字符设备）
+            fill_stat(st, a0, 0o020600u, 1, 0, now);
+        } else {                                                 // 管道
+            fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
+        }
+    } else {
+        //  G2：0/1/2 现在有真表项（`Fd_kind_console`，走上面的 kind 分支）则
+        // 这里不再给 0/1/2 兜底；没表项就是 `-EBADF`（Linux 语义）。
+        return static_cast<lib::i64>(-9);                          // -EBADF
+    }
+    arch::copy_to_user(a1, st, 128);
+    return 0;
+}
+
 void on_user_ecall(arch::Trap_frame& f) noexcept
 {
     const u64 nr = f.x[17];                     // a7 = 系统调用号
@@ -1812,41 +2085,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = static_cast<u64>(do_write(a0, a1, a2)); break;
     }
     case Nr_writev: {
-        /* writev(fd, iov, iovcnt) —— 逐项写，返回累计字节数（POSIX 允许短写） */
-        const auto me = proc::current();
-        if (a2 > 8) { f.x[10] = static_cast<u64>(-22); break; }              // -EINVAL
-        lib::i64 total = 0;
-        for (lib::u64 i = 0; i < a2; ++i) {
-            if (!vm::user_ok(a1 + i * 16, 16, false)) { total = -14; break; }
-            lib::u8 iov[16]{};
-            arch::copy_from_user(iov, a1 + i * 16, sizeof(iov));
-            const lib::u64 base = rd_le64(iov + 0);
-            const lib::u64 len  = rd_le64(iov + 8);
-            const lib::i64 r = fd_write(me, a0, base, len);
-            if (r < 0) { total = (total > 0) ? total : r; break; }
-            total += r;
-            if (r < static_cast<lib::i64>(len)) { break; }                   // 短写
-        }
-        f.x[10] = static_cast<u64>(total);
-        break;
+        f.x[10] = static_cast<u64>(do_writev(a0, a1, a2)); break;
     }
     case Nr_readv: {
-        const auto me = proc::current();
-        if (a2 > 8) { f.x[10] = static_cast<u64>(-22); break; }
-        lib::i64 total = 0;
-        for (lib::u64 i = 0; i < a2; ++i) {
-            if (!vm::user_ok(a1 + i * 16, 16, false)) { total = -14; break; }
-            lib::u8 iov[16]{};
-            arch::copy_from_user(iov, a1 + i * 16, sizeof(iov));
-            const lib::u64 base = rd_le64(iov + 0);
-            const lib::u64 len  = rd_le64(iov + 8);
-            const lib::i64 r = fd_read(me, a0, base, len);
-            if (r < 0) { total = (total > 0) ? total : r; break; }
-            total += r;
-            if (r < static_cast<lib::i64>(len)) { break; }                   // 短读/EOF
-        }
-        f.x[10] = static_cast<u64>(total);
-        break;
+        f.x[10] = static_cast<u64>(do_readv(a0, a1, a2)); break;
     }
     case Nr_brk:
         f.x[10] = static_cast<u64>(do_brk(a0));
@@ -2693,17 +2935,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_close: {
-        // 0/1/2 也是合法 fd：重定向靠 `dup3` 把文件/管道接上去，
-        // 接上去之后当然要能 `close`。无条件拒绝 `a0 < 3` 会让"重定向过 fd 1"
-        // 变成关不掉的状态 —— `b3` 验收程序实测踩到过这一条。
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) {
-            f.x[10] = static_cast<u64>(-9); break;                            // -EBADF
-        }
-        close_fd(me, a0);            // 能力 + 通道引用计数 + ofd（三件事在同一处）
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_close(a0)); break;
     }
     case Nr_wait4: {
         // 必须读第一个参数（pid）与第三个参数（options）：两个都不读的实现会让
@@ -2837,21 +3069,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_dup: {
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-        const lib::u64 nfd = alloc_fd(me, 3);
-        if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }        // -EMFILE
-        auto nd = d.value();
-        if (fd_has_cap(d.value())) {              // G2：控制台没有能力可复制
-            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
-            if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
-            nd.cap = copy.value();
-        }
-        nd.cloexec = false;                       // `dup` 恒清 CLOEXEC（POSIX）
-        proc::fd_set(me, nfd, nd);
-        f.x[10] = nfd;
-        break;
+        f.x[10] = static_cast<u64>(do_dup(a0)); break;
     }
 
     case Nr_cap_rights_limit: {
@@ -2884,169 +3102,19 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_dup3: {
-        /* dup3(oldfd, newfd, flags)：可以覆盖 0/1/2（这就是重定向的实现基础） */
-        const auto me = proc::current();
-        if ((a2 & ~0x8'0000ull) != 0) { f.x[10] = static_cast<u64>(-22); break; }   // -EINVAL
-        if (a0 == a1) { f.x[10] = static_cast<u64>(-22); break; }                    // -EINVAL
-        if (a1 >= proc::Max_fds) { f.x[10] = static_cast<u64>(-9); break; }          // -EBADF
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-
-        //  先把新描述符准备好，成功之后才动目标：Linux 的 dup2/dup3 在失败时
-        // 不改变 newfd（do_dup2 直到最后一步才 fd_install）。先把目标关掉会让一次
-        // 失败的 dup3(x, 1) 静默丢掉 fd 1。
-        // @see docs/v1/子代理-t15-修复说明.md
-        auto nd = d.value();
-        if (fd_has_cap(d.value())) {              // 控制台没有能力可复制
-            const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
-            if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }       // -EMFILE
-            nd.cap = copy.value();
-        }
-        nd.cloexec = (a2 & 0x8'0000ull) != 0;
-
-        //  目标已被占用时，用与 close 完全同一条收尾路径释放被覆盖者：
-        // 能力、通道引用计数、以及打开文件描述（ofd）。
-        close_fd(me, a1);
-        proc::fd_set(me, a1, nd);
-        f.x[10] = a1;
-        break;
+        f.x[10] = static_cast<u64>(do_dup3(a0, a1, a2)); break;
     }
 
     case Nr_fcntl: {
-        //  fcntl(fd, cmd, arg) —— v1 只做与 fd 生命周期有关的那几条（busybox 实测调用 23 次）：
-        // F_DUPFD(0) / F_GETFD(1) / F_SETFD(2) / F_GETFL(3) / F_SETFL(4)；
-        // 其余（F_GETLK/F_SETLK/F_SETLKW/F_GETOWN…）则 `-EINVAL`，不假装支持锁。
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-        switch (a1) {
-        case 0:                                     // F_DUPFD：最小可用 fd ≥ arg
-        case 1030: {                                // F_DUPFD_CLOEXEC：同上，且新 fd 置 CLOEXEC
-            //  busybox 的 shell 保存 fd 时用 1030（反汇编里 5 处），缺了它嵌套层的
-            // 重定向会直接失败。两者只差一个 CLOEXEC 位。
-            // @see docs/v1/子代理-t15-修复说明.md
-            const bool want_cloexec = (a1 == 1030);
-            const lib::u64 from = (a2 >= 3) ? a2 : 3;
-            const lib::u64 nfd = alloc_fd(me, from);
-            if (nfd == 0) { f.x[10] = static_cast<u64>(-24); break; }
-            auto nd = d.value();
-            if (fd_has_cap(d.value())) {          // 控制台没有能力可复制
-                const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
-                if (!copy.has_value()) { f.x[10] = static_cast<u64>(-24); break; }
-                nd.cap = copy.value();
-            }
-            nd.cloexec = want_cloexec;
-            proc::fd_set(me, nfd, nd);
-            f.x[10] = nfd;
-            break;
-        }
-        case 1:                                     // F_GETFD
-            f.x[10] = d.value().cloexec ? 1u : 0u;  // FD_CLOEXEC
-            break;
-        case 2: {                                   // F_SETFD
-            auto nd = d.value();
-            nd.cloexec = (a2 & 1u) != 0;
-            proc::fd_set(me, a0, nd);
-            f.x[10] = 0;
-            break;
-        }
-        case 3:                                     // F_GETFL：v1 只有"读/写"两种能力
-            f.x[10] = (d.value().kind == 2) ? 0x800u   /* O_NONBLOCK（管道是非阻塞的） */
-                     : ((d.value().kind == 1) ? 0u : 0u);
-            break;
-        case 4:                                     // F_SETFL：接受并忽略（非阻塞恒真）
-            f.x[10] = 0;
-            break;
-        default:
-            //  未实现的命令要在日志里可见：静默的 EINVAL 会让「busybox 到底要什么」
-            // 无从读起（ioctl/ENOSYS 是同一套纪律）。
-            // @see docs/v1/子代理-t15-修复说明.md
-            lib::kprintf("[m0] fcntl: fd=%u cmd=0x%x -> EINVAL\n",
-                         static_cast<unsigned>(a0), static_cast<unsigned>(a1));
-            f.x[10] = static_cast<u64>(-22);        // -EINVAL
-            break;
-        }
-        break;
+        f.x[10] = static_cast<u64>(do_fcntl(a0, a1, a2)); break;
     }
 
     case Nr_lseek: {
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-        if (d.value().kind == 2 || d.value().kind == 3 || d.value().kind == 4) {
-            f.x[10] = static_cast<u64>(-29); break;                                  // -ESPIPE
-        }
-        // 收窄必须在这里生效：Seek 是文件的专属权利（参见 ADR-0024）。
-        // 能走到这里的 kind 必然是文件 —— 上面已把通道、目录、控制台挡成 ESPIPE。
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
-                                           static_cast<lib::u16>(fs::File_obj::R::Seek),
-                                           lib::GAll.mask)) {
-            f.x[10] = static_cast<u64>(-13); break;                                  // -EACCES
-        }
-        const auto sz = fs::size_of(d.value().object);
-        const lib::u64 size = sz.has_value() ? sz.value() : 0;
-        const auto off = static_cast<lib::i64>(a1);                                  // 有符号
-        // `SEEK_CUR` 的基准与结果的落点都必须是共享的打开文件描述：
-        // 用 fd 的私有偏移会让 `dup` 出来的另一个 fd 看不到这次移动。
-        const auto ofd = proc::ofd_get(me, d.value().ofd);
-        const lib::u64 cur = ofd.has_value() ? ofd.value().offset : d.value().offset;
-        lib::i64 base = 0;
-        switch (a2) {
-        case 0: base = 0; break;                                                     // SEEK_SET
-        case 1: base = static_cast<lib::i64>(cur); break;                             // SEEK_CUR
-        case 2: base = static_cast<lib::i64>(size); break;                            // SEEK_END
-        default: base = -1; break;
-        }
-        if (base < 0) { f.x[10] = static_cast<u64>(-22); break; }                     // -EINVAL
-        const lib::i64 nv = base + off;
-        if (nv < 0) { f.x[10] = static_cast<u64>(-22); break; }
-        if (ofd.has_value()) {
-            auto o = ofd.value();
-            o.offset = static_cast<lib::u64>(nv);
-            proc::ofd_set(me, d.value().ofd, o);
-        } else {
-            auto nd = d.value();
-            nd.offset = static_cast<lib::u64>(nv);
-            proc::fd_set(me, a0, nd);
-        }
-        f.x[10] = static_cast<lib::u64>(nv);
-        break;
+        f.x[10] = static_cast<u64>(do_lseek(a0, a1, a2)); break;
     }
 
     case Nr_fstat: {
-        const auto me = proc::current();
-        if (a1 == 0 || !vm::user_ok(a1, 128, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        const lib::u64 now = arch::read_time() / 10'000'000ull;      // 10 MHz 则 秒
-        lib::u8 st[128]{};
-        const auto d = proc::fd_get(me, a0);
-        if (d.has_value() && d.value().used) {
-            if (d.value().kind == 1) {                               // 文件
-                // GetAttr 同理：收窄到 0 之后 fstat 不该再成功（参见 ADR-0024）。
-                // 只对文件生效：目录与控制台没有 GetAttr 权利，加在这里会误伤 ls。
-                if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
-                                                   static_cast<lib::u16>(fs::File_obj::R::GetAttr),
-                                                   lib::GAll.mask)) {
-                    f.x[10] = static_cast<u64>(-13); break;                              // -EACCES
-                }
-                const auto sz = fs::size_of(d.value().object);
-                fill_stat(st, d.value().object, 0o100644u, 1,
-                          sz.has_value() ? sz.value() : 0, fs::mtime_of(d.value().object));
-            } else if (d.value().kind == 3) {                        // 目录
-                fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
-            } else if (d.value().kind == 4) {                        // 控制台（字符设备）
-                fill_stat(st, a0, 0o020600u, 1, 0, now);
-            } else {                                                 // 管道
-                fill_stat(st, d.value().object, 0o010600u, 1, 0, now);
-            }
-        } else {
-            //  G2：0/1/2 现在有真表项（`Fd_kind_console`，走上面的 kind 分支）则
-            // 这里不再给 0/1/2 兜底；没表项就是 `-EBADF`（Linux 语义）。
-            f.x[10] = static_cast<u64>(-9);                          // -EBADF
-            break;
-        }
-        arch::copy_to_user(a1, st, 128);
-        f.x[10] = 0;
-        break;
+        f.x[10] = static_cast<u64>(do_fstat(a0, a1)); break;
     }
 
     case Nr_ioctl: {
