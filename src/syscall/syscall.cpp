@@ -2186,6 +2186,116 @@ constinit lib::u64 g_exit_code = 0;
     arch::copy_to_user(a2, st, sizeof(st));
     return static_cast<lib::i64>(0);
 }
+/* getcwd 的 case 体（批次 4）。等价性：4 个 break 全是 switch 退出——
+ * 其中一个在裸 { } 块里（那个块不是循环也不是 switch），while 里没有 break。 */
+[[nodiscard]] static lib::i64 do_getcwd(lib::u64 a0, lib::u64 a1) noexcept
+{
+    //  cwd 由 `chdir` 维护（没设过就是 `/`）。`buf == 0` 在 Linux 上是"内核分配"，
+    // v1 不支持  `-EINVAL`（不假装支持）。
+    if (a0 == 0) { return static_cast<lib::i64>(-22); }                  // -EINVAL
+    if (!vm::user_ok(a0, a1, true)) { return static_cast<lib::i64>(-14); }
+    char cbuf[fs::Cpio_max_name]{};
+    const char* c = cwd_into(proc::current(), cbuf, sizeof(cbuf));
+    lib::usize n = 0;
+    while (c[n] != 0) { ++n; }
+    if (a1 < n + 1) { return static_cast<lib::i64>(-34); }               // -ERANGE
+    arch::copy_to_user(a0, c, n + 1);
+    return static_cast<lib::i64>(a0);
+}
+
+/* rt_sigprocmask 的 case 体（批次 4）。等价性：3 个 break 全在 if 里、
+ * 都退出 switch（两个 if 都不是循环），无循环 break、无内层 switch。 */
+[[nodiscard]] static lib::i64 do_rt_sigprocmask(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    /* rt_sigprocmask(how, set*, oldset*, sigsetsize) */
+    const auto me = proc::current();
+    const lib::u32 old = proc::blocked_of(me);
+    lib::u32 set = 0;
+    if (a1 != 0) {
+        if (!vm::user_ok(a1, 8, false)) { return static_cast<lib::i64>(-14); }
+        lib::u8 sb[8]{};
+        arch::copy_from_user(sb, a1, sizeof(sb));
+        set = rd_le32(sb);
+    }
+    proc::set_blocked(me, set, static_cast<lib::u32>(a0));
+    if (a2 != 0) {
+        if (!vm::user_ok(a2, 8, true)) { return static_cast<lib::i64>(-14); }
+        lib::u8 ob[8]{};
+        wr_le32(ob, old);
+        arch::copy_to_user(a2, ob, sizeof(ob));
+    }
+    return 0;
+}
+
+/* socketpair 的 case 体（批次 4）。等价性：4 个 break 全是 switch 退出；
+ * 那个 for 循环里没有 break（只有 if/else 给 fd_a/fd_b 赋值）。 */
+[[nodiscard]] static lib::i64 do_socketpair(lib::u64 a3) noexcept
+{
+    /* socketpair(domain, type, protocol, sv[2]) —— v1 忽略前三个参数 */
+    const auto me = proc::current();
+    // 同 pipe2：校验必须在分配之前（参见 docs/v1/调研-管道端能力.md）。
+    if (!vm::user_ok(a3, sizeof(lib::u32) * 2, true)) {
+        return static_cast<lib::i64>(-14);                              // -EFAULT
+    }
+
+    const auto ends = ipc::create_socketpair(proc::space_of(me));
+    if (!ends.has_value()) {
+        return static_cast<lib::i64>(channel_full_errno("socketpair"));
+    }
+
+    lib::u64 fd_a = 0, fd_b = 0;
+    for (lib::u64 k = 3; k < proc::Max_fds && (fd_a == 0 || fd_b == 0); ++k) {
+        const auto d = proc::fd_get(me, k);
+        if (d.has_value() && !d.value().used) {
+            if (fd_a == 0) { fd_a = k; } else { fd_b = k; }
+        }
+    }
+    if (fd_a == 0 || fd_b == 0) { return static_cast<lib::i64>(-24); }
+
+    const lib::u64 ch = ipc::channel_of_slot(proc::space_of(me), ends.value().a.id());
+    proc::File_desc da{};
+    da.used = true; da.kind = 2; da.object = ch; da.cap = ends.value().a.id();
+    proc::fd_set(me, fd_a, da);
+    proc::File_desc db{};
+    db.used = true; db.kind = 2; db.object = ch; db.cap = ends.value().b.id();
+    proc::fd_set(me, fd_b, db);
+
+    const lib::u32 sv[2] = { static_cast<lib::u32>(fd_a), static_cast<lib::u32>(fd_b) };
+    /* copy_to_user 是 void —— 它没有失败通道，这是有意的：
+     * 上面那条 user_ok 已经把整段范围验过，所以这里不可能 fault。
+     * 因此不要给这里加返回值检查（加了只能得到假的分支）。 */
+    arch::copy_to_user(a3, sv, sizeof(sv));
+    return 0;
+}
+
+/* prlimit64 的 case 体（批次 4）。等价性：外层三个 break 在 if 里、末尾一个，
+ * 都退出 switch；内层 switch (a1) 的六个 break 只选 cur/max，必须原样保留。 */
+[[nodiscard]] static lib::i64 do_prlimit64(lib::u64 a0, lib::u64 a1, lib::u64 a2,
+                                           lib::u64 a3) noexcept
+{
+    /* 资源上限查询：v1 只做只读，改上限的请求回 `-EPERM`（不假装能改）。 */
+    // `new != 0`（想改上限）回 `-EPERM` —— 不假装能改。
+    if (a0 != 0 && a0 != static_cast<lib::u64>(proc::current())) {
+        return static_cast<lib::i64>(-3);                               // -ESRCH
+    }
+    if (a2 != 0) { return static_cast<lib::i64>(-1); }                  // -EPERM
+    if (a3 == 0 || !vm::user_ok(a3, 16, true)) { return static_cast<lib::i64>(-14); }
+    lib::u64 cur = ~0ull, max = ~0ull;
+    switch (a1) {
+    case 2:  cur = max = vm::USER_HEAP_MAX - vm::USER_HEAP_BASE; break;   // RLIMIT_DATA
+    case 3:  cur = max = vm::USER_STACK_PAGES * vm::PAGE_SIZE; break;     // RLIMIT_STACK
+    case 4:  cur = max = 0; break;                                        // RLIMIT_CORE
+    case 7:  cur = max = proc::Max_fds; break;                            // RLIMIT_NOFILE
+    case 9:  cur = max = vm::USER_LIMIT; break;                           // RLIMIT_AS
+    default: break;                                                       // 其余 = 无限
+    }
+    lib::u8 rl[16]{};
+    wr_le64(rl + 0, cur);
+    wr_le64(rl + 8, max);
+    arch::copy_to_user(a3, rl, sizeof(rl));
+    return 0;
+}
+
 void on_user_ecall(arch::Trap_frame& f) noexcept
 {
     const u64 nr = f.x[17];                     // a7 = 系统调用号
@@ -2622,43 +2732,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_socketpair: {
-        /* socketpair(domain, type, protocol, sv[2]) —— v1 忽略前三个参数 */
-        const auto me = proc::current();
-        // 同 pipe2：校验必须在分配之前（参见 docs/v1/调研-管道端能力.md）。
-        if (!vm::user_ok(a3, sizeof(lib::u32) * 2, true)) {
-            f.x[10] = static_cast<u64>(-14); break;                  // -EFAULT
-        }
-
-        const auto ends = ipc::create_socketpair(proc::space_of(me));
-        if (!ends.has_value()) {
-            f.x[10] = static_cast<u64>(channel_full_errno("socketpair")); break;
-        }
-
-        lib::u64 fd_a = 0, fd_b = 0;
-        for (lib::u64 k = 3; k < proc::Max_fds && (fd_a == 0 || fd_b == 0); ++k) {
-            const auto d = proc::fd_get(me, k);
-            if (d.has_value() && !d.value().used) {
-                if (fd_a == 0) { fd_a = k; } else { fd_b = k; }
-            }
-        }
-        if (fd_a == 0 || fd_b == 0) { f.x[10] = static_cast<u64>(-24); break; }
-
-        const lib::u64 ch = ipc::channel_of_slot(proc::space_of(me), ends.value().a.id());
-        proc::File_desc da{};
-        da.used = true; da.kind = 2; da.object = ch; da.cap = ends.value().a.id();
-        proc::fd_set(me, fd_a, da);
-        proc::File_desc db{};
-        db.used = true; db.kind = 2; db.object = ch; db.cap = ends.value().b.id();
-        proc::fd_set(me, fd_b, db);
-
-        const lib::u32 sv[2] = { static_cast<lib::u32>(fd_a), static_cast<lib::u32>(fd_b) };
-        /* copy_to_user 是 void —— 它没有失败通道，这是有意的：
-         * 上面那条 user_ok 已经把【整段】范围验过，所以这里不可能 fault。
-         * 因此不要给这里加返回值检查（加了只能得到假的分支）。 */
-        arch::copy_to_user(a3, sv, sizeof(sv));
-        f.x[10] = 0;
+        f.x[10] = static_cast<u64>(do_socketpair(a3));
         break;
     }
+
     case Nr_sendmsg: {
         /* sendmsg(sockfd, msghdr*, flags) —— v1 只认第一个 iovec 与一个 SCM_RIGHTS fd */
         const auto me = proc::current();
@@ -2839,26 +2916,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_rt_sigprocmask: {
-        /* rt_sigprocmask(how, set*, oldset*, sigsetsize) */
-        const auto me = proc::current();
-        const lib::u32 old = proc::blocked_of(me);
-        lib::u32 set = 0;
-        if (a1 != 0) {
-            if (!vm::user_ok(a1, 8, false)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 sb[8]{};
-            arch::copy_from_user(sb, a1, sizeof(sb));
-            set = rd_le32(sb);
-        }
-        proc::set_blocked(me, set, static_cast<lib::u32>(a0));
-        if (a2 != 0) {
-            if (!vm::user_ok(a2, 8, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            lib::u8 ob[8]{};
-            wr_le32(ob, old);
-            arch::copy_to_user(a2, ob, sizeof(ob));
-        }
-        f.x[10] = 0;
+        f.x[10] = static_cast<u64>(do_rt_sigprocmask(a0, a1, a2));
         break;
     }
+
     case Nr_rt_sigreturn: {
         // 信号返回的唯一路径（第 633 行的原文，参见 S5.3）。
         // 恢复的上下文就是一个 `Trap_frame`（`sizeof` = 544 字节，含 FP），
@@ -3138,19 +3199,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_getcwd:
-        //  cwd 由 `chdir` 维护（没设过就是 `/`）。`buf == 0` 在 Linux 上是"内核分配"，
-        // v1 不支持  `-EINVAL`（不假装支持）。
-        if (a0 == 0) { f.x[10] = static_cast<u64>(-22); break; }        // -EINVAL
-        if (!vm::user_ok(a0, a1, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        {
-            char cbuf[fs::Cpio_max_name]{};
-            const char* c = cwd_into(proc::current(), cbuf, sizeof(cbuf));
-            lib::usize n = 0;
-            while (c[n] != 0) { ++n; }
-            if (a1 < n + 1) { f.x[10] = static_cast<u64>(-34); break; }  // -ERANGE
-            arch::copy_to_user(a0, c, n + 1);
-        }
-        f.x[10] = a0;
+        f.x[10] = static_cast<u64>(do_getcwd(a0, a1));
         break;
 
     case Nr_chdir:
@@ -3284,43 +3333,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     }
 
     case Nr_prlimit64: {
-        /* 资源上限查询：v1 只做只读，改上限的请求回 `-EPERM`（不假装能改）。 */
-        // `new != 0`（想改上限）回 `-EPERM` —— 不假装能改。
-        if (a0 != 0 && a0 != static_cast<lib::u64>(proc::current())) {
-            f.x[10] = static_cast<u64>(-3); break;                   // -ESRCH
-        }
-        if (a2 != 0) { f.x[10] = static_cast<u64>(-1); break; }      // -EPERM
-        if (a3 == 0 || !vm::user_ok(a3, 16, true)) { f.x[10] = static_cast<u64>(-14); break; }
-        lib::u64 cur = ~0ull, max = ~0ull;
-        switch (a1) {
-        case 2:  cur = max = vm::USER_HEAP_MAX - vm::USER_HEAP_BASE; break;   // RLIMIT_DATA
-        case 3:  cur = max = vm::USER_STACK_PAGES * vm::PAGE_SIZE; break;     // RLIMIT_STACK
-        case 4:  cur = max = 0; break;                                        // RLIMIT_CORE
-        case 7:  cur = max = proc::Max_fds; break;                            // RLIMIT_NOFILE
-        case 9:  cur = max = vm::USER_LIMIT; break;                           // RLIMIT_AS
-        default: break;                                                       // 其余 = 无限
-        }
-        lib::u8 rl[16]{};
-        wr_le64(rl + 0, cur);
-        wr_le64(rl + 8, max);
-        arch::copy_to_user(a3, rl, sizeof(rl));
-        f.x[10] = 0;
+        f.x[10] = static_cast<u64>(do_prlimit64(a0, a1, a2, a3));
         break;
     }
 
-    //  ---- `Deny` 表（06-entry §3 的三态：Route / Deny / Unknown）----
-    // `-EPERM` 而不是 `ENOSYS`：这些调用永远不会在本内核里成立，
-    // 把它们混进 `ENOSYS` 统计会掩盖真缺口，也会让 busybox 走错分支
-    // （"系统调用不存在" vs "权限不允许"）。
-    case 53:   // fchmodat
-    case 54:   // fchownat
-    case 55:   // fchown
-    case 143:  // setregid
-    case 144:  // setgid
-    case 145:  // setreuid
-    case 146:  // setuid
-    case 147:  // setresuid
-    case 149:  // setresgid
     case 51:   // chroot
     case 161:  // sethostname
     case 162:  // setdomainname

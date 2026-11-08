@@ -40,12 +40,13 @@ F11	src/syscall/syscall.cpp	do_fstat	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_lseek	lines	41	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_ppoll	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_renameat2	lines	43	存量越线函数，只准变短
+F11	src/syscall/syscall.cpp	do_socketpair	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	exec_into	lines	91	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_read	lines	93	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_read	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_write	lines	108	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	fd_write	nest	4	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	on_user_ecall	lines	1188	存量越线函数，只准变短
+F11	src/syscall/syscall.cpp	on_user_ecall	lines	1094	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	on_user_ecall	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	path_join	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	push_arg_block	lines	95	存量越线函数，只准变短
