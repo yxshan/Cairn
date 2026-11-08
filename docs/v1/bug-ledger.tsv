@@ -64,7 +64,7 @@ v14-impl-4	unknown	v14-impl	unknown	exit_group 与 exit 之间插进别的 case�
 注释C-3	low	注释C	user/busybox:unknown	user/busybox（外部产物）与 user/user.ld 不在本次范围，未改动	wonfixed	unknown	注释整改-C.md:165
 注释D-1	low	注释D	src/arch/riscv64/timer.cpp:unknown	timer.cpp 原本 (0,0,0) 且不在基线表里：按目标状态已达标，但按模块头要求原本什么都没写	closed	unknown	注释整改-D.md:192
 注释D-2	low	注释D	docs/v1/注释整改要求.md:unknown	判据口径是等效不变式（非空行序列），不是要求文档字面上的整串相等	open	unknown	注释整改-D.md:194
-注释构建-1	low	注释构建	tools/__pycache__:unknown	__pycache__/*.pyc 被 git 跟踪，二进制缓存进仓库没有好处	open	unknown	注释整改-构建与脚本.md:439
+注释构建-1	low	注释构建	tools/__pycache__:unknown	__pycache__/*.pyc 被 git 跟踪，二进制缓存进仓库没有好处	closed	unknown	注释整改-构建与脚本.md:439
 t10-fix-V1	high	t10-fix	unknown	7 个文件的字符串字面量需按对象码逐字还原	closed	unknown	修复-t10-V1V2V3V4.md:13
 t10-fix-V2	medium	t10-fix	unknown	函数体内的「为什么」改为 // 整行（394 处）	closed	unknown	修复-t10-V1V2V3V4.md:50
 t10-fix-V3	low	t10-fix	include/kernel/cap/space.hpp:unknown	补回三处被写淡的出处标注	closed	unknown	修复-t10-V1V2V3V4.md:68
