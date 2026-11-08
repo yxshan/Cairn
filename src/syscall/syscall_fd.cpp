@@ -63,7 +63,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     lib::u8 buf[kChunk]{};
         if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
                                            static_cast<lib::u16>(ipc::Channel::R::Recv),
-                                           lib::GAll.mask)) {
+                                           0)) {
             return -9;
         }
         const lib::u64 n = (len < kChunk) ? len : kChunk;
@@ -109,7 +109,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     lib::u8 buf[kChunk]{};
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                        static_cast<lib::u16>(fs::File_obj::R::Read),
-                                       lib::GAll.mask)) {
+                                       0)) {
         return -9;
     }
     // 偏移的真正宿主是打开文件描述（ofd）。`dup` 出来的 fd 与原来那个共享同一个
@@ -145,7 +145,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     // 而"能写但没有读者"才是 `-EPIPE`。两个 errno 不能合并。
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
                                        static_cast<lib::u16>(ipc::Channel::R::Send),
-                                       lib::GAll.mask)) {
+                                       0)) {
         return -9;                                                 // -EBADF
     }
     //  POSIX：向没有读者的管道写是错误 —— 投 SIGPIPE（默认动作终止本进程）
@@ -185,7 +185,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     // 与"存储是只读的"是两件事。
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                        static_cast<lib::u16>(fs::File_obj::R::Write),
-                                       lib::GAll.mask)) {
+                                       0)) {
         return -13;                                                // -EACCES
     }
     // 归档条目在内核镜像里，改它就是改代码段 —— 所以是 `-EROFS`，
@@ -464,7 +464,7 @@ void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d,
     // 能走到这里的 kind 必然是文件 —— 上面已把通道、目录、控制台挡成 ESPIPE。
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                        static_cast<lib::u16>(fs::File_obj::R::Seek),
-                                       lib::GAll.mask)) {
+                                       0)) {
         return static_cast<lib::i64>(-13);                                  // -EACCES
     }
     const auto sz = fs::size_of(d.value().object);
@@ -508,7 +508,7 @@ void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d,
         // 只对文件生效：目录与控制台没有 GetAttr 权利，加在这里会误伤 ls。
         if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                            static_cast<lib::u16>(fs::File_obj::R::GetAttr),
-                                           lib::GAll.mask)) {
+                                           0)) {
             return static_cast<lib::i64>(-13);                              // -EACCES
         }
         const auto sz = fs::size_of(d.value().object);

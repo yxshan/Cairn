@@ -110,7 +110,7 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
 
     auto& sp = proc::space_of(me);
     const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
-        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), lib::GAll.mask);
+        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), 0);
     };
     //  路径每走一层就要那一层的能力。起点那份是调用者的（根能力或 dirfd 的能力）；
     // 一旦跨进子目录，能拿到的只是派生出来的目录能力，按派生基线它只有
@@ -424,7 +424,7 @@ Utimens_entry utimens_entry_from_fd(proc::Pid me, lib::u64 fd) noexcept
     if (d.value().kind != proc::Fd_kind_file) { r.err = -22; return r; }
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                        static_cast<lib::u16>(fs::File_obj::R::Write),
-                                       lib::GAll.mask)) {
+                                       0)) {
         r.err = -13; return r;                                            // -EACCES
     }
     r.entry = d.value().object;
@@ -460,7 +460,7 @@ Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* 
     /* 改的是既有对象的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
     if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
                                        static_cast<lib::u16>(fs::Dir_obj::R::Write),
-                                       lib::GAll.mask)) {
+                                       0)) {
         r.err = -13; return r;                                            // -EACCES
     }
     const auto ovp = fs::overlay_open(full);

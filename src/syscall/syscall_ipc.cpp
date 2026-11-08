@@ -24,7 +24,7 @@ namespace kernel::syscall {
             if (x.value().object != ch) { continue; }
             if (sp.usable_raw(x.value().cap, cap::Kind::Channel,
                               static_cast<lib::u16>(ipc::Channel::R::Send),
-                              lib::GAll.mask)) { return true; }
+                              0)) { return true; }
         }
     }
     return false;
@@ -46,7 +46,7 @@ namespace kernel::syscall {
             if (x.value().object != ch) { continue; }
             if (sp.usable_raw(x.value().cap, cap::Kind::Channel,
                               static_cast<lib::u16>(ipc::Channel::R::Recv),
-                              lib::GAll.mask)) { return true; }
+                              0)) { return true; }
         }
     }
     return false;
@@ -338,7 +338,7 @@ namespace kernel::syscall {
     // 对合法 fd 永远不生效 —— 我第一版就是这么写错的（判据只断言 "< 0" 也没发现）。
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
                                        static_cast<lib::u16>(ipc::Channel::R::Recv),
-                                       lib::GAll.mask)) {
+                                       0)) {
         return static_cast<lib::i64>(-9);                                  // -EBADF
     }
     const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);

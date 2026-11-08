@@ -11,6 +11,14 @@
  * @see     docs/v1/子代理-v14-实现说明.md */
 #include "sys.hpp"
 
+/* 能力掩码的打包格式（见 include/kernel/syscall/syscall.hpp）：
+ * 低 16 位 = 专属权利，次 8 位 = 通用位（Duplicate / Transfer）。
+ * 通用位的语义是"把这个能力转交/复制给别人"，不是"能不能用它做事" ——
+ * 所以操作用例要【只收窄权利、保留通用位】，否则测的是通用位而不是权利。 */
+constexpr u64 kRightsMask  = 0x0000FFFFull;
+constexpr u64 kGenericMask = 0x00FF0000ull;
+
+
 namespace {
 
 // 报告一律走 stderr（fd 2）：本程序有一段要把 fd 1 重定向进管道（验 dup3 与"fd 1 是真表项"），
@@ -166,7 +174,8 @@ static void check_cap_rights() noexcept
     const i64 m0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
     report("cap: get 返回非负掩码", m0 >= 0, m0);
 
-    const u64 narrowed = static_cast<u64>(m0) & 1u;      // 只留最低位（File::Read）
+    // 只留最低位权利（File::Read），通用位原样保留 —— 见 kRightsMask 的说明。
+    const u64 narrowed = (static_cast<u64>(m0) & kGenericMask) | (static_cast<u64>(m0) & kRightsMask & 1u);
     const i64 r1 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), narrowed);
     report("cap: 收窄到子集 = 0", r1 == 0, r1);
 
@@ -211,7 +220,8 @@ static void check_cap_rights_channel() noexcept
 
     const i64 m = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(p32[0]));
     report("cap: 管道端 get 非负", m >= 0, m);
-    const u64 narrowed = static_cast<u64>(m) & 1u;
+    // 同上：权利只留最低位，通用位保留。
+    const u64 narrowed = (static_cast<u64>(m) & kGenericMask) | (static_cast<u64>(m) & kRightsMask & 1u);
     const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(p32[0]), narrowed);
     report("cap: 管道端收窄 = 0", r == 0, r);
     const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(p32[0]),
@@ -236,7 +246,8 @@ static void check_cap_rights_dir() noexcept
     const i64 m = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
     report("cap: 目录 fd get 非负", m >= 0, m);
 
-    const u64 narrowed = static_cast<u64>(m) & 1u;
+    // 同上：权利只留最低位，通用位保留。
+    const u64 narrowed = (static_cast<u64>(m) & kGenericMask) | (static_cast<u64>(m) & kRightsMask & 1u);
     const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), narrowed);
     report("cap: 目录收窄 = 0", r == 0, r);
 
@@ -265,7 +276,11 @@ static void check_cap_enforcement() noexcept
     const i64 fs0 = usr::sys2(usr::Nr_fstat, static_cast<u64>(fd), reinterpret_cast<u64>(pre));
     report("enforce: 未收窄时 fstat = 0", fs0 == 0, fs0);
 
-    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), 0);
+    // 收窄到【0 项权利】，通用位原样保留（先读回当前掩码，否则 narrow 会因为
+    // 请求的通用位超出授予而拒绝）。这样失败只可能来自权利，不会来自通用位。
+    const i64 em = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd),
+                            static_cast<u64>(em) & kGenericMask);
     if (r != 0) { report("enforce: 收窄到 0 = 0", false, r); (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); return; }
     report("enforce: 收窄到 0 = 0", true, r);
 
@@ -291,7 +306,10 @@ static void check_recvmsg_rights() noexcept
         report("recv: pipe2 成功", false, -1);
         return;
     }
-    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(p32[0]), 0);
+    // 同上：先读回当前掩码，只清权利、保留通用位。
+    const i64 em2 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(p32[0]));
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(p32[0]),
+                            static_cast<u64>(em2) & kGenericMask);
     report("recv: 读端收窄到 0 = 0", r == 0, r);
     u8 mh[56] = { 0 };
     const i64 rv = usr::sys3(usr::Nr_recvmsg, static_cast<u64>(p32[0]),
@@ -299,6 +317,33 @@ static void check_recvmsg_rights() noexcept
     report("recv: 0 权利后 recvmsg = -EBADF", rv == -9, rv);   // 必须 -9：-11 是"没数据"，不是"权利被拒"
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[0]));
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[1]));
+}
+
+/* 通用位收窄【不该】影响操作：把通用位清 0、权利全保留之后，
+ * lseek 与 fstat 必须仍然成功。这条守的是"通用位与权利解耦"这个不变量本身。 */
+static void check_generic_narrowing_keeps_ops() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    report("generic: openat 得到 fd", fd >= 3, fd);
+    if (fd < 3) { return; }
+
+    const i64 m0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
+    report("generic: 读回掩码非负", m0 >= 0, m0);
+
+    // 只清通用位，权利一位不动。
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd),
+                            static_cast<u64>(m0) & kRightsMask);
+    report("generic: 只清通用位 = 0", r == 0, r);
+
+    const i64 sk = usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 0);
+    report("generic: 清通用位后 lseek 仍成功", sk >= 0, sk);
+
+    unsigned char st[128] = {};
+    const i64 fs = usr::sys2(usr::Nr_fstat, static_cast<u64>(fd), reinterpret_cast<u64>(st));
+    report("generic: 清通用位后 fstat 仍成功", fs == 0, fs);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
 /* 列目录要 Dir::Read（参见 ADR-0014 的派生基线：Lookup 派生的子目录上限是 {Lookup, Read}）。
@@ -315,7 +360,8 @@ static void check_dir_read_right() noexcept
                               reinterpret_cast<u64>(buf), sizeof(buf));
     report("dir: 未收窄能列目录", all >= 0, all);
 
-    const i64 r1 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), 0x01u);  // 只留 Lookup
+    const i64 dm0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
+    const i64 r1 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), (static_cast<u64>(dm0) & kGenericMask) | 0x01u);  // 只留 Lookup（通用位保留）
     report("dir: 收窄到只留 Lookup = 0", r1 == 0, r1);
 
     const i64 denied = usr::sys3(usr::Nr_getdents64, static_cast<u64>(fd),
@@ -686,6 +732,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_recvmsg_rights();
     check_cap_rights_dir();
     check_dir_read_right();
+    check_generic_narrowing_keeps_ops();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);

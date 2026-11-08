@@ -476,7 +476,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     // 所以权利落在父目录上。目标本身只被读（`lookup`）。
     auto& sp = proc::space_of(me);
     const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
-        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), lib::GAll.mask);
+        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), 0);
     };
     const bool same_dir    = str_eq(out.parent, base_dir);
     const bool parent_root = str_eq(out.parent, "/");
@@ -590,7 +590,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     const bool ok = at_root
         || proc::space_of(me).usable_raw(proc::root_dir_cap_of(me), cap::Kind::Dir,
                                          static_cast<lib::u16>(fs::Dir_obj::R::Lookup),
-                                         lib::GAll.mask);
+                                         0);
     if (!ok) { return -13; }                                                 // -EACCES
     proc::set_cwd(me, full);
     lib::kprintf("[m0] chdir: pid=%u -> %s\n", static_cast<unsigned long>(me), full);
@@ -818,7 +818,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     }
     if (!proc::space_of(me).usable_raw(cap, cap::Kind::Process,
                                        static_cast<lib::u16>(proc::Process_obj::R::Signal),
-                                       lib::GAll.mask)) {
+                                       0)) {
         return -1;                                                           // -EPERM
     }
     if (!proc::raise_signal(tid, sig)) { return -3; }

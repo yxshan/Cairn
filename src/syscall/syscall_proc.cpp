@@ -356,7 +356,7 @@ lib::i64 wait4_scan(proc::Pid me, proc::Pid target, bool nohang, lib::u64 status
     // （静态类型只给权利上界；跨主体传过之后，实际授予可能更窄）。
     if (!proc::space_of(me).usable_raw(cap, cap::Kind::Process,
                                        static_cast<lib::u16>(proc::Process_obj::R::Signal),
-                                       lib::GAll.mask)) {
+                                       0)) {
         return -1;                                      // -EPERM
     }
     if (!proc::raise_signal(target, sig)) { return -3; }
