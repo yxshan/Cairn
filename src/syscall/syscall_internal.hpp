@@ -126,6 +126,129 @@ struct Sendmsg_hdr { lib::u64 iov_ptr, iov_cnt, ctl_ptr, ctl_len; };
 struct Recvmsg_out { lib::u64 iov_ptr, iov_cnt, ctl_ptr; };
 
 
+/* ---- fs 子系统内的类型 ---- */
+struct Path_res {
+    char       full[fs::Cpio_max_name]{};   // 规范化后的绝对路径
+    char       parent[fs::Cpio_max_name]{}; // 父目录
+    char       base[fs::Cpio_max_name]{};   // 最后一段
+    lib::Slot_id parent_cap{};   // 给父目录授权用的能力槽位
+    bool       lookup  = false;  // 父目录上有 Lookup
+    bool       write   = false;  // 父目录上有 Write（且没跨目录降级）
+    bool       create  = false;  // 父目录上有 Create（同上）
+    bool       unlink  = false;  // 父目录上有 Unlink（同上）
+    bool       rn_src  = false;  // 父目录上有 RenameSource（同上）
+    bool       rn_tgt  = false;  // 父目录上有 RenameTarget（同上）
+    lib::i64   err     = 0;      // 非 0 表示失败，值是负 errno
+};
+
+struct Openat_req {                     // 解析后的请求
+    bool wr = false, want_creat = false, want_excl = false, want_trunc = false,
+         want_append = false, want_dir = false, o_cloexec = false;
+};
+
+struct Openat_where {                   // 从哪开始解析、拼出的绝对路径
+    char base_dir[fs::Cpio_max_name]{};
+    char full[fs::Cpio_max_name]{};
+    lib::Slot_id dir_cap{};
+    bool base_derived = false;
+    lib::i64 err = 0;
+};
+
+struct Openat_perm {                    // 父目录上的三项授权
+    lib::Slot_id parent_cap{};
+    bool derived = false;
+    bool p_lookup = false, p_write = false, p_create = false;
+    lib::i64 err = 0;
+};
+
+struct Openat_cwd {                    // 相对路径的起点（cwd）与"是否派生"标记
+    char path[fs::Cpio_max_name]{};
+    bool derived = false;
+};
+
+struct Openat_entry {
+    lib::u64 entry = 0;
+    lib::i64 err = 0;
+};
+
+struct Dent_where {
+    char path[fs::Cpio_max_name];
+    lib::u64 offset;
+};
+
+struct Utimens_times { bool want_time; lib::u64 mtime_sec; lib::i64 err; };
+
+struct Utimens_entry { lib::u64 entry; lib::i64 err; };
+
+inline void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
+               lib::u64 size, lib::u64 mtime_sec) noexcept
+{
+    for (lib::u64 k = 0; k < 128; ++k) { st[k] = 0; }
+    wr_le64(st + 0, 1);                        // st_dev：合成的"这一个"设备
+    wr_le64(st + 8, ino);
+    wr_le32(st + 16, mode);
+    wr_le32(st + 20, static_cast<lib::u32>(nlink));
+    wr_le64(st + 32, 1);                       // st_rdev
+    wr_le64(st + 48, size);
+    wr_le32(st + 56, 4096);                    // st_blksize
+    wr_le64(st + 64, (size + 511) / 512);      // st_blocks
+    // 三个时间戳取同一个值：本内核没有区分 atime/mtime/ctime 的语义，
+    // 但必须与"条目上记着的那个时间"一致 —— 否则 `utimensat` 就成了假成功
+    // （写进去、读不回来，症状与"写到 0"是同一种病）。
+    const lib::u64 t = mtime_sec;
+    for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, t); }   // atime/mtime/ctime（秒）
+}
+
+[[nodiscard]] inline bool read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap,
+                                          bool* too_long = nullptr) noexcept
+{
+    if (too_long != nullptr) { *too_long = false; }
+    lib::usize n = 0;
+    lib::u64 page = ~lib::u64{ 0 };
+    bool terminated = false;
+    while (n + 1 < cap) {
+        const lib::u64 a = uva + n;
+        if ((a >> vm::PAGE_SHIFT) != page) {
+            page = a >> vm::PAGE_SHIFT;
+            if (!vm::user_ok(a, 1, false)) { out[n] = 0; return false; }
+        }
+        lib::u8 c = 0;
+        arch::copy_from_user(&c, a, 1);
+        if (c == 0) { terminated = true; break; }
+        out[n] = static_cast<char>(c);
+        ++n;
+    }
+    if (!terminated && too_long != nullptr) {
+        const lib::u64 a = uva + n;
+        if ((a >> vm::PAGE_SHIFT) != page && !vm::user_ok(a, 1, false)) {
+            out[n] = 0;
+            return false;
+        }
+        lib::u8 c = 0;
+        arch::copy_from_user(&c, a, 1);
+        *too_long = (c != 0);
+    }
+    out[n] = 0;
+    return true;
+}
+
+[[nodiscard]] inline bool str_eq(const char* a, const char* b) noexcept
+{
+    lib::usize i = 0;
+    while (a[i] != 0 && b[i] != 0) { if (a[i] != b[i]) { return false; } ++i; }
+    return a[i] == b[i];
+}
+
+[[nodiscard, gnu::noinline]] inline const char* cwd_into(proc::Pid me, char* out,
+                                                   lib::usize cap) noexcept
+{
+    out[0] = '/';
+    out[1] = 0;
+    (void)proc::get_cwd(me, out, cap);
+    out[cap - 1] = 0;
+    return out;
+}
+
 /* ---- 由各子系统 TU 提供、供分发表调用的入口 ---- */
 
 [[nodiscard]] bool channel_has_writer(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept;
@@ -174,5 +297,33 @@ struct Recvmsg_out { lib::u64 iov_ptr, iov_cnt, ctl_ptr; };
 [[nodiscard]] lib::i64 ioctl_winsize(lib::u64 a2) noexcept;
 [[nodiscard]] lib::i64 ioctl_pgrp(proc::Pid me, lib::u64 a2) noexcept;
 [[nodiscard]] lib::i64 ioctl_fionread(lib::u64 a2) noexcept;
+
+
+/* ---- fs ---- */
+[[nodiscard]] lib::i64 do_openat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept;
+void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept;
+[[nodiscard]] Openat_cwd openat_cwd_base(proc::Pid me, const char* rel) noexcept;
+[[nodiscard]] Openat_where openat_where(proc::Pid me, lib::u64 a0, const char* rel) noexcept;
+[[nodiscard]] Openat_perm openat_perm_of(proc::Pid me, const Openat_where& w) noexcept;
+[[nodiscard]] lib::i64 openat_truncate(lib::u64 entry) noexcept;
+[[nodiscard]] Openat_entry openat_file_entry(const Openat_where& w, const Openat_req& req, const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept;
+[[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w, const Openat_req& req) noexcept;
+[[nodiscard]] lib::i64 openat_existing(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, bool target_is_dir, const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept;
+[[nodiscard]] lib::i64 openat_create(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, lib::u64 mode) noexcept;
+[[nodiscard]] lib::i64 do_newfstatat(lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_getcwd(lib::u64 a0, lib::u64 a1) noexcept;
+[[nodiscard]] lib::i64 do_getdents64(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::Optional<Dent_where> dent_where_of(proc::Pid me, lib::u64 fd) noexcept;
+[[nodiscard]] lib::u64 dent_fill_record(bool is_dir, const char* name, lib::u64 cursor, lib::u64 nlen, lib::u8* rec) noexcept;
+[[nodiscard]] lib::i64 rename_check_pair(const Path_res& po, const Path_res& pn) noexcept;
+[[nodiscard]] lib::i64 do_utimensat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept;
+Utimens_times utimens_parse_times(lib::u64 times_va) noexcept;
+Utimens_entry utimens_entry_from_fd(proc::Pid me, lib::u64 fd) noexcept;
+Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* rel) noexcept;
+lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexcept;
+[[nodiscard]] bool path_norm(const char* src, char* dst, lib::usize cap) noexcept;
+[[nodiscard]] bool path_join(const char* dir, const char* rel, char* dst, lib::usize cap) noexcept;
+[[nodiscard]] bool path_split(const char* abs, char* parent, lib::usize pcap, char* base, lib::usize bcap) noexcept;
+[[nodiscard]] bool dir_id_of(const char* path, lib::u64* out) noexcept;
 
 } // namespace kernel::syscall
