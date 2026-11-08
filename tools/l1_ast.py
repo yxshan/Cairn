@@ -151,7 +151,16 @@ def parse(out: str) -> tuple[dict, dict]:
                         lines = src_path.read_text(encoding="utf-8", errors="replace").split("\n")
                         if 1 <= line <= len(lines):
                             decl = lines[line - 1]
-                    if not re.search(r"\bextern\b", decl):
+                    # 只跳过【纯声明】：以 extern 开头、且注释之外没有初始化器。
+                    # 三条都必须区分（独立复核实测确认的）：
+                    #   `extern bool g;`        => 声明，跳过；
+                    #   `extern bool g = true;` => 定义（带初始化器），【必须报】；
+                    #   `lib::u64 g = 0; // 见 extern 声明` => 定义，注释里出现 extern
+                    #                               与声明无关，【必须报】（旧实现用行内
+                    #                               任意位置匹配，会把它误跳过，已实测出假阴性）。
+                    code = decl.split("//", 1)[0]
+                    is_pure_decl = bool(re.match(r"\s*extern\b", decl)) and "=" not in code
+                    if not is_pure_decl:
                         f4.setdefault((path, vm.group("name")), {"loc": (line, int(m.group("col")))})
                 cur = None
                 continue
