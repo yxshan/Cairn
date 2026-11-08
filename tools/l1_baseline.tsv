@@ -36,7 +36,7 @@ F11	src/syscall/syscall.cpp	close_fd	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	deliver_signal	lines	58	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	exec_into	lines	91	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	find_two_free_fds	nest	4	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	on_user_ecall	lines	631	存量越线函数，只准变短
+F11	src/syscall/syscall.cpp	on_user_ecall	lines	346	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	on_user_ecall	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	path_join	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	push_arg_block	lines	95	存量越线函数，只准变短

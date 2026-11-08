@@ -3069,6 +3069,419 @@ static lib::i64 wait4_scan(proc::Pid me, proc::Pid target, bool nohang, lib::u64
     return wait4_scan(me, o.target, o.nohang, a1);
 }
 
+/* ---- clone 的阶段（批次 12 拆出）----
+ * 原为一个 117 行的 case。拆成 7 个函数后，判断、errno、顺序、日志文本一字未改，
+ * 只是把「构造」与「失败时回收」分开写。失败路径的回收顺序仍是原顺序：
+ * 地址空间 -> trap 栈（进程表满时）-> abandon（调度实体登记失败时）。
+ * 行号映射见本批次提交信息。
+ */
+
+[[nodiscard]] static lib::Optional<proc::Snapshot> clone_snapshot(proc::Pid me) noexcept
+{
+    // 原第 8-14 行。取快照；失败时打日志，-EAGAIN 由调用方回。
+    auto ms = proc::get(me);
+    if (!ms.has_value()) {
+        lib::kprintf("[m0] clone: pid=%u 无快照\n", static_cast<unsigned long>(me));
+    }
+    return ms;
+}
+
+[[nodiscard]] static lib::Result<vm::Address_space, vm::Map_err> clone_copy_pages(const proc::Snapshot& s0) noexcept
+{
+    // 原第 16-23 行。
+    auto as = proc::copy_user_pages(s0.as);
+    if (!as.has_value()) {
+        lib::kprintf("[m0] clone: 复制用户页失败（frames_free=%u）\n",
+                     static_cast<unsigned long>(vm::frames_free()));
+    }
+    return as;
+}
+
+[[nodiscard]] static lib::Optional<vm::Phys_addr> clone_trap_stack() noexcept
+{
+    // 原第 25-34 行：分配连续帧并【先清零】（防御性清零，代价 2 页）。
+    const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
+    if (tstack.has_value()) {
+        for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
+            arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
+        }
+    }
+    return tstack;
+}
+
+static void clone_copy_frame(const proc::Snapshot& s0, lib::u64 frame_va, lib::u64 sepc) noexcept
+{
+    // 原第 44-58 行。抄的必须是 sizeof(Trap_frame) 字节（68 个字）而不是只抄到 sstatus：
+    // fork 要继承 FP 状态（POSIX），少抄那 34 个字会让子进程的 f0-f31 全是新帧残值。
+    // @see ADR-0020
+    for (lib::u64 k = 0; k < sizeof(arch::Trap_frame) / 8; ++k) {
+        arch::store_u64(frame_va + k * 8, arch::load_u64(s0.frame_va + k * 8));
+    }
+    arch::store_u64(frame_va + 80, 0);              // a0 = 0：子进程从 clone 返回 0
+    //  子进程必须从 ecall 的下一条指令恢复（照抄会让它把 clone 再执行一遍）。
+    arch::store_u64(frame_va + 256, sepc + 4);
+}
+
+[[nodiscard]] static proc::Pid clone_register(proc::Pid me, const proc::Snapshot& s0,
+                                              vm::Address_space as, lib::u64 frame_va,
+                                              vm::Phys_addr tstack) noexcept
+{
+    // 原第 60-69 行。失败回 No_pid，回收由调用方做（登记本身也失败了，没有 dtor）。
+    const auto cpid = proc::create_child(me, as, s0.entry, s0.stack_top, frame_va, tstack.raw);
+    if (cpid == proc::No_pid) {
+        lib::kprintf("[m0] clone: 进程表满（Max_procs=%u）\n",
+                     static_cast<unsigned long>(proc::Max_procs));
+    }
+    return cpid;
+}
+
+static void clone_inherit(proc::Pid me, proc::Pid cpid) noexcept
+{
+    // 原第 71-86 行。顺序：先镜像父空间，再铸自己的；cwd 随 fork 继承（POSIX）。
+    proc::inherit_caps(me, cpid);
+    proc::mint_self_cap(cpid);
+    proc::copy_cwd(me, cpid);
+    const auto ist = proc::last_inherit_stat();
+    if (ist.blocked != 0 || ist.gen_kept != 0) {
+        lib::kprintf("[m0] caps: 继承 %u 项，其中目标被占 %u 项、代数不一致 %u 项"
+                     "（不一致的 Slot_id 在子进程里会失效）\n",
+                     static_cast<unsigned>(ist.copied),
+                     static_cast<unsigned>(ist.blocked),
+                     static_cast<unsigned>(ist.gen_kept));
+    }
+}
+
+[[nodiscard]] static bool clone_schedule(proc::Pid cpid) noexcept
+{
+    // 原第 88-101 行。失败时已 abandon 子进程（否则 has_children 恒为真，父进程空转）。
+    const auto ent = sched::spawn(&user_entry_fn, "user");
+    if (!ent.has_value()) {
+        lib::kprintf("[m0] clone: sched::spawn 失败（在册 %u/%u，峰 %u）\n",
+                     static_cast<unsigned long>(sched::entities_in_use()),
+                     static_cast<unsigned long>(sched::Max_entities),
+                     static_cast<unsigned long>(sched::entities_peak()));
+        proc::abandon(cpid);
+        return false;
+    }
+    proc::bind(ent.value(), cpid);
+    return true;
+}
+
+static void clone_fd_table(proc::Pid me, proc::Pid cpid) noexcept
+{
+    // 原第 103-111 行。fd 表随 fork 过去（POSIX）；能力继承已由 inherit_caps 做过。
+    // @see ADR-0012
+    for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+        const auto d = proc::fd_get(me, k);
+        if (d.has_value() && d.value().used) { proc::fd_set(cpid, k, d.value()); }
+    }
+}
+
+[[nodiscard]] static lib::i64 do_clone(lib::u64 sepc) noexcept
+{
+    const auto me = proc::current();
+    const auto ms = clone_snapshot(me);
+    if (!ms.has_value()) { return -11; }                     // -EAGAIN
+    const auto s0 = ms.value();
+
+    //  复制用户页（含栈），因此子进程的栈已经是副本了，不能再 map_user_stack：
+    // 那会往同一个 USER_STACK_BASE 再映射一次，必然失败（Already_mapped）。
+    auto as = clone_copy_pages(s0);
+    if (!as.has_value()) { return -12; }                     // -ENOMEM
+
+    const auto tstack = clone_trap_stack();
+    if (!tstack.has_value()) {
+        lib::kprintf("[m0] clone: trap 栈分配失败（frames_free=%u）\n",
+                     static_cast<unsigned long>(vm::frames_free()));
+        proc::free_user_pages(as.value());                   // 刚复制出来的地址空间不能泄漏
+        return -12;
+    }
+    //  子进程的 trap 栈：Trap_stack_pages 页连续帧，帧放在栈顶之下 sizeof(Trap_frame) 字节。
+    const lib::u64 ttop     = proc::trap_stack_top(tstack.value());
+    const lib::u64 frame_va = ttop - sizeof(arch::Trap_frame);
+
+    clone_copy_frame(s0, frame_va, sepc);
+
+    const auto cpid = clone_register(me, s0, as.value(), frame_va, tstack.value());
+    if (cpid == proc::No_pid) {
+        proc::free_user_pages(as.value());
+        vm::free_frame_run(tstack.value(), proc::Trap_stack_pages);
+        return -11;                                          // -EAGAIN
+    }
+
+    clone_inherit(me, cpid);
+    if (!clone_schedule(cpid)) { return -11; }
+
+    clone_fd_table(me, cpid);
+    return static_cast<lib::i64>(cpid);                      // 父进程拿到子进程 pid
+}
+
+
+/* ---- openat 的阶段（批次 12 拆出）----
+ * 原为一个 176 行的 case。拆成 9 个函数后，判断、errno、顺序、日志文本一字未改；
+ * 状态用四个小 struct 传（不用输出参数，参见 S4.7 的 F9）。
+ * 行号映射见本批次提交信息。
+ */
+
+struct Openat_req {                     // 解析后的请求
+    bool wr = false, want_creat = false, want_excl = false, want_trunc = false,
+         want_append = false, want_dir = false, o_cloexec = false;
+};
+
+struct Openat_where {                   // 从哪开始解析、拼出的绝对路径
+    char base_dir[fs::Cpio_max_name]{};
+    char full[fs::Cpio_max_name]{};
+    lib::Slot_id dir_cap{};
+    bool base_derived = false;
+    lib::i64 err = 0;
+};
+
+struct Openat_perm {                    // 父目录上的三项授权
+    lib::Slot_id parent_cap{};
+    bool derived = false;
+    bool p_lookup = false, p_write = false, p_create = false;
+    lib::i64 err = 0;
+};
+
+struct Openat_cwd {                    // 相对路径的起点（cwd）与"是否派生"标记
+    char path[fs::Cpio_max_name]{};
+    bool derived = false;
+};
+
+/* 把 src 拷进 dst（不超过 cap-1 字节并补零）。原第 44-45 行的循环内联在那里。 */
+static void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
+{
+    lib::usize k = 0;
+    while (src[k] != 0 && k + 1 < cap) { dst[k] = src[k]; ++k; }
+    dst[k] = 0;
+}
+
+/* 原第 36-48 行：相对路径从当前工作目录开始；起点不在根上时按派生口径授权。 */
+[[nodiscard]] static Openat_cwd openat_cwd_base(proc::Pid me, const char* rel) noexcept
+{
+    Openat_cwd r;
+    if (rel[0] == '/') { return r; }
+    char cbuf[fs::Cpio_max_name]{};
+    const char* c = cwd_into(me, cbuf, sizeof(cbuf));
+    if (str_eq(c, "/")) { return r; }
+    lib::usize k = 0;
+    while (c[k] != 0 && k + 1 < sizeof(r.path)) { r.path[k] = c[k]; ++k; }
+    r.path[k] = 0;
+    r.derived = true;
+    return r;
+}
+
+/* 原第 29-62 行：确定"从哪个目录开始"，并拼出绝对路径。 */
+[[nodiscard]] static Openat_where openat_where(proc::Pid me, lib::u64 a0, const char* rel) noexcept
+{
+    Openat_where w;
+    const auto snap = proc::get(me);
+    if (a0 == static_cast<lib::u64>(-100) || rel[0] == '/') {              // AT_FDCWD 或绝对路径
+        w.base_dir[0] = '/'; w.base_dir[1] = 0;
+        if (snap.has_value()) { w.dir_cap = snap.value().root_dir_cap; }
+        //  相对路径从当前工作目录开始；起点不在根上时按派生口径授权，与直接写绝对
+        // 路径的判定一致 —— 否则 `cd /d1; echo x > f` 会绕过 `/d1/f` 上本该有的拒绝。
+        const auto cwd = openat_cwd_base(me, rel);
+        if (cwd.derived) {
+            openat_copy_dir(w.base_dir, sizeof(w.base_dir), cwd.path);
+            w.base_derived = true;
+        }
+    } else {
+        const auto d = proc::fd_get(me, a0);
+        if (!d.has_value() || !d.value().used) { w.err = -9; return w; }   // -EBADF
+        if (d.value().kind != proc::Fd_kind_dir) { w.err = -20; return w; } // -ENOTDIR
+        w.dir_cap = d.value().cap;
+        if (!fs::dir_path(d.value().object, w.base_dir, sizeof(w.base_dir))) {
+            w.err = -9; return w;
+        }
+    }
+    if (!path_join(w.base_dir, rel, w.full, sizeof(w.full))) {
+        w.err = -36;                                                      // -ENAMETOOLONG
+    }
+    return w;
+}
+
+/* 原第 64-93 行：父目录必须存在，而且要用父目录的能力去授权。 */
+[[nodiscard]] static Openat_perm openat_perm_of(proc::Pid me, const Openat_where& w) noexcept
+{
+    Openat_perm p;
+    char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
+    if (!path_split(w.full, parent, sizeof(parent), base, sizeof(base))) {
+        p.err = -36; return p;
+    }
+    if (!fs::is_dir(parent)) { p.err = -2; return p; }                    // -ENOENT
+
+    auto& sp = proc::space_of(me);
+    const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
+        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), lib::GAll.mask);
+    };
+    //  路径每走一层就要那一层的能力。起点那份是调用者的（根能力或 dirfd 的能力）；
+    // 一旦跨进子目录，能拿到的只是派生出来的目录能力，按派生基线它只有
+    // `Lookup` 与 `Read` —— 于是"读子目录里的文件"可以，"在子目录里创建或改写"
+    // 不可以。这条正好是"未持 `Dir::Write` 时写既有文件回 EACCES"的落点。
+    const auto snap = proc::get(me);
+    const bool same_dir    = str_eq(parent, w.base_dir);
+    const bool parent_root = str_eq(parent, "/");
+    lib::Slot_id parent_cap = w.dir_cap;
+    bool derived = w.base_derived;
+    if (!same_dir) {
+        if (parent_root && snap.has_value() && !w.base_derived) {
+            parent_cap = snap.value().root_dir_cap;
+        } else {
+            derived = true;
+        }
+    }
+    p.parent_cap = parent_cap;
+    p.derived    = derived;
+    p.p_lookup   = may_on(parent_cap, fs::Dir_obj::R::Lookup);
+    p.p_write    = !derived && may_on(parent_cap, fs::Dir_obj::R::Write);
+    p.p_create   = !derived && may_on(parent_cap, fs::Dir_obj::R::Create);
+    return p;
+}
+
+/* 原第 132-135 行：截断（只在覆盖层条目上）。返回 0 或负 errno。 */
+[[nodiscard]] static lib::i64 openat_truncate(lib::u64 entry) noexcept
+{
+    const auto t = fs::overlay_truncate(entry);
+    return t.has_value() ? 0 : -5;                                       // -EIO
+}
+
+/* 原第 129-140 行：拿到既有条目的号。返回 >= 0 是条目号，< 0 是 errno。 */
+/* 原第 129-140 行：拿到既有条目的号。
+ * 注意：条目号不能用"负数即错误"的哨兵 —— overlay_open 返回的是 Overlay_tag | idx
+ * （带高位标签），转成有符号数就是负数，会把合法条目误判成 errno。本批次第一次提交
+ * 正是踩了这个，被 b3 的 openat 判据抓到。所以用结构体把条目号与错误分开。 */
+struct Openat_entry {
+    lib::u64 entry = 0;
+    lib::i64 err = 0;
+};
+
+[[nodiscard]] static Openat_entry openat_file_entry(const Openat_where& w, const Openat_req& req,
+                                                    const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept
+{
+    Openat_entry r;
+    if (!ov.has_value()) {
+        const auto e = fs::open(w.full);
+        if (!e.has_value()) { r.err = -2; return r; }
+        r.entry = e.value();
+        return r;
+    }
+    r.entry = ov.value();
+    if (req.want_trunc) {
+        const lib::i64 e = openat_truncate(r.entry);
+        if (e != 0) { r.err = e; }
+    }
+    return r;
+}
+
+/* 原第 107-118 行：目标是目录。 */
+[[nodiscard]] static lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w,
+                                                  const Openat_req& req) noexcept
+{
+    if (req.wr || req.want_trunc) { return -21; }                         // -EISDIR
+    //  目录 fd 拿到的是派生的目录能力：派生基线只给 `Lookup` 与 `Read`，
+    // 于是拿这个 fd 去创建或改写子项会被拒 —— 那正是模型在工作。
+    lib::u64 did = 0;
+    if (!dir_id_of(w.full, &did)) { return -2; }
+    const lib::u64 fd = install_fd<fs::Dir_obj, fs::Dir_lookup_read>(
+        me, proc::Fd_kind_dir, did, req.o_cloexec, 0, false);
+    if (fd == 0) { return -24; }                                          // -EMFILE
+    return static_cast<lib::i64>(fd);
+}
+
+/* 原第 103-157 行：目标已存在（非目录）。 */
+[[nodiscard]] static lib::i64 openat_existing(proc::Pid me, const Openat_where& w,
+                                              const Openat_req& req, const Openat_perm& p,
+                                              bool target_is_dir,
+                                              const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept
+{
+    if (req.want_creat && req.want_excl) { return -17; }
+    if (!p.p_lookup) { return -13; }
+    if (target_is_dir) { return openat_existing_dir(me, w, req); }
+    if (req.want_dir) { return -20; }
+    /* 写意图先过权利：缺 Write 是 -EACCES，与存储是不是只读无关。 */
+    if (req.wr && !p.p_write) { return -13; }
+    if (!ov.has_value()) {
+        //  归档条目是只读存储：写意图与截断都在这里回 -EROFS，
+        // 而不是先给一个看起来能写的 fd、等 write 时才失败。
+        if (req.wr || req.want_trunc) { return -30; }
+    }
+    const auto got = openat_file_entry(w, req, ov);
+    if (got.err != 0) { return got.err; }
+    const lib::u64 entry = got.entry;
+
+    lib::u64 init_off = 0;
+    if (req.want_append) {
+        const auto sz = fs::size_of(entry);
+        if (sz.has_value()) { init_off = sz.value(); }
+    }
+    const bool can_write = p.p_write;
+    const lib::u64 fd = can_write
+        ? install_fd<fs::File_obj, fs::File_read_write>(me, proc::Fd_kind_file, entry,
+                                                        req.o_cloexec, init_off, true)
+        : install_fd<fs::File_obj, fs::File_read_only>(me, proc::Fd_kind_file, entry,
+                                                       req.o_cloexec, init_off, true);
+    if (fd == 0) { return -24; }
+    return static_cast<lib::i64>(fd);
+}
+
+/* 原第 159-175 行：新建，需要 `Dir::Create`。 */
+[[nodiscard]] static lib::i64 openat_create(proc::Pid me, const Openat_where& w,
+                                            const Openat_req& req, const Openat_perm& p,
+                                            lib::u64 mode) noexcept
+{
+    if (!req.want_creat) { return -2; }                                   // -ENOENT
+    if (!p.p_create) { return -13; }                                      // -EACCES
+    const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
+    const auto made = fs::overlay_create(w.full, static_cast<lib::u32>(mode), now);
+    if (!made.has_value()) {
+        return (made.error() == fs::Fs_err::No_space) ? -28 : -5;         // -ENOSPC / -EIO
+    }
+    /* 新建的对象拿该类型的全部权利（派生基线里唯一不受上限约束的一行）。 */
+    const lib::u64 fd = install_fd<fs::File_obj, fs::File_obj::full()>(
+        me, proc::Fd_kind_file, made.value(), req.o_cloexec, 0, true);
+    if (fd == 0) { return -24; }
+    return static_cast<lib::i64>(fd);
+}
+
+/* 原第 1-176 行：编排。flags 解析留在本函数（它是 case 的第一段）。 */
+[[nodiscard]] static lib::i64 do_openat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
+{
+    constexpr lib::u64 kO_WRONLY = 1, kO_RDWR = 2, kO_CREAT = 0x40, kO_EXCL = 0x80,
+                      kO_TRUNC = 0x200, kO_APPEND = 0x400, kO_DIRECTORY = 0x1'0000;
+    const lib::u64 acc = a2 & 3;
+    if (acc == 3) { return -22; }
+    Openat_req req;
+    req.wr          = (acc == kO_WRONLY || acc == kO_RDWR);
+    req.want_creat  = (a2 & kO_CREAT) != 0;
+    req.want_excl   = (a2 & kO_EXCL) != 0;
+    req.want_trunc  = (a2 & kO_TRUNC) != 0;
+    req.want_append = (a2 & kO_APPEND) != 0;
+    req.want_dir    = (a2 & kO_DIRECTORY) != 0;
+    req.o_cloexec   = (a2 & 0x8'0000ull) != 0;
+
+    char rel[fs::Cpio_max_name]{};
+    if (!read_user_cstr_checked(a1, rel, sizeof(rel))) { return -14; }
+
+    const auto me = proc::current();
+    const auto w = openat_where(me, a0, rel);
+    if (w.err != 0) { return w.err; }
+    const auto p = openat_perm_of(me, w);
+    if (p.err != 0) { return p.err; }
+
+    /* ---- 3. 目标存在吗？覆盖层优先，然后归档 ---- */
+    const bool target_is_dir = str_eq(w.full, "/") || fs::is_dir(w.full);
+    const auto ov = fs::overlay_open(w.full);
+    const bool in_overlay = ov.has_value();
+    bool in_archive = false;
+    if (!in_overlay && !target_is_dir) { in_archive = fs::archive_has(w.full); }
+    const bool exists = target_is_dir || in_overlay || in_archive;
+
+    if (exists) { return openat_existing(me, w, req, p, target_is_dir, ov); }
+    return openat_create(me, w, req, p, a3);
+}
+
+
 void on_user_ecall(arch::Trap_frame& f) noexcept
 {
     const u64 nr = f.x[17];                     // a7 = 系统调用号
@@ -3158,297 +3571,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_clone: {
-        //  clone(flags, stack, ptid, tls, ctid) —— v1 只接受 `clone(SIGCHLD, 0)`：
-        // `flags` 一律忽略（无线程、无命名空间、无 `CLONE_VFORK`）。
-        //
-        // fork 语义：子进程从同一个 `ecall` 之后继续跑，但 `a0 = 0`。
-        // 所以复制的是当前陷入帧，只把 `x[10]` 改 0 ——
-        // 不能指向 ELF 入口（那会让子进程从程序开头重跑）。
-        const auto me = proc::current();
-        auto ms = proc::get(me);
-        if (!ms.has_value()) {
-            lib::kprintf("[m0] clone: pid=%u 无快照\n", static_cast<unsigned long>(me));
-            f.x[10] = static_cast<u64>(-11); break;                          // -EAGAIN
-        }
-        auto s0 = ms.value();
-
-        // 复制用户页（含栈），因此子进程的栈已经是副本了，不能再 `map_user_stack`：
-        // 那会往同一个 `USER_STACK_BASE` 再映射一次，必然失败（Already_mapped）。
-        auto as = proc::copy_user_pages(s0.as);
-        if (!as.has_value()) {
-            lib::kprintf("[m0] clone: 复制用户页失败（frames_free=%u）\n",
-                         static_cast<unsigned long>(vm::frames_free()));
-            f.x[10] = static_cast<u64>(-12); break;                          // -ENOMEM
-        }
-
-        //  子进程的 trap 栈：`Trap_stack_pages` 页连续帧，帧放在栈顶之下
-        // `sizeof(Trap_frame)` 字节。（1 页不够：execve 路径实测要 ≈5400 B，见 `proc.hpp`。）
-        const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
-    //  清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
-    // 会是上一个使用者的残值（防御性清零，代价 2 页）。
-    if (tstack.has_value()) {
-        for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
-            arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
-        }
-    }
-        if (!tstack.has_value()) {
-            lib::kprintf("[m0] clone: trap 栈分配失败（frames_free=%u）\n",
-                         static_cast<unsigned long>(vm::frames_free()));
-            proc::free_user_pages(as.value());       // 刚复制出来的地址空间不能泄漏
-            f.x[10] = static_cast<u64>(-12); break;
-        }
-        const u64 ttop     = proc::trap_stack_top(tstack.value());
-        const u64 frame_va = ttop - sizeof(arch::Trap_frame);
-
-        // 把当前帧整份抄到子进程的 trap 栈上，再把 `a0` 改成 0。
-        // 抄的必须是 `sizeof(Trap_frame)` 字节（68 个字）而不是只抄到 `sstatus`：
-        // fork 要继承 FP 状态（POSIX），少抄那 34 个字会让子进程的 f0–f31
-        // 全是它自己那块新帧的残值。
-        // @see ADR-0020
-        for (lib::u64 k = 0; k < sizeof(arch::Trap_frame) / 8; ++k) {
-            arch::store_u64(frame_va + k * 8, arch::load_u64(s0.frame_va + k * 8));
-        }
-        arch::store_u64(frame_va + 80, 0);              // a0 = 0 则 子进程从 clone 返回 0
-        //  子进程必须从 `ecall` 的下一条指令恢复。
-        // 陷入时硬件把 `sepc` 设成 `ecall` 自己的地址；收尾的 `f.sepc += 4` 发生在
-        // 这次复制之后，所以父帧里的 `sepc` 还指向 `ecall`。
-        // 照抄的话子进程会把 `clone` 再执行一遍 —— 症状就是"每个进程都在 fork"、
-        // 进程表被占满、所有进程都在同一个通道上发消息（M0-20 实测踩到）。
-        arch::store_u64(frame_va + 256, f.sepc + 4);
-
-        const auto cpid = proc::create_child(me, as.value(), s0.entry, s0.stack_top,
-                                             frame_va, tstack.value().raw);
-        if (cpid == proc::No_pid) {
-            lib::kprintf("[m0] clone: 进程表满（Max_procs=%u）\n",
-                         static_cast<unsigned long>(proc::Max_procs));
-            /* 进程表满：把刚建的地址空间与 trap 栈还回去（登记本身也失败了，没有 dtor）。 */
-            proc::free_user_pages(as.value());
-            vm::free_frame_run(tstack.value(), proc::Trap_stack_pages);
-            f.x[10] = static_cast<u64>(-11); break;
-        }
-
-        proc::inherit_caps(me, cpid);
-        proc::mint_self_cap(cpid);              // 顺序：先镜像父空间，再铸自己的
-        //   本轮：当前工作目录随 fork 继承（POSIX）。`create_child` 建的是一张
-        // 空快照，所以这里显式抄过去 —— 漏了的话 `cd /d1 && pwd` 里的子壳会回到 `/`，
-        // 而 shell 的每一条命令、每一个命令替换都是子壳。
-        proc::copy_cwd(me, cpid);
-        {
-            const auto ist = proc::last_inherit_stat();
-            if (ist.blocked != 0 || ist.gen_kept != 0) {
-                lib::kprintf("[m0] caps: 继承 %u 项，其中目标被占 %u 项、代数不一致 %u 项"
-                             "（不一致的 Slot_id 在子进程里会失效）\n",
-                             static_cast<unsigned>(ist.copied),
-                             static_cast<unsigned>(ist.blocked),
-                             static_cast<unsigned>(ist.gen_kept));
-            }
-        }
-
-        const auto ent = sched::spawn(&user_entry_fn, "user");
-        if (!ent.has_value()) {
-            // 不能就这么 `break`：子进程已经登记好了（pid 槽位、地址空间、trap 栈、
-            // 能力空间都建好了），直接返回会永久泄漏它们；更糟的是
-            // `has_children(me)` 恒为真，父进程永远看得见"还有子进程"，于是等待循环一直空转。
-            // `abandon` 把这条路径上的东西全部收回来。
-            lib::kprintf("[m0] clone: sched::spawn 失败（在册 %u/%u，峰 %u）\n",
-                         static_cast<unsigned long>(sched::entities_in_use()),
-                         static_cast<unsigned long>(sched::Max_entities),
-                         static_cast<unsigned long>(sched::entities_peak()));
-            proc::abandon(cpid);
-            f.x[10] = static_cast<u64>(-11); break;
-        }
-        proc::bind(ent.value(), cpid);
-
-        // fd 表随 fork 一起过去（POSIX 语义）。
-        // 能力的继承已由 `inherit_caps` 做过，而且保持槽位下标，
-        // 所以复制 fd 描述符就等于让子进程拿到了同样的视图。
-        // 这里不要求 `Transfer`：它是跨主体传递的闸门，而"继承"走另一条途径。
-        // @see ADR-0012
-        for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
-            const auto d = proc::fd_get(me, k);
-            if (d.has_value() && d.value().used) { proc::fd_set(cpid, k, d.value()); }
-        }
-
-        f.x[10] = cpid;                                 // 父进程拿到子进程 pid
-        break;
+        f.x[10] = static_cast<u64>(do_clone(f.sepc)); break;
     }
 
 
     case Nr_openat: {
-        //  a0 = dirfd、a1 = 路径、a2 = flags、a3 = mode。flags 取 asm-generic 的值
-        // （riscv64 没有自己的 fcntl.h）。
-        //
-        // 授权按目录能力判定：解析路径要从某个目录开始，而"从哪个目录开始"这件事
-        // 本身就是一份授权。三个权利的分工是 `Lookup` 找名字、`Create` 加名字、
-        // `Write` 改既有对象的内容 —— 缺哪一项就回哪一项的错，都是 `-EACCES`。
-        // @see docs/adr/0014-Dir的派生基线.md
-        constexpr lib::u64 kO_WRONLY = 1, kO_RDWR = 2, kO_CREAT = 0x40, kO_EXCL = 0x80,
-                          kO_TRUNC = 0x200, kO_APPEND = 0x400, kO_DIRECTORY = 0x1'0000;
-        const lib::u64 acc = a2 & 3;
-        if (acc == 3) { f.x[10] = static_cast<u64>(-22); break; }              // -EINVAL
-        const bool wr          = (acc == kO_WRONLY || acc == kO_RDWR);
-        const bool want_creat  = (a2 & kO_CREAT) != 0;
-        const bool want_excl   = (a2 & kO_EXCL) != 0;
-        const bool want_trunc  = (a2 & kO_TRUNC) != 0;
-        const bool want_append = (a2 & kO_APPEND) != 0;
-        const bool want_dir    = (a2 & kO_DIRECTORY) != 0;
-        const bool o_cloexec   = (a2 & 0x8'0000ull) != 0;
-
-        char rel[fs::Cpio_max_name]{};
-        if (!read_user_cstr_checked(a1, rel, sizeof(rel))) {
-            f.x[10] = static_cast<u64>(-14); break;                           // -EFAULT
-        }
-
-        const auto me = proc::current();
-        const auto snap = proc::get(me);
-
-        /* ---- 1. 从哪里开始解析 ---- */
-        char base_dir[fs::Cpio_max_name]{};
-        lib::Slot_id dir_cap{};
-        bool base_derived = false;
-        if (a0 == static_cast<u64>(-100) || rel[0] == '/') {                  // AT_FDCWD 或绝对路径
-            base_dir[0] = '/'; base_dir[1] = 0;
-            if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-            //  相对路径从当前工作目录开始（`chdir` 落地后才有非根的情形）。
-            // 起点不在根上时按派生口径授权，与直接写绝对路径的判定一致 ——
-            // 否则 `cd /d1; echo x > f` 会绕过 `/d1/f` 上本该有的拒绝。
-            if (rel[0] != '/') {
-                char cbuf[fs::Cpio_max_name]{};
-                const char* c = cwd_into(me, cbuf, sizeof(cbuf));
-                if (!str_eq(c, "/")) {
-                    lib::usize k = 0;
-                    while (c[k] != 0 && k + 1 < sizeof(base_dir)) { base_dir[k] = c[k]; ++k; }
-                    base_dir[k] = 0;
-                    base_derived = true;
-                }
-            }
-        } else {
-            const auto d = proc::fd_get(me, a0);
-            if (!d.has_value() || !d.value().used) { f.x[10] = static_cast<u64>(-9); break; }
-            if (d.value().kind != proc::Fd_kind_dir) { f.x[10] = static_cast<u64>(-20); break; }
-            dir_cap = d.value().cap;
-            if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) {
-                f.x[10] = static_cast<u64>(-9); break;
-            }
-        }
-
-        char full[fs::Cpio_max_name]{};
-        if (!path_join(base_dir, rel, full, sizeof(full))) {
-            f.x[10] = static_cast<u64>(-36); break;                           // -ENAMETOOLONG
-        }
-
-        /* ---- 2. 父目录必须存在；而且要用父目录的能力去授权 ---- */
-        char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
-        if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) {
-            f.x[10] = static_cast<u64>(-36); break;
-        }
-        if (!fs::is_dir(parent)) { f.x[10] = static_cast<u64>(-2); break; }   // -ENOENT
-
-        auto& sp = proc::space_of(me);
-        const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
-            return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), lib::GAll.mask);
-        };
-
-        //  路径每走一层就要那一层的能力。起点那份是调用者的（根能力或 dirfd 的能力）；
-        // 一旦跨进子目录，能拿到的只是派生出来的目录能力，按派生基线它只有
-        // `Lookup` 与 `Read` —— 于是"读子目录里的文件"可以，"在子目录里创建或改写"
-        // 不可以。这条正好是"未持 `Dir::Write` 时写既有文件回 EACCES"的落点。
-        const bool same_dir    = str_eq(parent, base_dir);
-        const bool parent_root = str_eq(parent, "/");
-        lib::Slot_id parent_cap = dir_cap;
-        bool derived = base_derived;
-        if (!same_dir) {
-            if (parent_root && snap.has_value() && !base_derived) {
-                parent_cap = snap.value().root_dir_cap;
-            } else {
-                derived = true;
-            }
-        }
-        const bool p_lookup = may_on(parent_cap, fs::Dir_obj::R::Lookup);
-        const bool p_write  = !derived && may_on(parent_cap, fs::Dir_obj::R::Write);
-        const bool p_create = !derived && may_on(parent_cap, fs::Dir_obj::R::Create);
-
-        /* ---- 3. 目标存在吗？覆盖层优先，然后归档 ---- */
-        const bool target_is_dir = str_eq(full, "/") || fs::is_dir(full);
-        const auto ov = fs::overlay_open(full);
-        const bool in_overlay = ov.has_value();
-        bool in_archive = false;
-        if (!in_overlay && !target_is_dir) { in_archive = fs::archive_has(full); }
-        const bool exists = target_is_dir || in_overlay || in_archive;
-
-        if (exists) {
-            if (want_creat && want_excl) { f.x[10] = static_cast<u64>(-17); break; }   // -EEXIST
-            if (!p_lookup) { f.x[10] = static_cast<u64>(-13); break; }
-
-            if (target_is_dir) {
-                if (wr || want_trunc) { f.x[10] = static_cast<u64>(-21); break; }      // -EISDIR
-                //  目录 fd 拿到的是派生的目录能力：派生基线只给 `Lookup` 与 `Read`，
-                // 于是拿这个 fd 去创建或改写子项会被拒 —— 那正是模型在工作。
-                lib::u64 did = 0;
-                if (!dir_id_of(full, &did)) { f.x[10] = static_cast<u64>(-2); break; }
-                const lib::u64 fd = install_fd<fs::Dir_obj, fs::Dir_lookup_read>(
-                    me, proc::Fd_kind_dir, did, o_cloexec, 0, false);
-                if (fd == 0) { f.x[10] = static_cast<u64>(-24); break; }               // -EMFILE
-                f.x[10] = fd;
-                break;
-            }
-
-            if (want_dir) { f.x[10] = static_cast<u64>(-20); break; }                  // -ENOTDIR
-            /* 写意图先过权利：缺 `Write` 是 `-EACCES`，与存储是不是只读无关。 */
-            if (wr && !p_write) { f.x[10] = static_cast<u64>(-13); break; }
-            if (!in_overlay) {
-                //  归档条目是只读存储：写意图与截断都在这里回 `-EROFS`，
-                // 而不是先给一个看起来能写的 fd、等 `write` 时才失败。
-                if (wr || want_trunc) { f.x[10] = static_cast<u64>(-30); break; }
-            }
-
-            lib::u64 entry = 0;
-            if (in_overlay) {
-                entry = ov.value();
-                if (want_trunc) {
-                    const auto t = fs::overlay_truncate(entry);
-                    if (!t.has_value()) { f.x[10] = static_cast<u64>(-5); break; }     // -EIO
-                }
-            } else {
-                const auto e = fs::open(full);
-                if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }
-                entry = e.value();
-            }
-
-            lib::u64 init_off = 0;
-            if (want_append) {
-                const auto sz = fs::size_of(entry);
-                if (sz.has_value()) { init_off = sz.value(); }
-            }
-
-            const bool can_write = p_write;
-            const lib::u64 fd = can_write
-                ? install_fd<fs::File_obj, fs::File_read_write>(me, proc::Fd_kind_file, entry,
-                                                                o_cloexec, init_off, true)
-                : install_fd<fs::File_obj, fs::File_read_only>(me, proc::Fd_kind_file, entry,
-                                                               o_cloexec, init_off, true);
-            if (fd == 0) { f.x[10] = static_cast<u64>(-24); break; }
-            f.x[10] = fd;
-            break;
-        }
-
-        /* ---- 4. 新建：需要 `Dir::Create` ---- */
-        if (!want_creat) { f.x[10] = static_cast<u64>(-2); break; }                   // -ENOENT
-        if (!p_create) { f.x[10] = static_cast<u64>(-13); break; }  // -EACCES
-        {
-            const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
-            const auto made = fs::overlay_create(full, static_cast<lib::u32>(a3), now);
-            if (!made.has_value()) {
-                const int code = (made.error() == fs::Fs_err::No_space) ? -28 : -5;    // -ENOSPC
-                f.x[10] = static_cast<u64>(code); break;
-            }
-            /* 新建的对象拿该类型的全部权利（派生基线里唯一不受上限约束的一行）。 */
-            const lib::u64 fd = install_fd<fs::File_obj, fs::File_obj::full()>(
-                me, proc::Fd_kind_file, made.value(), o_cloexec, 0, true);
-            if (fd == 0) { f.x[10] = static_cast<u64>(-24); break; }
-            f.x[10] = fd;
-            break;
-        }
+        f.x[10] = static_cast<u64>(do_openat(a0, a1, a2, a3)); break;
     }
     case Nr_read: {
         f.x[10] = static_cast<u64>(do_read(a0, a1, a2)); break;
