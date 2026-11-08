@@ -2229,6 +2229,29 @@ constinit lib::u64 g_exit_code = 0;
 
 /* socketpair 的 case 体（批次 4）。等价性：4 个 break 全是 switch 退出；
  * 那个 for 循环里没有 break（只有 if/else 给 fd_a/fd_b 赋值）。 */
+/* 在 fd 表里找两个空位（从 3 号起）。找不到时 a/b 保持 0，由调用方回各自的 errno。
+ * 为什么抽出来：pipe2 与 socketpair 各写了一份逐字相同的 for 扫描；socketpair 那份
+ * 嵌在深层 if 里，搬成函数后被函数长度检查登记成一笔"新债"（参见 S4.7 的 F11 条目）——抽掉这段扫描就消掉它。
+ * 两处的顺序不同（pipe2 先占 fd 再造通道、socketpair 先造对再找 fd），这里只管找，不管顺序。 */
+struct Two_fds
+{
+    lib::u64 a = 0;
+    lib::u64 b = 0;
+    [[nodiscard]] bool ok() const noexcept { return a != 0 && b != 0; }
+};
+
+[[nodiscard]] static Two_fds find_two_free_fds(proc::Pid me) noexcept
+{
+    Two_fds out{};
+    for (lib::u64 k = 3; k < proc::Max_fds && !out.ok(); ++k) {
+        const auto d = proc::fd_get(me, k);
+        if (d.has_value() && !d.value().used) {
+            if (out.a == 0) { out.a = k; } else { out.b = k; }
+        }
+    }
+    return out;
+}
+
 [[nodiscard]] static lib::i64 do_socketpair(lib::u64 a3) noexcept
 {
     /* socketpair(domain, type, protocol, sv[2]) —— v1 忽略前三个参数 */
@@ -2243,15 +2266,10 @@ constinit lib::u64 g_exit_code = 0;
         return static_cast<lib::i64>(channel_full_errno("socketpair"));
     }
 
-    lib::u64 fd_a = 0, fd_b = 0;
-    for (lib::u64 k = 3; k < proc::Max_fds && (fd_a == 0 || fd_b == 0); ++k) {
-        const auto d = proc::fd_get(me, k);
-        if (d.has_value() && !d.value().used) {
-            if (fd_a == 0) { fd_a = k; } else { fd_b = k; }
-        }
-    }
-    if (fd_a == 0 || fd_b == 0) { return static_cast<lib::i64>(-24); }
-
+    const Two_fds fds = find_two_free_fds(me);
+    if (!fds.ok()) { return static_cast<lib::i64>(-24); }
+    const lib::u64 fd_a = fds.a;
+    const lib::u64 fd_b = fds.b;
     const lib::u64 ch = ipc::channel_of_slot(proc::space_of(me), ends.value().a.id());
     proc::File_desc da{};
     da.used = true; da.kind = 2; da.object = ch; da.cap = ends.value().a.id();
@@ -2294,6 +2312,118 @@ constinit lib::u64 g_exit_code = 0;
     wr_le64(rl + 8, max);
     arch::copy_to_user(a3, rl, sizeof(rl));
     return 0;
+}
+
+/* pipe2 的 case 体（批次 5）。等价性：4 个 break 全退出 switch —— 找空位的 for 循环体里
+ * 没有 break（靠条件退出）、无内层 switch、无贯穿，所以全部可改 return。
+ * 顺序不动：先占 fd 再造通道（见函数内的说明）。 */
+[[nodiscard]] static lib::i64 do_pipe2(lib::u64 a0) noexcept
+{
+    //  `pipe2(fds, flags)` —— `fds` 是用户内存里的 int[2]。
+    // v1 忽略 flags（没有 O_NONBLOCK / O_CLOEXEC 的语义）。
+    //
+    // 顺序有意是"先占 fd，再造通道"：反过来的话，fd 表满时那条刚造好的
+    // 通道没有任何 fd 指着它  永远回收不掉（`close` 是唯一的回收路径），
+    // 于是失败一次就永久吃掉一个通道槽位。
+    const auto me = proc::current();
+    const Two_fds fds = find_two_free_fds(me);
+    if (!fds.ok()) {
+        lib::kprintf("[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=%u）⇒ -EMFILE(-24)\n",
+                     static_cast<unsigned long>(proc::Max_fds));
+        return static_cast<lib::i64>(-24);
+    }
+    const lib::u64 fd_r = fds.a;
+    const lib::u64 fd_w = fds.b;
+
+    /* user_ok 必须在【分配任何资源之前】：放到 fd_set 之后的话，指针一非法就回 -EFAULT，
+     * 而两个 fd 与两个通道端已经装上表了 —— 调用方连号都不知道，泄漏无从回收。
+     * 只修顺序：copy_to_user 是 void，它没有失败通道（见下面的说明）。
+     * （参见 docs/v1/调研-管道端能力.md） */
+    if (!vm::user_ok(a0, sizeof(lib::u32) * 2, true)) {
+        return static_cast<lib::i64>(-14);                  // -EFAULT
+    }
+
+    const auto ends = ipc::create_pipe(proc::space_of(me));
+    if (!ends.has_value()) { return static_cast<lib::i64>(channel_full_errno("pipe2")); }
+
+    /* 读端 = `recv` 那一边；写端 = `send` 那一边（管道是单向通道） */
+    proc::File_desc dr{};
+    dr.used = true; dr.kind = 2; dr.cap = ends.value().recv.id();
+    dr.object = ipc::channel_of_slot(proc::space_of(me), ends.value().recv.id());
+    proc::fd_set(me, fd_r, dr);
+
+    proc::File_desc dw{};
+    dw.used = true; dw.kind = 2; dw.cap = ends.value().send.id();
+    dw.object = dr.object;                       // 两端指向同一个通道
+    proc::fd_set(me, fd_w, dw);
+
+    const lib::u32 pair[2] = { static_cast<lib::u32>(fd_r), static_cast<lib::u32>(fd_w) };
+    /* copy_to_user 是 void —— 它没有失败通道，这是有意的：
+     * 上面那条 user_ok 已经把【整段】范围验过，所以这里不可能 fault。
+     * 因此不要给这里加返回值检查（加了只能得到假的分支）。 */
+    arch::copy_to_user(a0, pair, sizeof(pair));
+    return 0;
+}
+
+/* getdents64 的 case 体（批次 5）。等价性：7 个 break 里 5 个退出 switch（改 return）、
+ * 2 个是 for(;;) 的退出（原样保留 —— 循环一起搬走，它们仍指向同一个循环）；
+ * 无内层 switch、无贯穿。 */
+[[nodiscard]] static lib::i64 do_getdents64(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
+{
+    /* 目录项读取：按 Linux 的 `linux_dirent64` 布局逐条写出，每条按 8 字节对齐。 */
+    // 每条按 8 字节对齐（内核与 libc 都按这个步长往后走）。
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used || d.value().kind != proc::Fd_kind_dir) {
+        return static_cast<lib::i64>(-9);                           // -EBADF
+    }
+    /* 列目录要 Dir::Read。缺这道检查的话，"收窄到只剩 Lookup" 的目录能力
+     * 仍然能列目录 —— 收窄就形同虚设。依据见 ADR-0014 §2.2 的派生基线（参见 ADR-0014）：
+     * Dir::Lookup 派生的子目录上限是 {Lookup, Read}，两者分工不同。
+     */
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Dir,
+                                       static_cast<lib::u16>(fs::Dir_obj::R::Read), 0)) {
+        return static_cast<lib::i64>(-9);                           // -EBADF（权利不足）
+    }
+    char dpath[fs::Cpio_max_name]{};
+    if (!fs::dir_path(d.value().object, dpath, sizeof(dpath))) {
+        return static_cast<lib::i64>(-9);
+    }
+
+    lib::u8 out[512]{};
+    lib::u64 used = 0;
+    lib::u64 cursor = d.value().offset;
+    for (;;) {
+        const auto it = fs::dir_item(dpath, cursor);
+        if (!it.valid) { break; }
+        lib::u64 nlen = 0;
+        while (nlen < fs::Cpio_max_name && it.name[nlen] != 0) { ++nlen; }
+        const lib::u64 reclen = (19 + nlen + 1 + 7) & ~static_cast<lib::u64>(7);
+        if (used + reclen > a2 || used + reclen > sizeof(out)) { break; }
+
+        lib::u8 rec[300]{};
+        wr_le64(rec + 0, cursor + 1);                    // d_ino
+        wr_le64(rec + 8, cursor + 1);                    // d_off
+        rec[16] = static_cast<lib::u8>(reclen & 0xFF);   // d_reclen（小端 16 位）
+        rec[17] = static_cast<lib::u8>((reclen >> 8) & 0xFF);
+        rec[18] = it.is_dir ? 4 : 8;                     // DT_DIR / DT_REG
+        for (lib::u64 k = 0; k < nlen; ++k) {
+            rec[19 + k] = static_cast<lib::u8>(it.name[k]);
+        }
+        for (lib::u64 k = 0; k < reclen; ++k) { out[used + k] = rec[k]; }
+        used += reclen;
+        ++cursor;
+    }
+    if (used > 0) {
+        if (!vm::user_ok(a1, used, true)) { return static_cast<lib::i64>(-14); }
+        arch::copy_to_user(a1, out, used);
+    }
+    {
+        auto nd = d.value();
+        nd.offset = cursor;
+        proc::fd_set(me, a0, nd);
+    }
+    return static_cast<lib::i64>(used);
 }
 
 void on_user_ecall(arch::Trap_frame& f) noexcept
@@ -2681,54 +2811,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = static_cast<u64>(do_read(a0, a1, a2)); break;
     }
     case Nr_pipe2: {
-        //  `pipe2(fds, flags)` —— `fds` 是用户内存里的 int[2]。
-        // v1 忽略 flags（没有 O_NONBLOCK / O_CLOEXEC 的语义）。
-        //
-        // 顺序有意是"先占 fd，再造通道"：反过来的话，fd 表满时那条刚造好的
-        // 通道没有任何 fd 指着它  永远回收不掉（`close` 是唯一的回收路径），
-        // 于是失败一次就永久吃掉一个通道槽位。
-        const auto me = proc::current();
-        lib::u64 fd_r = 0, fd_w = 0;
-        for (lib::u64 k = 3; k < proc::Max_fds && (fd_r == 0 || fd_w == 0); ++k) {
-            const auto d = proc::fd_get(me, k);
-            if (d.has_value() && !d.value().used) {
-                if (fd_r == 0) { fd_r = k; } else { fd_w = k; }
-            }
-        }
-        if (fd_r == 0 || fd_w == 0) {
-            lib::kprintf("[m0] pipe2: 本进程 fd 表没有两个空位（Max_fds=%u）⇒ -EMFILE(-24)\n",
-                         static_cast<unsigned long>(proc::Max_fds));
-            f.x[10] = static_cast<u64>(-24); break;                              // -EMFILE
-        }
-
-        /* user_ok 必须在【分配任何资源之前】：放到 fd_set 之后的话，指针一非法就回 -EFAULT，
-         * 而两个 fd 与两个通道端已经装上表了 —— 调用方连号都不知道，泄漏无从回收。
-         * 只修顺序：copy_to_user 是 void，它没有失败通道（见下面的说明）。
-         * （参见 docs/v1/调研-管道端能力.md） */
-        if (!vm::user_ok(a0, sizeof(lib::u32) * 2, true)) {
-            f.x[10] = static_cast<u64>(-14); break;                  // -EFAULT
-        }
-
-        const auto ends = ipc::create_pipe(proc::space_of(me));
-        if (!ends.has_value()) { f.x[10] = static_cast<u64>(channel_full_errno("pipe2")); break; }
-
-        /* 读端 = `recv` 那一边；写端 = `send` 那一边（管道是单向通道） */
-        proc::File_desc dr{};
-        dr.used = true; dr.kind = 2; dr.cap = ends.value().recv.id();
-        dr.object = ipc::channel_of_slot(proc::space_of(me), ends.value().recv.id());
-        proc::fd_set(me, fd_r, dr);
-
-        proc::File_desc dw{};
-        dw.used = true; dw.kind = 2; dw.cap = ends.value().send.id();
-        dw.object = dr.object;                       // 两端指向同一个通道
-        proc::fd_set(me, fd_w, dw);
-
-        const lib::u32 pair[2] = { static_cast<lib::u32>(fd_r), static_cast<lib::u32>(fd_w) };
-        /* copy_to_user 是 void —— 它没有失败通道，这是有意的：
-         * 上面那条 user_ok 已经把【整段】范围验过，所以这里不可能 fault。
-         * 因此不要给这里加返回值检查（加了只能得到假的分支）。 */
-        arch::copy_to_user(a0, pair, sizeof(pair));
-        f.x[10] = 0;
+        f.x[10] = static_cast<u64>(do_pipe2(a0));
         break;
     }
     case Nr_socketpair: {
@@ -3049,60 +3132,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_getdents64: {
-        /* 目录项读取：按 Linux 的 `linux_dirent64` 布局逐条写出，每条按 8 字节对齐。 */
-        // 每条按 8 字节对齐（内核与 libc 都按这个步长往后走）。
-        const auto me = proc::current();
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used || d.value().kind != proc::Fd_kind_dir) {
-            f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
-        }
-        /* 列目录要 Dir::Read。缺这道检查的话，"收窄到只剩 Lookup" 的目录能力
-         * 仍然能列目录 —— 收窄就形同虚设。依据见 ADR-0014 §2.2 的派生基线（参见 ADR-0014）：
-         * Dir::Lookup 派生的子目录上限是 {Lookup, Read}，两者分工不同。
-         */
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Dir,
-                                           static_cast<lib::u16>(fs::Dir_obj::R::Read), 0)) {
-            f.x[10] = static_cast<u64>(-9); break;                           // -EBADF（权利不足）
-        }
-        char dpath[fs::Cpio_max_name]{};
-        if (!fs::dir_path(d.value().object, dpath, sizeof(dpath))) {
-            f.x[10] = static_cast<u64>(-9); break;
-        }
-
-        lib::u8 out[512]{};
-        lib::u64 used = 0;
-        lib::u64 cursor = d.value().offset;
-        for (;;) {
-            const auto it = fs::dir_item(dpath, cursor);
-            if (!it.valid) { break; }
-            lib::u64 nlen = 0;
-            while (nlen < fs::Cpio_max_name && it.name[nlen] != 0) { ++nlen; }
-            const lib::u64 reclen = (19 + nlen + 1 + 7) & ~static_cast<lib::u64>(7);
-            if (used + reclen > a2 || used + reclen > sizeof(out)) { break; }
-
-            lib::u8 rec[300]{};
-            wr_le64(rec + 0, cursor + 1);                    // d_ino
-            wr_le64(rec + 8, cursor + 1);                    // d_off
-            rec[16] = static_cast<lib::u8>(reclen & 0xFF);   // d_reclen（小端 16 位）
-            rec[17] = static_cast<lib::u8>((reclen >> 8) & 0xFF);
-            rec[18] = it.is_dir ? 4 : 8;                     // DT_DIR / DT_REG
-            for (lib::u64 k = 0; k < nlen; ++k) {
-                rec[19 + k] = static_cast<lib::u8>(it.name[k]);
-            }
-            for (lib::u64 k = 0; k < reclen; ++k) { out[used + k] = rec[k]; }
-            used += reclen;
-            ++cursor;
-        }
-        if (used > 0) {
-            if (!vm::user_ok(a1, used, true)) { f.x[10] = static_cast<u64>(-14); break; }
-            arch::copy_to_user(a1, out, used);
-        }
-        {
-            auto nd = d.value();
-            nd.offset = cursor;
-            proc::fd_set(me, a0, nd);
-        }
-        f.x[10] = used;
+        f.x[10] = static_cast<u64>(do_getdents64(a0, a1, a2));
         break;
     }
     case Nr_newfstatat: {
