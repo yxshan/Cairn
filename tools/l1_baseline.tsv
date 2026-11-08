@@ -38,8 +38,6 @@ F11	src/syscall/syscall.cpp	do_fcntl	lines	48	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_fcntl	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_fstat	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_getdents64	lines	55	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_lseek	lines	41	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	do_pipe2	lines	45	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_ppoll	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	do_renameat2	lines	43	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	exec_into	lines	91	存量越线函数，只准变短

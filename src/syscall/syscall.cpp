@@ -1931,6 +1931,17 @@ constinit lib::u64 g_exit_code = 0;
  *       控制权交回本函数体；改成 return 会错。其余 6 个（3 个提前退出、2 个 -22、
  *       1 个收尾）都写了 `f.x[10]`，逐一改成 return。
  */
+/* SEEK_SET/CUR/END 的基准。非法 whence 回 -1（调用方据此判 EINVAL）。 */
+[[nodiscard]] static lib::i64 lseek_base_of(lib::u64 whence, lib::u64 cur, lib::u64 size) noexcept
+{
+    switch (whence) {
+    case 0: return 0;                                                     // SEEK_SET
+    case 1: return static_cast<lib::i64>(cur);                            // SEEK_CUR
+    case 2: return static_cast<lib::i64>(size);                           // SEEK_END
+    default: return -1;
+    }
+}
+
 [[nodiscard]] static lib::i64 do_lseek(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
 {
     const auto me = proc::current();
@@ -1953,13 +1964,7 @@ constinit lib::u64 g_exit_code = 0;
     // 用 fd 的私有偏移会让 `dup` 出来的另一个 fd 看不到这次移动。
     const auto ofd = proc::ofd_get(me, d.value().ofd);
     const lib::u64 cur = ofd.has_value() ? ofd.value().offset : d.value().offset;
-    lib::i64 base = 0;
-    switch (a2) {
-    case 0: base = 0; break;                                                     // SEEK_SET
-    case 1: base = static_cast<lib::i64>(cur); break;                             // SEEK_CUR
-    case 2: base = static_cast<lib::i64>(size); break;                            // SEEK_END
-    default: base = -1; break;
-    }
+    const lib::i64 base = lseek_base_of(a2, cur, size);
     if (base < 0) { return static_cast<lib::i64>(-22); }                     // -EINVAL
     const lib::i64 nv = base + off;
     if (nv < 0) { return static_cast<lib::i64>(-22); }
@@ -2317,6 +2322,27 @@ struct Two_fds
 /* pipe2 的 case 体（批次 5）。等价性：4 个 break 全退出 switch —— 找空位的 for 循环体里
  * 没有 break（靠条件退出）、无内层 switch、无贯穿，所以全部可改 return。
  * 顺序不动：先占 fd 再造通道（见函数内的说明）。 */
+/* 造好通道并把两端各装一个 fd（调用方已占好 fd 号并校验过用户缓冲）。 */
+[[nodiscard]] static lib::i64 pipe2_install(proc::Pid me, lib::u64 fd_r, lib::u64 fd_w) noexcept
+{
+    const auto ends = ipc::create_pipe(proc::space_of(me));
+    if (!ends.has_value()) { return static_cast<lib::i64>(channel_full_errno("pipe2")); }
+
+    if (!ends.has_value()) { return static_cast<lib::i64>(channel_full_errno("pipe2")); }
+
+    /* 读端 = `recv` 那一边；写端 = `send` 那一边（管道是单向通道） */
+    proc::File_desc dr{};
+    dr.used = true; dr.kind = 2; dr.cap = ends.value().recv.id();
+    dr.object = ipc::channel_of_slot(proc::space_of(me), ends.value().recv.id());
+    proc::fd_set(me, fd_r, dr);
+
+    proc::File_desc dw{};
+    dw.used = true; dw.kind = 2; dw.cap = ends.value().send.id();
+    dw.object = dr.object;                       // 两端指向同一个通道
+    proc::fd_set(me, fd_w, dw);
+    return static_cast<lib::i64>(0);
+}
+
 [[nodiscard]] static lib::i64 do_pipe2(lib::u64 a0) noexcept
 {
     //  `pipe2(fds, flags)` —— `fds` 是用户内存里的 int[2]。
@@ -2343,19 +2369,8 @@ struct Two_fds
         return static_cast<lib::i64>(-14);                  // -EFAULT
     }
 
-    const auto ends = ipc::create_pipe(proc::space_of(me));
-    if (!ends.has_value()) { return static_cast<lib::i64>(channel_full_errno("pipe2")); }
-
-    /* 读端 = `recv` 那一边；写端 = `send` 那一边（管道是单向通道） */
-    proc::File_desc dr{};
-    dr.used = true; dr.kind = 2; dr.cap = ends.value().recv.id();
-    dr.object = ipc::channel_of_slot(proc::space_of(me), ends.value().recv.id());
-    proc::fd_set(me, fd_r, dr);
-
-    proc::File_desc dw{};
-    dw.used = true; dw.kind = 2; dw.cap = ends.value().send.id();
-    dw.object = dr.object;                       // 两端指向同一个通道
-    proc::fd_set(me, fd_w, dw);
+    const lib::i64 pc = pipe2_install(me, fd_r, fd_w);
+    if (pc != 0) { return pc; }
 
     const lib::u32 pair[2] = { static_cast<lib::u32>(fd_r), static_cast<lib::u32>(fd_w) };
     /* copy_to_user 是 void —— 它没有失败通道，这是有意的：
