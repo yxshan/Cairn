@@ -89,7 +89,25 @@ def without(pattern: str, fixed: bool, data: str) -> str:
         os.unlink(path)
 
 
+def check_log_freshness() -> str | None:
+    """门禁体检读的是 build/run.log。日志比内核旧就说明它来自上一趟启动 —— 那时
+    §"删行式体检"会基于陈旧内容判绿或判红，两头都不可信（实测过一次 92/94）。
+    所以这里直接拒绝：先跑 make test，再来体检。"""
+    log = ROOT / "build/run.log"
+    kern = ROOT / "build/kernel.bin"
+    if not log.exists():
+        return "build/run.log 不存在 —— 先跑 make test"
+    if kern.exists() and log.stat().st_mtime < kern.stat().st_mtime:
+        return ("build/run.log 比 build/kernel.bin 旧 —— 它是上一趟的日志，"
+                "先跑 make test 再来体检")
+    return None
+
+
 def main() -> int:
+    stale = check_log_freshness()
+    if stale is not None:
+        print(f"  x 体检拒绝执行：{stale}")
+        return 2
     log = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("build/run.log")
     if not log.is_absolute():
         log = ROOT / log

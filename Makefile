@@ -475,7 +475,7 @@ checks: $(ELF)
 ## 门禁（参见 S6.7；归属为 lib 的构建脚本）。词法级见 tools/gates.py，AST 级见 tools/l1_ast.py
 # 两条子目标的顺序是有意的：先把快的词法门禁跑完（它覆盖 F1/F2 的近似、C4、注释、K6，参见 S6.7），
 # 再跑需要 clang-tidy 的 L1。任一子目标非零都会让 make gates 非零。
-gates: gates-lex gates-f1 gates-l1 gates-ledger gates-trace
+gates: gates-lex gates-f1 gates-l1 gates-ledger gates-trace gates-registry
 
 gates-lex:
 	@python3 tools/gates.py
@@ -500,6 +500,12 @@ gates-ledger:
 ## L3（结构化事件通道）的源码级门禁：四条形状契约 + 宿主解码器的自检
 # 四条契约：崩溃路径不碰队列、先 emerg_wr 再 console、记录里不放字符串、记录 16 字节。
 # 解码器自检用同一份 tools/trace_dump.py 的解码代码，避免"解码器自己写错还全绿"。
+## 系统调用登记表的一致性门禁（G-A / G-B，参见 docs/v1/检查系统-L1L4.md）：
+# 编号 / 分发表 / syscall_name 三者交叉校验。抓的是【能编译、能过其它门禁、却在运行期
+# 静默出错】的两类：编号重复占用、编号与名字错配。
+gates-registry:
+	@python3 tools/syscall_registry.py
+
 gates-trace:
 	@python3 tools/trace_check.py
 	@python3 tools/trace_dump.py --selftest
