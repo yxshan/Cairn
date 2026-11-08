@@ -172,7 +172,7 @@ static void check_cap_rights() noexcept
 
     const i64 w = usr::sys3(usr::Nr_write, static_cast<u64>(fd),
                             reinterpret_cast<u64>("x"), 1);
-    report("cap: 收窄后 write < 0", w < 0, w);
+    report("cap: 收窄后 write = -EACCES(-13)", w == -13, w);          // 精确到具体 errno，不只看符号
 
     // 放大必须失败，而且【不改状态】—— 这是 ADR-0024 的核心不变式（参见 ADR-0024）。
     const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd),
@@ -272,12 +272,12 @@ static void check_cap_enforcement() noexcept
     char buf[128] = { 0 };
     const i64 rd = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
                              reinterpret_cast<u64>(buf), 1);
-    report("enforce: 0 权利后 read < 0", rd < 0, rd);          // 对照：应当失败
+    report("enforce: 0 权利后 read = -EBADF(-9)", rd == -9, rd);      // 精确值：改坏了必须红（参见批次 10 的缺口）
     const i64 sk = usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 0);
-    report("enforce: 0 权利后 lseek < 0", sk < 0, sk);          // Seek 权利已被收走
+    report("enforce: 0 权利后 lseek = -EACCES(-13)", sk == -13, sk);  // Seek 权利已被收走
     const i64 fs = usr::sys2(usr::Nr_fstat, static_cast<u64>(fd),
                              reinterpret_cast<u64>(buf));
-    report("enforce: 0 权利后 fstat < 0", fs < 0, fs);          // GetAttr 权利已被收走
+    report("enforce: 0 权利后 fstat = -EACCES(-13)", fs == -13, fs);  // GetAttr 权利已被收走
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
