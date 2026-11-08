@@ -81,6 +81,13 @@ def main(cfg_name, move, promote, tu_name, brief, resp, nonresp, types=()):
         marker_t = '/* ---- 由各子系统 TU 提供、供分发表调用的入口 ---- */'
         assert marker_t in hdr
         hdr = hdr.replace(marker_t, '/* ---- %s 子系统内的类型 ---- */\n' % cfg_name + '\n'.join(tb) + '\n' + marker_t, 1)
+    # promote 的函数体之间可能互相调用（如 exec_into 调 push_arg_block），所以先统一发前向声明，
+    # 否则头文件里出现"先用后定义"（本批 proc 组踩过）。
+    fwd = []
+    for n in promote:
+        a, b = ranges[n]
+        head = strip_static(head_of(lines, a)).rstrip()
+        fwd.append(re.sub(r'\\s*=\\s*[^,)]+', '', head) + ';\n')  # 默认值只能在定义处出现一次
     ipc_hdr_needed = [n for n in promote]
     add = []
     for n in promote:
@@ -90,7 +97,7 @@ def main(cfg_name, move, promote, tu_name, brief, resp, nonresp, types=()):
     # 插入到"由各子系统 TU 提供"这一行之前
     marker = '/* ---- 由各子系统 TU 提供、供分发表调用的入口 ---- */'
     assert marker in hdr
-    hdr = hdr.replace(marker, '\n'.join(add) + '\n' + marker, 1)
+    hdr = hdr.replace(marker, '\n'.join(fwd) + '\n' + '\n'.join(add) + '\n' + marker, 1)
     # 追加本批的入口声明
     decls = []
     for n in move:
@@ -122,16 +129,17 @@ def main(cfg_name, move, promote, tu_name, brief, resp, nonresp, types=()):
     print(f'  ✓ 写出 {tu_name}；syscall.cpp {len(lines)} -> {len(keep)} 行')
 
 if __name__ == '__main__':
-    FS = ['do_openat','openat_copy_dir','openat_cwd_base','openat_where','openat_perm_of',
-          'openat_truncate','openat_file_entry','openat_existing_dir','openat_existing','openat_create',
-          'do_newfstatat','do_getcwd','do_getdents64','dent_where_of','dent_fill_record',
-          'rename_check_pair','do_utimensat','utimens_parse_times','utimens_entry_from_fd',
-          'utimens_entry_from_path','utimens_apply',
-          'path_norm','path_join','path_split','dir_id_of']
-    FS_TYPES = ['Path_res','Openat_req','Openat_where','Openat_perm','Openat_cwd','Openat_entry',
-                'Dent_where','Utimens_times','Utimens_entry']
-    main('fs', FS, ['fill_stat','read_user_cstr_checked','str_eq','cwd_into'], 'syscall_fs.cpp',
-         'fs 子系统的 syscall 实现（路径解析、openat、目录项、时间戳、改名、fstatat、getcwd）。',
-         '实现 openat / newfstatat / getdents64 / utimensat / renameat2 / getcwd 的语义与错误码。',
+    PROC = ['do_clone',
+            'clone_snapshot','clone_copy_pages','clone_trap_stack','clone_copy_frame',
+            'clone_inherit','clone_schedule','clone_fd_table',
+            'do_wait4','wait4_parse_opts','wait4_write_status','wait4_reclaim','wait4_reap_one','wait4_scan',
+            'do_rt_sigaction','sigaction_validate','sigaction_write_old','sigaction_install',
+            'do_kill','do_rt_sigprocmask','do_prlimit64']
+    PROC_PROMOTE = ['exec_into','push_arg_block','read_arg_list','deliver_signal']
+    PROC_TYPES = ['Arg_list','Wait4_opts']
+    main('proc', PROC, PROC_PROMOTE, 'syscall_proc.cpp',
+         '进程与信号子系统的 syscall 实现（clone、wait4、kill、sigaction、prlimit64、execve 的装配）。',
+         '实现 clone / wait4 / kill / rt_sigaction / rt_sigprocmask / prlimit64 的语义与错误码，'
+         '以及 execve 的用户栈装配与信号投递。',
          '不做分派 —— 分表调度仍留在 `syscall.cpp` 的 `on_user_ecall` 里。',
-         types=FS_TYPES)
+         types=PROC_TYPES)
