@@ -2599,8 +2599,16 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         // 每条按 8 字节对齐（内核与 libc 都按这个步长往后走）。
         const auto me = proc::current();
         const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used || d.value().kind != 3) {
+        if (!d.has_value() || !d.value().used || d.value().kind != proc::Fd_kind_dir) {
             f.x[10] = static_cast<u64>(-9); break;                           // -EBADF
+        }
+        /* 列目录要 Dir::Read。缺这道检查的话，"收窄到只剩 Lookup" 的目录能力
+         * 仍然能列目录 —— 收窄就形同虚设。依据见 ADR-0014 §2.2 的派生基线（参见 ADR-0014）：
+         * Dir::Lookup 派生的子目录上限是 {Lookup, Read}，两者分工不同。
+         */
+        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Dir,
+                                           static_cast<lib::u16>(fs::Dir_obj::R::Read), 0)) {
+            f.x[10] = static_cast<u64>(-9); break;                           // -EBADF（权利不足）
         }
         char dpath[fs::Cpio_max_name]{};
         if (!fs::dir_path(d.value().object, dpath, sizeof(dpath))) {

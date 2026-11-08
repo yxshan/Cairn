@@ -301,6 +301,31 @@ static void check_recvmsg_rights() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[1]));
 }
 
+/* 列目录要 Dir::Read（参见 ADR-0014 的派生基线：Lookup 派生的子目录上限是 {Lookup, Read}）。
+ * 三格：未收窄能列 / 只留 Lookup 必须拒 / 拒的理由必须是 -EBADF。 */
+static void check_dir_read_right() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/"), 0x10000, 0);   // O_DIRECTORY
+    report("dir: 打开目录得到 fd", fd >= 3, fd);
+    if (fd < 3) { return; }
+
+    unsigned char buf[512] = {};
+    const i64 all = usr::sys3(usr::Nr_getdents64, static_cast<u64>(fd),
+                              reinterpret_cast<u64>(buf), sizeof(buf));
+    report("dir: 未收窄能列目录", all >= 0, all);
+
+    const i64 r1 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd), 0x01u);  // 只留 Lookup
+    report("dir: 收窄到只留 Lookup = 0", r1 == 0, r1);
+
+    const i64 denied = usr::sys3(usr::Nr_getdents64, static_cast<u64>(fd),
+                                 reinterpret_cast<u64>(buf), sizeof(buf));
+    report("dir: 缺 Read 时列目录 < 0", denied < 0, denied);
+    report("dir: 拒的理由是 -EBADF", denied == -9, denied);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -653,6 +678,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_cap_enforcement();
     check_recvmsg_rights();
     check_cap_rights_dir();
+    check_dir_read_right();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);
