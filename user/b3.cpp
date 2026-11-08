@@ -586,7 +586,14 @@ extern "C" void _start(long argc, char** argv) noexcept
         (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(a0));
         (void)run_busybox_applet("uname", "-m", 0);
         (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(a1));
-        const i64 exec_sec = static_cast<i64>(rd64(a1)) - static_cast<i64>(rd64(a0));
+        i64 exec_sec = static_cast<i64>(rd64(a1)) - static_cast<i64>(rd64(a0));
+        // 基线量两次取【较小】值：TCG 下同一次 applet 起动本身就会抖（实测 1~3 秒），
+        // 取较大的那次会把"真的睡了"算成"没睡够" —— 这条判据曾经因此假红过一次。
+        (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(a0));
+        (void)run_busybox_applet("uname", "-m", 0);
+        (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(a1));
+        const i64 exec_sec2 = static_cast<i64>(rd64(a1)) - static_cast<i64>(rd64(a0));
+        if (exec_sec2 < exec_sec) { exec_sec = exec_sec2; }
 
         u8 t0[16] = {};
         u8 t1[16] = {};
@@ -594,7 +601,7 @@ extern "C" void _start(long argc, char** argv) noexcept
         const i64 rc = run_busybox_applet("sleep", "1", 0);
         (void)usr::sys2(usr::Nr_clock_gettime, 1, reinterpret_cast<u64>(t1));
         const i64 el = static_cast<i64>(rd64(t1)) - static_cast<i64>(rd64(t0));
-        es("b3: INFO 一次 applet exec 的固有墙钟秒数 = "); en(exec_sec);
+        es("b3: INFO 一次 applet exec 的固有墙钟秒数（两次取小）= "); en(exec_sec);
         es("；sleep 1 全程 = "); en(el); es("\n");
         report("busybox sleep 1 比同构 exec 多花 >=1 秒（墙钟，不看退出码）",
                el - exec_sec >= 1, el - exec_sec);

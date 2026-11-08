@@ -2655,102 +2655,208 @@ struct Two_fds
     return 0;   // 不可达：上面每条路径都已 return
 }
 
-[[nodiscard]] static lib::i64 do_utimensat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
+/* utimensat 的三个阶段（本函数拆分而来；行到阶段的映射见提交信息）。
+ * 拆它是因为原函数 93 行、嵌套 4 层，而 F11（参见 docs/v1/检查系统-L1L4.md）
+ * 要求每个新函数不超过 40 行、嵌套不超过 3 层；本批拆完后它的越线登记已删。
+ * 行为一行未改：只是把同一批语句重新分组，errno 与判断顺序保持原样。 */
+
+struct Utimens_times { bool want_time; lib::u64 mtime_sec; lib::i64 err; };
+
+/* 阶段一：解析 times（0 = 现在；否则两项 timespec，只看第 16/24 字节的修改时间）。 */
+static Utimens_times utimens_parse_times(lib::u64 times_va) noexcept
 {
-    //  utimensat(dirfd, path, times[2], flags)。
-    //
-    // `times` 为 0 表示"现在"；否则是两项 `timespec`（访问时间、修改时间），
-    // 每项 16 字节。本内核只记修改时间，而且只记在覆盖层条目上 ——
-    // 归档条目不可写，对它"接受但只记内存"（时间戳进不了归档）。
-    // `flags` 只接受 0。
     constexpr lib::u64 kUtimens_omit = 0x3FFF'FFFEull;
-    const lib::u64 times_va = a2;
-    lib::u64 mtime_sec = static_cast<lib::u64>(arch::read_time() / 10'000'000ull);
-    bool want_time = true;
-
-    if (times_va != 0) {
-        if (!vm::user_ok(times_va, 32, false)) { return static_cast<lib::i64>(-14); }
-        lib::u8 ts[32]{};
-        arch::copy_from_user(ts, times_va, sizeof(ts));
-        const lib::u64 mt_sec = rd_le64(ts + 16);
-        const lib::u64 mt_ns  = rd_le64(ts + 24);
-        if (mt_ns == kUtimens_omit) { want_time = false; }
-        else { mtime_sec = mt_sec; }
-    }
-    if (a3 != 0) { return static_cast<lib::i64>(-22); }                  // -EINVAL
-
-    const auto me = proc::current();
-    lib::u64 entry = 0;
-
-    if (a1 == 0) {
-        /* `futimens(fd, …)`：对打开的文件描述操作 */
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
-        if (d.value().kind == proc::Fd_kind_dir) { return static_cast<lib::i64>(-21); }
-        if (d.value().kind != proc::Fd_kind_file) { return static_cast<lib::i64>(-22); }
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
-                                           static_cast<lib::u16>(fs::File_obj::R::Write),
-                                           lib::GAll.mask)) {
-            return static_cast<lib::i64>(-13);                           // -EACCES
-        }
-        entry = d.value().object;
-    } else {
-        char rel[fs::Cpio_max_name]{};
-        if (!read_user_cstr_checked(a1, rel, sizeof(rel))) {
-            return static_cast<lib::i64>(-14);
-        }
-        const auto snap = proc::get(me);
-        char base_dir[fs::Cpio_max_name]{};
-        lib::Slot_id dir_cap{};
-        if (a0 == static_cast<u64>(-100) || rel[0] == '/') {
-            base_dir[0] = '/'; base_dir[1] = 0;
-            if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-        } else {
-            const auto d = proc::fd_get(me, a0);
-            if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
-            if (d.value().kind != proc::Fd_kind_dir) { return static_cast<lib::i64>(-20); }
-            dir_cap = d.value().cap;
-            if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) {
-                return static_cast<lib::i64>(-9);
-            }
-        }
-        char full[fs::Cpio_max_name]{};
-        if (!path_join(base_dir, rel, full, sizeof(full))) {
-            return static_cast<lib::i64>(-36);
-        }
-        char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
-        if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) {
-            return static_cast<lib::i64>(-36);
-        }
-        if (!fs::is_dir(parent)) { return static_cast<lib::i64>(-2); }   // -ENOENT
-        if (!str_eq(parent, base_dir)) {
-            if (!str_eq(parent, "/")) { return static_cast<lib::i64>(-13); }
-            if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-        }
-        /* 改的是既有对象的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
-        if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
-                                           static_cast<lib::u16>(fs::Dir_obj::R::Write),
-                                           lib::GAll.mask)) {
-            return static_cast<lib::i64>(-13);                           // -EACCES
-        }
-        const auto ovp = fs::overlay_open(full);
-        if (ovp.has_value()) {
-            entry = ovp.value();
-        } else {
-            const auto e = fs::open(full);
-            if (!e.has_value()) { return static_cast<lib::i64>(-2); }    // -ENOENT
-            entry = e.value();
-        }
-    }
-
-    /* 归档条目不可写：接受这次请求，但不记任何东西（时间戳进不了归档）。 */
-    if (fs::overlay_is(entry) && want_time) {
-        const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
-        if (!r.has_value()) { return static_cast<lib::i64>(-5); }
-    }
-    return static_cast<lib::i64>(0);
+    Utimens_times t{ true, static_cast<lib::u64>(arch::read_time() / 10'000'000ull), 0 };
+    if (times_va == 0) { return t; }
+    if (!vm::user_ok(times_va, 32, false)) { t.err = -14; return t; }
+    lib::u8 ts[32]{};
+    arch::copy_from_user(ts, times_va, sizeof(ts));
+    const lib::u64 mt_sec = rd_le64(ts + 16);
+    const lib::u64 mt_ns  = rd_le64(ts + 24);
+    if (mt_ns == kUtimens_omit) { t.want_time = false; }
+    else { t.mtime_sec = mt_sec; }
+    return t;
 }
 
+struct Utimens_entry { lib::u64 entry; lib::i64 err; };
+
+/* 阶段二之一：`futimens(fd, …)` —— 对已打开的文件描述操作。 */
+static Utimens_entry utimens_entry_from_fd(proc::Pid me, lib::u64 fd) noexcept
+{
+    Utimens_entry r{ 0, 0 };
+    const auto d = proc::fd_get(me, fd);
+    if (!d.has_value() || !d.value().used) { r.err = -9; return r; }
+    if (d.value().kind == proc::Fd_kind_dir) { r.err = -21; return r; }
+    if (d.value().kind != proc::Fd_kind_file) { r.err = -22; return r; }
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                       static_cast<lib::u16>(fs::File_obj::R::Write),
+                                       lib::GAll.mask)) {
+        r.err = -13; return r;                                            // -EACCES
+    }
+    r.entry = d.value().object;
+    return r;
+}
+
+/* 阶段二之二：按路径解析目标条目（含目录 fd 与根目录两路，再查覆盖层/归档）。 */
+static Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* rel) noexcept
+{
+    Utimens_entry r{ 0, 0 };
+    const auto snap = proc::get(me);
+    char base_dir[fs::Cpio_max_name]{};
+    lib::Slot_id dir_cap{};
+    if (dirfd == static_cast<u64>(-100) || rel[0] == '/') {
+        base_dir[0] = '/'; base_dir[1] = 0;
+        if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+    } else {
+        const auto d = proc::fd_get(me, dirfd);
+        if (!d.has_value() || !d.value().used) { r.err = -9; return r; }
+        if (d.value().kind != proc::Fd_kind_dir) { r.err = -20; return r; }
+        dir_cap = d.value().cap;
+        if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) { r.err = -9; return r; }
+    }
+    char full[fs::Cpio_max_name]{};
+    if (!path_join(base_dir, rel, full, sizeof(full))) { r.err = -36; return r; }
+    char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
+    if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) { r.err = -36; return r; }
+    if (!fs::is_dir(parent)) { r.err = -2; return r; }                    // -ENOENT
+    if (!str_eq(parent, base_dir)) {
+        if (!str_eq(parent, "/")) { r.err = -13; return r; }
+        if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
+    }
+    /* 改的是既有对象的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
+    if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
+                                       static_cast<lib::u16>(fs::Dir_obj::R::Write),
+                                       lib::GAll.mask)) {
+        r.err = -13; return r;                                            // -EACCES
+    }
+    const auto ovp = fs::overlay_open(full);
+    if (ovp.has_value()) {
+        r.entry = ovp.value();
+    } else {
+        const auto e = fs::open(full);
+        if (!e.has_value()) { r.err = -2; return r; }                     // -ENOENT
+        r.entry = e.value();
+    }
+    return r;
+}
+
+/* 阶段三：应用。归档条目不可写，所以只对覆盖层条目记修改时间。 */
+static lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexcept
+{
+    if (fs::overlay_is(entry) && want_time) {
+        const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
+        if (!r.has_value()) { return -5; }
+    }
+    return 0;
+}
+
+/* 编排：解析 times -> 校验 flags -> 解析条目 -> 应用。 */
+[[nodiscard]] static lib::i64 do_utimensat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
+{
+    const auto t = utimens_parse_times(a2);
+    if (t.err != 0) { return t.err; }
+    if (a3 != 0) { return -22; }                                          // -EINVAL
+
+    const auto me = proc::current();
+    Utimens_entry e{ 0, 0 };
+    if (a1 == 0) {
+        /* `futimens(fd, …)`：对打开的文件描述操作 */
+        e = utimens_entry_from_fd(me, a0);
+    } else {
+        char rel[fs::Cpio_max_name]{};
+        if (!read_user_cstr_checked(a1, rel, sizeof(rel))) { return -14; }
+        e = utimens_entry_from_path(me, a0, rel);
+    }
+    if (e.err != 0) { return e.err; }
+    return utimens_apply(e.entry, t.want_time, t.mtime_sec);
+}
+
+/* wait4 的四个阶段（本函数拆分而来；行到阶段的映射见提交信息）。
+ * 拆它是因为原函数 66 行、嵌套 4 层（for -> if -> if -> if），而 F11（参见 docs/v1/检查系统-L1L4.md）
+ * 要求每个新函数不超过 40 行、嵌套不超过 3 层。 */
+
+struct Wait4_opts { lib::i64 err; proc::Pid target; bool nohang; };
+
+/* 阶段一：解析 pid 与 options，并把"接受但忽略"的位登记到日志。 */
+static Wait4_opts wait4_parse_opts(lib::u64 a0, lib::u64 a2) noexcept
+{
+    Wait4_opts r{ 0, proc::No_pid, false };
+    const auto want = static_cast<lib::i64>(a0);
+    const lib::u64 opts = a2;
+    if (want < -1 || (opts & ~(1ull | 2ull | 8ull)) != 0) {
+        r.err = -22;                                                      // -EINVAL
+        return r;
+    }
+    r.target = (want > 0) ? static_cast<proc::Pid>(want) : proc::No_pid;
+    r.nohang = (opts & 1ull) != 0;
+    // `a2` 的其它位要在日志里显式登记，而不只是写在代码注释里：
+    // `WUNTRACED(2)`/`WCONTINUED(8)` 在 v1 不可能有可报告的状态变化
+    // （我们从不停止/继续子进程），所以"接受并忽略"是语义等价 ——
+    // 但它必须在日志里看得见，否则"未支持"与"没有变化"就分不清了。
+    if ((opts & (2ull | 8ull)) != 0) {
+        lib::kprintf("[m0] wait4: options=0x%x（WUNTRACED/WCONTINUED：v1 从不停止子进程"
+                     " ⇒ 无可报告的状态变化，按等价语义处理）\n",
+                     static_cast<unsigned long>(opts));
+    }
+    return r;
+}
+
+/* 阶段二：把 wait 状态写回用户内存（0 表示成功，-14 表示用户指针不可写）。 */
+static lib::i64 wait4_write_status(lib::u64 status_va, lib::u64 code) noexcept
+{
+    if (status_va == 0) { return 0; }
+    if (!vm::user_ok(status_va, 4, true)) { return -14; }
+    const lib::u8 st[4] = { static_cast<lib::u8>(code & 0xFF),
+                            static_cast<lib::u8>((code >> 8) & 0xFF), 0, 0 };
+    arch::copy_to_user(status_va, st, 4);
+    return 0;
+}
+
+/* 阶段三：收尸 + 回收它持有的 fd 与已死的执行体槽位。 */
+static void wait4_reclaim(proc::Pid z) noexcept
+{
+    //  收尸之前先把它的 fd 收掉：被信号杀死的进程走不到 `exit`
+    // 系统调用（它由 `deliver_signal` 直接 `sched::exit_current`），
+    // 于是它持有的管道端只能在这里回收。
+    release_all_fds(z);
+    proc::reap(z);
+    // 收尸之后立刻回收已死的执行体槽位：不然一个批次里 fork
+    // 超过 `Max_entities` 就开始失败（容量探针实测卡在第 15 次）。
+    const lib::usize freed = sched::reclaim_dead();
+    if (freed != 0) {
+        lib::kprintf("[m0] sched: 回收 %u 个已死执行体（在册 %u/%u，峰值 %u）\n",
+                     static_cast<unsigned long>(freed),
+                     static_cast<unsigned long>(sched::entities_in_use()),
+                     static_cast<unsigned long>(sched::Max_entities),
+                     static_cast<unsigned long>(sched::entities_peak()));
+    }
+}
+
+/* 阶段四之一：收到一个僵尸（写回状态 + 收尸），返回它的 pid；失败返回负 errno。 */
+static lib::i64 wait4_reap_one(proc::Pid z, lib::u64 status_va) noexcept
+{
+    //  POSIX 的 wait 状态统一由 `exit_status_of` 给出：
+    // 正常退出时退出码在 8..15 位；被信号杀死时低 7 位是信号号（WIFSIGNALED）。
+    const u64 code = proc::exit_status_of(z);
+    const lib::i64 w = wait4_write_status(status_va, code);
+    if (w != 0) { return w; }
+    wait4_reclaim(z);
+    return static_cast<lib::i64>(z);
+}
+
+/* 阶段四之二：扫描可回收的子进程；`nohang` 为假时让出并重试，这就是 v1 的"阻塞"。 */
+static lib::i64 wait4_scan(proc::Pid me, proc::Pid target, bool nohang, lib::u64 status_va) noexcept
+{
+    for (;;) {
+        const auto z = proc::find_zombie_child(me, target);
+        if (z.has_value()) { return wait4_reap_one(z.value(), status_va); }
+        if (!proc::has_children(me)) { return static_cast<lib::i64>(-10); }  // -ECHILD
+        if (nohang) { return 0; }                // F4：WNOHANG 不阻塞，无事回 0
+        sched::yield();                         // v1 的"阻塞"：让出，稍后再看
+    }
+}
+
+/* 编排：解析参数 -> 校验子进程归属 -> 扫描。 */
 [[nodiscard]] static lib::i64 do_wait4(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
 {
     // 必须读第一个参数（pid）与第三个参数（options）：两个都不读的实现会让
@@ -2763,61 +2869,12 @@ struct Two_fds
     //     `WUNTRACED(2)`/`WCONTINUED(8)` v1 接受并忽略（我们从不停止/继续子进程，
     //     语义上等价于"没有可报告的状态变化"）；其它位回 `-EINVAL`。
     const auto me = proc::current();
-    const auto want = static_cast<lib::i64>(a0);
-    const lib::u64 opts = a2;
-    if (want < -1 || (opts & ~(1ull | 2ull | 8ull)) != 0) {
-        return static_cast<lib::i64>(-22);                              // -EINVAL
-    }
-    const proc::Pid target = (want > 0) ? static_cast<proc::Pid>(want) : proc::No_pid;
-    const bool nohang = (opts & 1ull) != 0;
-    // `a2` 的其它位要在日志里显式登记，而不只是写在代码注释里：
-    // `WUNTRACED(2)`/`WCONTINUED(8)` 在 v1 不可能有可报告的状态变化
-    // （我们从不停止/继续子进程），所以"接受并忽略"是语义等价 ——
-    // 但它必须在日志里看得见，否则"未支持"与"没有变化"就分不清了。
-    if ((opts & (2ull | 8ull)) != 0) {
-        lib::kprintf("[m0] wait4: options=0x%x（WUNTRACED/WCONTINUED：v1 从不停止子进程"
-                     " ⇒ 无可报告的状态变化，按等价语义处理）\n",
-                     static_cast<unsigned long>(opts));
-    }
-    if (target != proc::No_pid && proc::find_child(me, target) == proc::No_pid) {
+    const auto o = wait4_parse_opts(a0, a2);
+    if (o.err != 0) { return o.err; }
+    if (o.target != proc::No_pid && proc::find_child(me, o.target) == proc::No_pid) {
         return static_cast<lib::i64>(-10);                              // -ECHILD
     }
-    for (;;) {
-        const auto z = proc::find_zombie_child(me, target);
-        if (z.has_value()) {
-            //  POSIX 的 wait 状态统一由 `exit_status_of` 给出：
-            // 正常退出时退出码在 8..15 位；被信号杀死时低 7 位是信号号（WIFSIGNALED）。
-            const u64 code = proc::exit_status_of(z.value());
-            if (a1 != 0) {
-                if (!vm::user_ok(a1, 4, true)) { return static_cast<lib::i64>(-14); }
-                const lib::u8 st[4] = { static_cast<lib::u8>(code & 0xFF),
-                                        static_cast<lib::u8>((code >> 8) & 0xFF), 0, 0 };
-                arch::copy_to_user(a1, st, 4);
-            }
-            //  收尸之前先把它的 fd 收掉：被信号杀死的进程走不到 `exit`
-            // 系统调用（它由 `deliver_signal` 直接 `sched::exit_current`），
-            // 于是它持有的管道端只能在这里回收。
-            release_all_fds(z.value());
-            proc::reap(z.value());
-            // 收尸之后立刻回收已死的执行体槽位：不然一个批次里 fork
-            // 超过 `Max_entities` 就开始失败（容量探针实测卡在第 15 次）。
-            {
-                const lib::usize freed = sched::reclaim_dead();
-                if (freed != 0) {
-                    lib::kprintf("[m0] sched: 回收 %u 个已死执行体（在册 %u/%u，峰值 %u）\n",
-                                 static_cast<unsigned long>(freed),
-                                 static_cast<unsigned long>(sched::entities_in_use()),
-                                 static_cast<unsigned long>(sched::Max_entities),
-                                 static_cast<unsigned long>(sched::entities_peak()));
-                }
-            }
-            return static_cast<lib::i64>(z.value());
-        }
-        if (!proc::has_children(me)) { return static_cast<lib::i64>(-10); }  // -ECHILD
-        if (nohang) { return 0; }                // F4：WNOHANG 不阻塞，无事回 0
-        sched::yield();                         // v1 的"阻塞"：让出，稍后再看
-    }
-    return 0;   // 不可达：上面每条路径都已 return
+    return wait4_scan(me, o.target, o.nohang, a1);
 }
 
 void on_user_ecall(arch::Trap_frame& f) noexcept
