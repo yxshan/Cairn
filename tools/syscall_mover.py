@@ -129,17 +129,14 @@ def main(cfg_name, move, promote, tu_name, brief, resp, nonresp, types=()):
     print(f'  ✓ 写出 {tu_name}；syscall.cpp {len(lines)} -> {len(keep)} 行')
 
 if __name__ == '__main__':
-    PROC = ['do_clone',
-            'clone_snapshot','clone_copy_pages','clone_trap_stack','clone_copy_frame',
-            'clone_inherit','clone_schedule','clone_fd_table',
-            'do_wait4','wait4_parse_opts','wait4_write_status','wait4_reclaim','wait4_reap_one','wait4_scan',
-            'do_rt_sigaction','sigaction_validate','sigaction_write_old','sigaction_install',
-            'do_kill','do_rt_sigprocmask','do_prlimit64']
-    PROC_PROMOTE = ['exec_into','push_arg_block','read_arg_list','deliver_signal']
-    PROC_TYPES = ['Arg_list','Wait4_opts']
-    main('proc', PROC, PROC_PROMOTE, 'syscall_proc.cpp',
-         '进程与信号子系统的 syscall 实现（clone、wait4、kill、sigaction、prlimit64、execve 的装配）。',
-         '实现 clone / wait4 / kill / rt_sigaction / rt_sigprocmask / prlimit64 的语义与错误码，'
-         '以及 execve 的用户栈装配与信号投递。',
-         '不做分派 —— 分表调度仍留在 `syscall.cpp` 的 `on_user_ecall` 里。',
-         types=PROC_TYPES)
+    FD = ['fd_read','fd_write',
+          'read_channel','read_file','write_channel','write_file','write_console','advance_offset',
+          'ppoll_revents',
+          'do_read','do_write','do_close','do_dup','do_dup3','do_readv','do_writev',
+          'fcntl_dup_fd','fcntl_unsupported','do_fcntl','lseek_base_of','do_lseek','do_fstat',
+          'close_fd','close_cloexec_fds','release_all_fds','alloc_fd']
+    main('fd', FD, [], 'syscall_fd.cpp',
+         'fd 子系统的 syscall 实现（read/write 按 kind 分派、readv/writev、dup/dup3、fcntl、lseek、fstat、fd 表管理）。',
+         '实现 read / write / readv / writev / close / dup / dup3 / fcntl / lseek / fstat 的语义与错误码，'
+         '以及 fd 表的分配与释放。',
+         '不做分派 —— 分表调度仍留在 `syscall.cpp` 的 `on_user_ecall` 里。')

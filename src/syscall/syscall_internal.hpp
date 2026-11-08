@@ -589,6 +589,8 @@ void close_cloexec_fds(proc::Pid me) noexcept;
 void release_all_fds(proc::Pid me) noexcept;
 [[nodiscard]] lib::u64 alloc_fd(proc::Pid me, lib::u64 from) noexcept;
 
+
+
 /* ---- 由各子系统 TU 提供、供分发表调用的入口 ---- */
 
 [[nodiscard]] bool channel_has_writer(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept;
@@ -689,5 +691,34 @@ lib::i64 wait4_scan(proc::Pid me, proc::Pid target, bool nohang, lib::u64 status
 [[nodiscard]] lib::i64 do_kill(lib::u64 a0, lib::u64 a1) noexcept;
 [[nodiscard]] lib::i64 do_rt_sigprocmask(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
 [[nodiscard]] lib::i64 do_prlimit64(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept;
+
+
+/* ---- fd ---- */
+[[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 fd_write(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 read_channel(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 read_file(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 write_channel(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 write_file(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 write_console(lib::u64 uva, lib::u64 len) noexcept;
+void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d, const lib::Optional<proc::Ofd>& ofd, lib::u64 done) noexcept;
+[[nodiscard]] lib::u16 ppoll_revents(proc::Pid me, lib::i32 raw_fd, lib::u16 want) noexcept;
+[[nodiscard]] lib::i64 do_read(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_write(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_close(lib::u64 a0) noexcept;
+[[nodiscard]] lib::i64 do_dup(lib::u64 a0) noexcept;
+[[nodiscard]] lib::i64 do_dup3(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_readv(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_writev(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 fcntl_dup_fd(proc::Pid me, proc::File_desc d, bool want_cloexec, lib::u64 from) noexcept;
+[[nodiscard]] lib::i64 fcntl_unsupported(lib::u64 fd, lib::u64 cmd) noexcept;
+[[nodiscard]] lib::i64 do_fcntl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 lseek_base_of(lib::u64 whence, lib::u64 cur, lib::u64 size) noexcept;
+[[nodiscard]] lib::i64 do_lseek(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_fstat(lib::u64 a0, lib::u64 a1) noexcept;
+void close_fd(proc::Pid me, lib::u64 fd) noexcept;
+void close_cloexec_fds(proc::Pid me) noexcept;
+void release_all_fds(proc::Pid me) noexcept;
+[[nodiscard]] lib::u64 alloc_fd(proc::Pid me, lib::u64 from) noexcept;
 
 } // namespace kernel::syscall
