@@ -3337,6 +3337,15 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
 
+    case 53:   // fchmodat
+    case 54:   // fchownat
+    case 55:   // fchown
+    case 143:  // setregid
+    case 144:  // setgid
+    case 145:  // setreuid
+    case 146:  // setuid
+    case 147:  // setresuid
+    case 149:  // setresgid
     case 51:   // chroot
     case 161:  // sethostname
     case 162:  // setdomainname
