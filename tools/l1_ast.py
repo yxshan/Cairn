@@ -141,7 +141,18 @@ def parse(out: str) -> tuple[dict, dict]:
             if "avoid-non-const-global-variables" in check:
                 vm = VAR_RE.search(msg)
                 if vm:
-                    f4.setdefault((path, vm.group("name")), {"loc": (line, int(m.group("col")))})
+                    # extern 是【声明】不是【定义】：它不新增存储，也不引入可变的全局状态。
+                    # clang-tidy 对头文件里的 extern 也会报；照单全收就会把同两个对象数两遍
+                    # （声明一次 + 定义一次），基线因此被灌水 —— 每搬一个全局变量就多一行债。
+                    # 这里按"命中行是不是 extern"判断，跳过声明、只记定义。
+                    decl = ""
+                    src_path = ROOT / path
+                    if src_path.exists():
+                        lines = src_path.read_text(encoding="utf-8", errors="replace").split("\n")
+                        if 1 <= line <= len(lines):
+                            decl = lines[line - 1]
+                    if not re.search(r"\bextern\b", decl):
+                        f4.setdefault((path, vm.group("name")), {"loc": (line, int(m.group("col")))})
                 cur = None
                 continue
             if "readability-function-size" in check or "exceeds recommended size" in msg:

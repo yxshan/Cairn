@@ -94,8 +94,6 @@ F4	src/sched/sched.cpp	g_switch_hook	-	-	命名空间作用域可变对象；登
 F4	src/sched/sched.cpp	g_ticks	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/syscall/syscall.cpp	g_arg_store	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/syscall/syscall.cpp	g_env_store	-	-	命名空间作用域可变对象；登记后只准减少
-F4	src/syscall/syscall_internal.hpp	g_exit_code	-	-	命名空间作用域可变对象；登记后只准减少
-F4	src/syscall/syscall_internal.hpp	g_exited	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/tcb/tcb.cpp	g_current	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/tcb/tcb.cpp	g_switches	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/tcb/tcb.cpp	g_tcbs	-	-	命名空间作用域可变对象；登记后只准减少
