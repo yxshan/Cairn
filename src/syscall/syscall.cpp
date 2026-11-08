@@ -554,8 +554,6 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
  *       那些字节会直接回给用户态。
  */
 
-constinit bool     g_exited = false;
-constinit lib::u64 g_exit_code = 0;
 
 //  用户指针校验的历史口径（保留结论，防止回退）：
 // 早期版本的 `user_range_ok(uva,len)` 只查"数值在用户窗口内"，
@@ -1497,84 +1495,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 // 由 `lib::panic` 的 sink 调用，因此它必须在任何控制台输出之前跑完：
 // 先落地 80 字节的 panic_rec（宿主可用 QMP 直接取），再经 virtio-serial 的
 // emerg_wr 送一行文本 —— 那条通路不需要 virtqueue（崩溃时队列不可信）。
-void on_panic() noexcept
-{
-    dev::Panic_rec r;
-    r.scause  = arch::read_scause();
-    r.stval   = arch::read_stval();
-    r.sepc    = arch::read_sepc();
-    r.sstatus = arch::read_sstatus();
-    r.satp    = arch::read_satp();
-    r.pid     = static_cast<lib::u32>(proc::current());
-    r.tid     = static_cast<lib::u32>(tcb::current());
-    //  hart 恒为 0，这不是读硬件读出来的：`mhartid` 是 M 模式的 CSR，S 模式读不到；
-    // OpenSBI v1.7 的 base 扩展也没有"取 hart id"这个功能（FID 3 是 probe_extension，
-    // 实测返回 1，不是 hart 号）。而本内核是单 hart 的：boot.S 在入口处对 a0（hart id）
-    // 判过 "bnez a0, .Lpark"，非 0 的 hart 走停机循环。所以这里是"已被引导代码证明的常量"。
-    r.hart    = 0;
-    r.trap_count = arch::trap_count();
-    r.trace_seq  = dev::trace::seq();
-    dev::trace::panic(r);
-}
 
 //  U 态故障的处理策略：投信号 + 终止该进程，不 panic 内核。
 // 由 `arch` 的 `Fault_hook` 调用（组合根在 `boot_seq` 里注册）。
-void on_user_fault(arch::Trap_frame& f, lib::u64 scause, lib::u64 stval) noexcept
-{
-    const auto me = proc::current();
 
-    //  结构化事件（调用点在这里是安全的：寄存器已经由 trap.S 保存）。
-    //  stval 的高位会在记录里被截掉，完整值在日志行与 panic_rec 里。
-    dev::trace::event(dev::Trace_id::Fault, static_cast<lib::u32>(scause),
-                      static_cast<lib::u32>(stval));
-
-    //  Linux 的映射：页错误/访问故障得到 SIGSEGV；非法指令得到 SIGILL；
-    // `ebreak` 得到 SIGTRAP；未对齐得到 SIGBUS。
-    lib::u32 sig = 11;                                      // SIGSEGV
-    switch (scause) {
-    case 2:  sig = 4;  break;                               // SIGILL
-    case 3:  sig = 5;  break;                               // SIGTRAP
-    case 0: case 4: case 6: sig = 7; break;                 // SIGBUS（取指/未对齐）
-    default: sig = 11; break;                               // 12/13/14/15/1/5/7 则 SIGSEGV
-    }
-
-    lib::kprintf("[m0] user: pid=%u 的 U 态故障 scause=0x%x stval=0x%x sepc=0x%x"
-                 " ⇒ 投 SIG%u 并终止该进程（内核继续）\n",
-                 static_cast<unsigned long>(me), static_cast<unsigned long>(scause),
-                 static_cast<unsigned long>(stval), static_cast<unsigned long>(f.sepc),
-                 static_cast<unsigned long>(sig));
-
-    proc::mark_signalled(me, sig);      // 父进程的 wait4 会看到"被信号杀死"
-    sched::exit_current();              // 不返回
-}
-
-bool exit_happened() noexcept { return g_exited; }
-lib::u64 last_exit_code() noexcept { return g_exit_code; }
 
 //  切换执行体时：只有真的换了地址空间才动 `satp`。
 // （每次系统调用都 `sfence.vma` 太贵，而且没必要。）
-void switch_to_process(tcb::Id next) noexcept
-{
-    // 目标执行体绑定的 pid；内核实体没有 pid，于是 `No_pid`、于是不动 `satp`。
-    const auto pid = static_cast<proc::Pid>(tcb::user_data(next));
-    const auto snap = proc::get(pid);
-    if (!snap.has_value()) { return; }
 
-    if (vm::user_space_root() == snap.value().as.root.raw) { return; }   // 没变就不动
-    //  结构化事件：只有真的换了地址空间才记一条（切换钩子每次调度都跑，
-    //  全记会在几秒内把 512 条的环形缓冲绕好几圈，把引导期的事件挤掉）。
-    dev::trace::event(dev::Trace_id::Switch, static_cast<lib::u32>(pid),
-                      static_cast<lib::u32>(next));
-    vm::install_user_space(snap.value().as);
-}
-
-void user_entry_fn() noexcept
-{
-    const auto pid = proc::current();
-    const auto snap = proc::get(pid);
-    if (!snap.has_value()) { return; }
-    vm::install_user_space(snap.value().as);
-    arch::arch_enter_user(snap.value().frame_va);   // 不返回
-}
 
 } // namespace kernel::syscall

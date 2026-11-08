@@ -591,6 +591,10 @@ void release_all_fds(proc::Pid me) noexcept;
 
 
 
+/* 退出状态由 trap 侧（src/trap/trap_entry.cpp）持有，但 exit_group 的 case 要写它。 */
+extern bool     g_exited;
+extern lib::u64 g_exit_code;
+
 /* ---- 由各子系统 TU 提供、供分发表调用的入口 ---- */
 
 [[nodiscard]] bool channel_has_writer(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept;
