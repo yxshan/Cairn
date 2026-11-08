@@ -159,7 +159,13 @@ def check_loc(i, row, failures):
         return
     p = ROOT / path_s
     if not p.exists():
-        failures.append(f"第 {i} 行（{row['id']}）：{path_s} 不存在")
+        # 已 closed 的行，路径不存在往往是【修复的结果】（例如把某个目录从版本控制里移除），
+        # 不是台账写错。这时打提示而不计失败；未 closed 的行仍然照判。
+        if row["状态"] == "closed":
+            print(f"   · 第 {i} 行（{row['id']}）：{path_s} 已不存在 —— 该行已 closed，"
+                  f"文件消失可能正是修复的结果，不计为失败")
+        else:
+            failures.append(f"第 {i} 行（{row['id']}）：{path_s} 不存在")
         return
     if line_s.isdigit():
         n = len(p.read_text(encoding="utf-8", errors="replace").split("\n"))
