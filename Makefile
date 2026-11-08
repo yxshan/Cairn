@@ -475,10 +475,17 @@ checks: $(ELF)
 ## 门禁（参见 S6.7；归属为 lib 的构建脚本）。词法级见 tools/gates.py，AST 级见 tools/l1_ast.py
 # 两条子目标的顺序是有意的：先把快的词法门禁跑完（它覆盖 F1/F2 的近似、C4、注释、K6，参见 S6.7），
 # 再跑需要 clang-tidy 的 L1。任一子目标非零都会让 make gates 非零。
-gates: gates-lex gates-l1 gates-ledger gates-trace
+gates: gates-lex gates-f1 gates-l1 gates-ledger gates-trace
 
 gates-lex:
 	@python3 tools/gates.py
+
+## 纯核心的符号级门禁（对应 F1，参见 docs/v1/检查系统-L1L4.md）：目标文件里不得有 arch:: / dev:: 的未解析引用
+# 为什么不止词法：`using namespace kernel::arch;` 之后的裸 read_time() 在源码里
+# 看不到 arch:: 前缀，词法门禁会漏（已用 A/B 实测：词法 0、本门禁 1）。
+# 依赖 $(BIN)：没有目标文件时脚本会显式失败，不会静默通过。
+gates-f1: $(BIN)
+	@python3 tools/f1_symbols.py
 
 ## L1（编译器层）门禁：F11 与 F4 的 AST 判定，带存量基线棘轮（参见 docs/v1/检查系统-L1L4.md）
 # 存量越线函数登记在 tools/l1_baseline.tsv：只准变短，不准新增、不准变长。
