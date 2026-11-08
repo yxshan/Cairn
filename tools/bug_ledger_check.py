@@ -182,6 +182,11 @@ def main() -> int:
     failures: list[str] = []
     report_text: dict[str, str] = {}
     known_commits = commits()
+    # 没有 git 历史（git archive 导出、浅克隆、或根本没 .git）时，"查不到提交号"不是错 ——
+    # 否则任何人拿到的导出第一步就撞红门禁。形状 / 出处行 / 覆盖这三项与 git 无关，仍然照查。
+    have_git = bool(known_commits)
+    if not have_git:
+        print("  · 没有 git 历史（导出目录？）⇒ 跳过「修复提交」校验，其余三项照查")
 
     seen_ids: set[str] = set()
     for i, row in rows:
@@ -195,7 +200,7 @@ def main() -> int:
         if row["状态"] not in STATUSES:
             failures.append(f"第 {i} 行（{row['id']}）：状态 {row['状态']} 不在枚举内")
         c = row["修复提交"].strip()
-        if c != "unknown" and not any(k.startswith(c) for k in known_commits):
+        if c != "unknown" and have_git and not any(k.startswith(c) for k in known_commits):
             failures.append(f"第 {i} 行（{row['id']}）：修复提交 {c} 不在 git 历史里")
         check_source(i, row, failures, report_text)
         check_loc(i, row, failures)
