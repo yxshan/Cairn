@@ -35,10 +35,6 @@ F11	src/syscall/syscall.cpp	channel_has_writer	nest	4	存量越线函数，只�
 F11	src/syscall/syscall.cpp	close_fd	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	deliver_signal	lines	58	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	exec_into	lines	91	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	fd_read	lines	93	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	fd_read	nest	4	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	fd_write	lines	108	存量越线函数，只准变短
-F11	src/syscall/syscall.cpp	fd_write	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	find_two_free_fds	nest	4	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	on_user_ecall	lines	631	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	on_user_ecall	nest	4	存量越线函数，只准变短

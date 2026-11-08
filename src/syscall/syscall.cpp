@@ -731,6 +731,119 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
  * @note `writev` 共用它，语义因此只有一份（第二份真相是本项目反复踩过的坑）。
  * @see docs/adr/0021-代码注释规范.md
  */
+/* 把本次读/写的字节数推进到偏移上：有打开文件描述就改它，否则改 fd 的私有偏移。
+ * 读与写共用这一份 —— "推进量必须与返回值一致"这条语义只写一次（参见 ADR-0010）。
+ * 为什么不用输出参数：偏移是副作用，用返回值表达会让调用点多一个哑变量。 */
+void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d,
+                    const lib::Optional<proc::Ofd>& ofd, lib::u64 done) noexcept
+{
+    if (done == 0) { return; }
+    if (ofd.has_value()) {
+        auto o = ofd.value();
+        o.offset += done;
+        proc::ofd_set(me, d.ofd, o);
+        return;
+    }
+    auto nd = d;
+    nd.offset += done;
+    proc::fd_set(me, fd, nd);
+}
+
+/* 写方向的通道分支：先过 `Send` 权利、再判有没有读者、最后分块搬运。 */
+[[nodiscard]] lib::i64 write_channel(proc::Pid me, lib::u64 fd,
+                                     const lib::Optional<proc::File_desc>& d,
+                                     lib::u64 uva, lib::u64 len) noexcept
+{
+    // 先过通道的权利，再看读者：缺 `Send` 是 `-EBADF`（这个 fd 根本不能写），
+    // 而"能写但没有读者"才是 `-EPIPE`。两个 errno 不能合并。
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
+                                       static_cast<lib::u16>(ipc::Channel::R::Send),
+                                       lib::GAll.mask)) {
+        return -9;                                                 // -EBADF
+    }
+    //  POSIX：向没有读者的管道写是错误 —— 投 SIGPIPE（默认动作终止本进程）
+    // 并回 `-EPIPE`。缺了这一条，"写进一个没人读的管道"会静默成功，
+    // 而 `a | true` 这类命令会看起来正常（数据掉进黑洞）。
+    // 信号在此刻只是挂上待决位，真正的投递在系统调用的收尾（`deliver_signal`）。
+    if (!channel_has_reader(me, fd, d.value().object)) {
+        lib::kprintf("[m0] write: pid=%u 向无读者的通道 %u 写 %u 字节"
+                     " ⇒ 投 SIGPIPE(13) 并回 -EPIPE(-32)\n",
+                     static_cast<unsigned long>(me),
+                     static_cast<unsigned long>(d.value().object),
+                     static_cast<unsigned long>(len));
+        (void)proc::raise_signal(me, 13);
+        return -32;                                                // -EPIPE
+    }
+    lib::u8 chunk[kChunk]{};
+    lib::u64 done = 0;
+    while (done < len) {
+        const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+        arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
+        const auto w = ipc::pipe_write(static_cast<lib::usize>(d.value().object), chunk,
+                                       static_cast<lib::usize>(n));
+        if (!w.has_value()) { return (done > 0) ? static_cast<lib::i64>(done) : -5; }
+        done += w.value();
+        if (w.value() < n) { break; }                              // 短写
+    }
+    return static_cast<lib::i64>(done);
+}
+
+/* 写方向的文件分支：先过 `Write` 权利、再判是不是只读归档、最后分块写并推进偏移。 */
+[[nodiscard]] lib::i64 write_file(proc::Pid me, lib::u64 fd,
+                                  const lib::Optional<proc::File_desc>& d,
+                                  lib::u64 uva, lib::u64 len) noexcept
+{
+    //  先过权利，再看存储。缺 `File::Write` 说明这个 fd 的授权上限里就没有写
+    // （例如它在没有 `Dir::Write` 的目录里被打开）—— 那是 `-EACCES`，
+    // 与"存储是只读的"是两件事。
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
+                                       static_cast<lib::u16>(fs::File_obj::R::Write),
+                                       lib::GAll.mask)) {
+        return -13;                                                // -EACCES
+    }
+    // 归档条目在内核镜像里，改它就是改代码段 —— 所以是 `-EROFS`，
+    // 不是 ENOSYS，更不是假成功。
+    if (!fs::overlay_is(d.value().object)) { return -30; }         // -EROFS
+
+    const auto ofd = proc::ofd_get(me, d.value().ofd);
+    const lib::u64 start = ofd.has_value() ? ofd.value().offset : d.value().offset;
+
+    lib::u8 chunk[kChunk]{};
+    lib::u64 done = 0;
+    while (done < len) {
+        const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+        arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
+        const auto w = fs::overlay_write(d.value().object, start + done, chunk,
+                                         static_cast<lib::usize>(n));
+        // 一次都没写进去时把 errno 透出去（容量上限是 `-EFBIG`）；
+        // 已经写了若干字节就是短写，按 POSIX 返回累计值。
+        if (!w.has_value() && done == 0) {
+            return (w.error() == fs::Fs_err::Too_big) ? -27 : -5;  // -EFBIG / -EIO
+        }
+        if (!w.has_value()) { break; }                              // 短写
+        done += w.value();
+        if (w.value() < n) { break; }                              // 短写
+    }
+    // 偏移只在真的写了东西时才推进，而且推进量与返回值一致 ——
+    // 短写时如果按请求长度推进，下一次写就会跳过一段没写过的位置。
+    advance_offset(me, fd, d.value(), ofd, done);
+    return static_cast<lib::i64>(done);
+}
+
+/* 写方向的控制台分支：逐字节 putc，不整块搬（串口没有 DMA）。 */
+[[nodiscard]] lib::i64 write_console(lib::u64 uva, lib::u64 len) noexcept
+{
+    lib::u8 chunk[kChunk]{};
+    lib::u64 done = 0;
+    while (done < len) {
+        const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
+        arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
+        for (lib::u64 k = 0; k < n; ++k) { lib::putc(static_cast<char>(chunk[k])); }
+        done += n;
+    }
+    return static_cast<lib::i64>(done);
+}
+
 [[nodiscard]] lib::i64 fd_write(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -742,100 +855,9 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     // 先看 fd 表：0/1/2 可以是真表项（`dup3` 把文件/管道接上去），
     // 只有"表里没有"时才回落到"1/2 = 控制台"这个 v1 默认。
     // （"fd 0/1/2 成为真表项"正是这一步；重定向 `> file` 依赖它。）
-    if (table_used && d.value().kind == 2) {
-        // 先过通道的权利，再看读者：缺 `Send` 是 `-EBADF`（这个 fd 根本不能写），
-        // 而"能写但没有读者"才是 `-EPIPE`。两个 errno 不能合并。
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
-                                           static_cast<lib::u16>(ipc::Channel::R::Send),
-                                           lib::GAll.mask)) {
-            return -9;                                                 // -EBADF
-        }
-        //  POSIX：向没有读者的管道写是错误 —— 投 SIGPIPE（默认动作终止本进程）
-        // 并回 `-EPIPE`。缺了这一条，"写进一个没人读的管道"会静默成功，
-        // 而 `a | true` 这类命令会看起来正常（数据掉进黑洞）。
-        // 信号在此刻只是挂上待决位，真正的投递在系统调用的收尾（`deliver_signal`）。
-        if (!channel_has_reader(me, fd, d.value().object)) {
-            lib::kprintf("[m0] write: pid=%u 向无读者的通道 %u 写 %u 字节"
-                         " ⇒ 投 SIGPIPE(13) 并回 -EPIPE(-32)\n",
-                         static_cast<unsigned long>(me),
-                         static_cast<unsigned long>(d.value().object),
-                         static_cast<unsigned long>(len));
-            (void)proc::raise_signal(me, 13);
-            return -32;                                                // -EPIPE
-        }
-        lib::u8 chunk[kChunk]{};
-        lib::u64 done = 0;
-        while (done < len) {
-            const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
-            arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
-            const auto w = ipc::pipe_write(static_cast<lib::usize>(d.value().object), chunk,
-                                           static_cast<lib::usize>(n));
-            if (!w.has_value()) { return (done > 0) ? static_cast<lib::i64>(done) : -5; }
-            done += w.value();
-            if (w.value() < n) { break; }                              // 短写
-        }
-        return static_cast<lib::i64>(done);
-    }
-    if (table_used && d.value().kind == proc::Fd_kind_file) {
-        //  先过权利，再看存储。缺 `File::Write` 说明这个 fd 的授权上限里就没有写
-        // （例如它在没有 `Dir::Write` 的目录里被打开）—— 那是 `-EACCES`，
-        // 与"存储是只读的"是两件事。
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
-                                           static_cast<lib::u16>(fs::File_obj::R::Write),
-                                           lib::GAll.mask)) {
-            return -13;                                                // -EACCES
-        }
-        // 归档条目在内核镜像里，改它就是改代码段 —— 所以是 `-EROFS`，
-        // 不是 ENOSYS，更不是假成功。
-        if (!fs::overlay_is(d.value().object)) { return -30; }         // -EROFS
-
-        const auto ofd = proc::ofd_get(me, d.value().ofd);
-        const lib::u64 start = ofd.has_value() ? ofd.value().offset : d.value().offset;
-
-        lib::u8 chunk[kChunk]{};
-        lib::u64 done = 0;
-        while (done < len) {
-            const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
-            arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
-            const auto w = fs::overlay_write(d.value().object, start + done, chunk,
-                                             static_cast<lib::usize>(n));
-            if (!w.has_value()) {
-                // 一次都没写进去时把 errno 透出去（容量上限是 `-EFBIG`）；
-                // 已经写了若干字节就是短写，按 POSIX 返回累计值。
-                if (done > 0) { break; }
-                return (w.error() == fs::Fs_err::Too_big) ? -27 : -5;  // -EFBIG / -EIO
-            }
-            done += w.value();
-            if (w.value() < n) { break; }                              // 短写
-        }
-        // 偏移只在真的写了东西时才推进，而且推进量与返回值一致 ——
-        // 短写时如果按请求长度推进，下一次写就会跳过一段没写过的位置。
-        if (done > 0) {
-            if (ofd.has_value()) {
-                auto o = ofd.value();
-                o.offset += done;
-                proc::ofd_set(me, d.value().ofd, o);
-            } else {
-                auto nd = d.value();
-                nd.offset += done;
-                proc::fd_set(me, fd, nd);
-            }
-        }
-        return static_cast<lib::i64>(done);
-    }
-    // 控制台（fd 0/1/2 的真表项）：`write` 打到串口。
-    // 逐字节 `putc`，不整块搬 —— 串口没有 DMA，块搬只会让输出与别的进程交错得更碎。
-    if (table_used && d.value().kind == proc::Fd_kind_console) {
-        lib::u8 chunk[kChunk]{};
-        lib::u64 done = 0;
-        while (done < len) {
-            const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
-            arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
-            for (lib::u64 k = 0; k < n; ++k) { lib::putc(static_cast<char>(chunk[k])); }
-            done += n;
-        }
-        return static_cast<lib::i64>(done);
-    }
+    if (table_used && d.value().kind == 2) { return write_channel(me, fd, d, uva, len); }
+    if (table_used && d.value().kind == proc::Fd_kind_file) { return write_file(me, fd, d, uva, len); }
+    if (table_used && d.value().kind == proc::Fd_kind_console) { return write_console(uva, len); }
     // 不再"表里没有也往控制台写"。0/1/2 现在有真表项，所以 `close(1)` 之后
     // `write(1, …)` 必须回 `-EBADF`（Linux 语义），而不是悄悄写到串口 ——
     // 那会让"关掉了还能写"变成一个假成功。
@@ -868,23 +890,12 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
  *       是一种非 Linux 语义，busybox 会因此走错分支。
  * @note `readv` 共用它，语义只有一份。
  */
-[[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
+/* 读方向的通道分支：先过 `Recv` 权利，再在"空但写端还活着"时按墙钟等待。 */
+[[nodiscard]] lib::i64 read_channel(proc::Pid me, lib::u64 fd,
+                                    const lib::Optional<proc::File_desc>& d,
+                                    lib::u64 uva, lib::u64 len) noexcept
 {
-    if (len == 0) { return 0; }
-    if (!vm::user_ok(uva, len, true)) { return -14; }                  // -EFAULT
-
-    const auto d = proc::fd_get(me, fd);
-    if (!d.has_value() || !d.value().used) { return -9; }              // -EBADF（含 0/1/2 无表项）
-
     lib::u8 buf[kChunk]{};
-    if (d.value().kind == 3) { return -21; }                           // -EISDIR
-    // fd 0 是"控制台输入"，而 v1 没有输入源，所以回 `0`（EOF）。
-    // 不能回 `-EBADF`：那会让 `read(0)` 变成"fd 没打开"这种非 Linux 语义，
-    // 也是 busybox 的 `rm -r` 在没有 tty 时静默取默认答案的原因之一。
-    if (d.value().kind == proc::Fd_kind_console) {
-        return 0;
-    }
-    if (d.value().kind == 2) {
         if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
                                            static_cast<lib::u16>(ipc::Channel::R::Recv),
                                            lib::GAll.mask)) {
@@ -923,8 +934,14 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
             }
             sched::yield();
         }
-    }
+}
 
+/* 读方向的文件分支：先过 `Read` 权利，再分块读并推进偏移。 */
+[[nodiscard]] lib::i64 read_file(proc::Pid me, lib::u64 fd,
+                                 const lib::Optional<proc::File_desc>& d,
+                                 lib::u64 uva, lib::u64 len) noexcept
+{
+    lib::u8 buf[kChunk]{};
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                        static_cast<lib::u16>(fs::File_obj::R::Read),
                                        lib::GAll.mask)) {
@@ -950,18 +967,27 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
         done += r.value();
         if (r.value() < n) { break; }
     }
-    if (done > 0) {
-        if (ofd.has_value()) {
-            auto o = ofd.value();
-            o.offset += done;
-            proc::ofd_set(me, d.value().ofd, o);
-        } else {
-            auto nd = d.value();
-            nd.offset += done;
-            proc::fd_set(me, fd, nd);
-        }
-    }
+    advance_offset(me, fd, d.value(), ofd, done);
     return static_cast<lib::i64>(done);
+}
+
+[[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
+{
+    if (len == 0) { return 0; }
+    if (!vm::user_ok(uva, len, true)) { return -14; }                  // -EFAULT
+
+    const auto d = proc::fd_get(me, fd);
+    if (!d.has_value() || !d.value().used) { return -9; }              // -EBADF（含 0/1/2 无表项）
+
+    if (d.value().kind == 3) { return -21; }                           // -EISDIR
+    // fd 0 是"控制台输入"，而 v1 没有输入源，所以回 `0`（EOF）。
+    // 不能回 `-EBADF`：那会让 `read(0)` 变成"fd 没打开"这种非 Linux 语义，
+    // 也是 busybox 的 `rm -r` 在没有 tty 时静默取默认答案的原因之一。
+    if (d.value().kind == proc::Fd_kind_console) {
+        return 0;
+    }
+    if (d.value().kind == 2) { return read_channel(me, fd, d, uva, len); }
+    return read_file(me, fd, d, uva, len);
 }
 
 //  ---- 路径解析的小工具（只做字符串，不做授权）----
