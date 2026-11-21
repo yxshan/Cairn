@@ -245,7 +245,9 @@ extern "C" void _start(long argc, char** argv) noexcept
             static char wb[8] = { 'x', 'y', 0, 0, 0, 0, 0, 0 };
             const i64 ww = usr::sys3(usr::Nr_write, static_cast<u64>(r),
                                      reinterpret_cast<u64>(wb), 2);
-            mark("t16: 无 File::Write 时 write 回 EACCES(-13)", ww == -13, ww);
+            //  按 ADR-0026 的授予规则，这个 fd 以 O_RDONLY 打开，本来就没有 Write（参见 ADR-0026）；
+            //  按 POSIX「这条方向没打开」的说法回 -EBADF，与 read 对齐。
+            mark("t16: 无 File::Write 时 write 回 EBADF(-9)", ww == -9, ww);
             (void)usr::sys1(usr::Nr_close, static_cast<u64>(r));
         }
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(dfd));

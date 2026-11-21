@@ -144,6 +144,9 @@ struct Path_res {
 struct Openat_req {                     // 解析后的请求
     bool wr = false, want_creat = false, want_excl = false, want_trunc = false,
          want_append = false, want_dir = false, o_cloexec = false;
+    //  访问模式（`O_ACCMODE` 的低两位）：0 只读 / 1 只写 / 2 读写。
+    //  `wr` 只说"要不要写授权"，分不清只写与读写；实际授予要按这一项区分（参见 ADR-0026）。
+    lib::u64 acc = 0;
 };
 
 struct Openat_where {                   // 从哪开始解析、拼出的绝对路径

@@ -180,13 +180,14 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
                                   const lib::Optional<proc::File_desc>& d,
                                   lib::u64 uva, lib::u64 len) noexcept
 {
-    //  先过权利，再看存储。缺 `File::Write` 说明这个 fd 的授权上限里就没有写
-    // （例如它在没有 `Dir::Write` 的目录里被打开）—— 那是 `-EACCES`，
-    // 与"存储是只读的"是两件事。
+    //  先过权利，再看存储。缺 `File::Write` 说明这个 fd 在这条方向上没有写权利
+    // （例如它以 `O_RDONLY` 打开，或写权利后来被 `cap_rights_limit` 收窄掉）。
+    // 这两种在能力模型里是同一件事，所以只能共用一个 errno；按 POSIX 用 `-EBADF`
+    // （与 `read_file` 对齐）。存储只读是另一道边界，那道回 `-EROFS`（参见 ADR-0026）。
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                        static_cast<lib::u16>(fs::File_obj::R::Write),
                                        0)) {
-        return -13;                                                // -EACCES
+        return -9;                                                 // -EBADF
     }
     // 归档条目在内核镜像里，改它就是改代码段 —— 所以是 `-EROFS`，
     // 不是 ENOSYS，更不是假成功。

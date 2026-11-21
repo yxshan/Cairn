@@ -9,6 +9,17 @@
 
 namespace kernel::syscall {
 
+/*  三种访问模式各自该得到的【实际授予】（参见 ADR-0026）。
+ * 只读与读写直接复用派生基线的两个上限常量；只写没有现成常量，在这里定义。
+ * 位序以 fs.hpp 的 File_obj::R 为准：Read 1 / Seek 2 / GetAttr 4 / Execute 8 / Write 16 / Truncate 32。 */
+/*  访问模式（`O_ACCMODE` 的低两位）。放在命名空间作用域，因为三个授予点都要用。
+ * 只列前两种：三目链的最后一个分支就是"其余即读写"（`acc == 3` 在 do_openat 里已经回 -EINVAL）。 */
+constexpr lib::u64 kAcc_read_only = 0, kAcc_write_only = 1;
+
+constexpr fs::File_obj::Spec kGrant_read_only { 0x0F };   // Read|Seek|GetAttr|Execute
+constexpr fs::File_obj::Spec kGrant_write_only{ 0x36 };   // Write|Truncate|Seek|GetAttr
+constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
+
 [[nodiscard]] lib::i64 do_openat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
 {
     constexpr lib::u64 kO_WRONLY = 1, kO_RDWR = 2, kO_CREAT = 0x40, kO_EXCL = 0x80,
@@ -16,6 +27,7 @@ namespace kernel::syscall {
     const lib::u64 acc = a2 & 3;
     if (acc == 3) { return -22; }
     Openat_req req;
+    req.acc         = acc;
     req.wr          = (acc == kO_WRONLY || acc == kO_RDWR);
     req.want_creat  = (a2 & kO_CREAT) != 0;
     req.want_excl   = (a2 & kO_EXCL) != 0;
@@ -187,8 +199,9 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     if (!p.p_lookup) { return -13; }
     if (target_is_dir) { return openat_existing_dir(me, w, req); }
     if (req.want_dir) { return -20; }
-    /* 写意图先过权利：缺 Write 是 -EACCES，与存储是不是只读无关。 */
-    if (req.wr && !p.p_write) { return -13; }
+    /* 写意图先过权利：缺 Write 是 -EACCES，与存储是不是只读无关。
+     * `O_TRUNC` 也改文件内容，所以一并要求写授权（参见 ADR-0026）。 */
+    if ((req.wr || req.want_trunc) && !p.p_write) { return -13; }
     if (!ov.has_value()) {
         //  归档条目是只读存储：写意图与截断都在这里回 -EROFS，
         // 而不是先给一个看起来能写的 fd、等 write 时才失败。
@@ -203,12 +216,16 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
         const auto sz = fs::size_of(entry);
         if (sz.has_value()) { init_off = sz.value(); }
     }
-    const bool can_write = p.p_write;
-    const lib::u64 fd = can_write
-        ? install_fd<fs::File_obj, fs::File_read_write>(me, proc::Fd_kind_file, entry,
-                                                        req.o_cloexec, init_off, true)
-        : install_fd<fs::File_obj, fs::File_read_only>(me, proc::Fd_kind_file, entry,
-                                                       req.o_cloexec, init_off, true);
+    /*  授予 = 派生上限 ∩ 请求的访问模式（参见 ADR-0026）。上限只说"最多能给什么"，
+     * 实际授予还要按调用方申请的读/写模式收窄 —— 否则 `open(O_RDONLY)` 会拿到可写能力。 */
+    const lib::u64 fd = (req.acc == kAcc_read_only)
+        ? install_fd<fs::File_obj, kGrant_read_only>(me, proc::Fd_kind_file, entry,
+                                                     req.o_cloexec, init_off, true)
+        : (req.acc == kAcc_write_only)
+            ? install_fd<fs::File_obj, kGrant_write_only>(me, proc::Fd_kind_file, entry,
+                                                          req.o_cloexec, init_off, true)
+            : install_fd<fs::File_obj, kGrant_read_write>(me, proc::Fd_kind_file, entry,
+                                                          req.o_cloexec, init_off, true);
     if (fd == 0) { return -24; }
     return static_cast<lib::i64>(fd);
 }
@@ -225,9 +242,16 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     if (!made.has_value()) {
         return (made.error() == fs::Fs_err::No_space) ? -28 : -5;         // -ENOSPC / -EIO
     }
-    /* 新建的对象拿该类型的全部权利（派生基线里唯一不受上限约束的一行）。 */
-    const lib::u64 fd = install_fd<fs::File_obj, fs::File_obj::full()>(
-        me, proc::Fd_kind_file, made.value(), req.o_cloexec, 0, true);
+    /*  新建的对象先拿"该类型的全部权利"作为上限（派生基线里唯一不受上限约束的一行），
+     * 再与请求的访问模式取交集 —— 新建时也不该给多了（参见 ADR-0026）。 */
+    const lib::u64 fd = (req.acc == kAcc_read_only)
+        ? install_fd<fs::File_obj, kGrant_read_only>(me, proc::Fd_kind_file, made.value(),
+                                                     req.o_cloexec, 0, true)
+        : (req.acc == kAcc_write_only)
+            ? install_fd<fs::File_obj, kGrant_write_only>(me, proc::Fd_kind_file, made.value(),
+                                                          req.o_cloexec, 0, true)
+            : install_fd<fs::File_obj, kGrant_read_write>(me, proc::Fd_kind_file, made.value(),
+                                                          req.o_cloexec, 0, true);
     if (fd == 0) { return -24; }
     return static_cast<lib::i64>(fd);
 }

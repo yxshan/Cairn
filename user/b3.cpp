@@ -173,10 +173,18 @@ static_assert(sizeof(Msghdr) == 56, "msghdr 必须 56 字节");
  * 每条都走 report()，所以任何一条失败都会让 b3 的汇总行变化、退出码非 0。 */
 static void check_cap_rights() noexcept
 {
+    //  这里必须开一个【真正可写】的 fd：收窄的意义是"本来能写、收窄之后不能写"。
+    // 若开只读文件，按 ADR-0026 的授予规则它本来就没有 Write，"收窄后写不了"就成了一条空判据（参见 ADR-0026）。
+    // 归档条目开不了 O_RDWR（-EROFS），所以在覆盖层新建一个。
     const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
-                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
-    report("cap: openat 得到 fd", fd >= 3, fd);
+                             reinterpret_cast<u64>("/v14v-cap"),
+                             0x40 | 2 /*O_CREAT|O_RDWR*/, 0o644);
+    report("cap: openat 得到可写 fd", fd >= 3, fd);
     if (fd < 3) { return; }
+    //  正对照：收窄【之前】必须能写。没有这一条，"收窄后写不了"可能只是因为它本来就不能写。
+    const i64 w0 = usr::sys3(usr::Nr_write, static_cast<u64>(fd),
+                             reinterpret_cast<u64>("x"), 1);
+    report("cap: 收窄前 write == 1", w0 == 1, w0);
 
     // 读回当前掩码：不假定位的含义，只用"它自己"构造一个必然合法的子集。
     const i64 m0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd));
@@ -189,7 +197,7 @@ static void check_cap_rights() noexcept
 
     const i64 w = usr::sys3(usr::Nr_write, static_cast<u64>(fd),
                             reinterpret_cast<u64>("x"), 1);
-    report("cap: 收窄后 write = -EACCES(-13)", w == -13, w);          // 精确到具体 errno，不只看符号
+    report("cap: 收窄后 write = -EBADF(-9)", w == -9, w);          // 精确到具体 errno，不只看符号
 
     // 放大必须失败，而且【不改状态】—— 这是 ADR-0024 的核心不变式（参见 ADR-0024）。
     const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd),
@@ -207,6 +215,67 @@ static void check_cap_rights() noexcept
 
     if (dfd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(dfd)); }
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+}
+
+/*  openat 的授予必须按请求的访问模式收窄（参见 ADR-0026）。
+ * 三种模式各验一条负、一条正：只读后写必拒、只写后读必拒、读写两者皆成。
+ * 最后的"读写皆成"是正对照 —— 没有它，一个"把所有 fd 都收成只读"的实现也能通过。 */
+static void check_open_access_mode() noexcept
+{
+    // ① O_RDONLY：写必须拒，读必须成。
+    const i64 ro = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    report("mode: O_RDONLY 打开得到 fd", ro >= 3, ro);
+    if (ro >= 3) {
+        const i64 w = usr::sys3(usr::Nr_write, static_cast<u64>(ro),
+                                reinterpret_cast<u64>("x"), 1);
+        report("mode: O_RDONLY 后 write = -EBADF(-9)", w == -9, w);
+        char b[2] = {};
+        const i64 r = usr::sys3(usr::Nr_read, static_cast<u64>(ro),
+                                reinterpret_cast<u64>(b), 1);
+        report("mode: O_RDONLY 后 read == 1", r == 1, r);
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(ro));
+    }
+
+    // ② O_WRONLY：读必须拒，写必须成。
+    const i64 wo = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/v14v-wonly"),
+                             0x40 | 1 /*O_CREAT|O_WRONLY*/, 0o644);
+    report("mode: O_WRONLY 打开得到 fd", wo >= 3, wo);
+    if (wo >= 3) {
+        const i64 w = usr::sys3(usr::Nr_write, static_cast<u64>(wo),
+                                reinterpret_cast<u64>("y"), 1);
+        report("mode: O_WRONLY 后 write == 1", w == 1, w);
+        char b[2] = {};
+        const i64 r = usr::sys3(usr::Nr_read, static_cast<u64>(wo),
+                                reinterpret_cast<u64>(b), 1);
+        report("mode: O_WRONLY 后 read = -EBADF(-9)", r == -9, r);
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(wo));
+    }
+
+    // ③ O_RDWR（正对照）：读写都要成。
+    const i64 rw = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/v14v-rdwr"),
+                             0x40 | 2 /*O_CREAT|O_RDWR*/, 0o644);
+    report("mode: O_RDWR 打开得到 fd", rw >= 3, rw);
+    if (rw >= 3) {
+        const i64 w = usr::sys3(usr::Nr_write, static_cast<u64>(rw),
+                                reinterpret_cast<u64>("z"), 1);
+        report("mode: O_RDWR 后 write == 1", w == 1, w);
+        const i64 sk = usr::sys3(usr::Nr_lseek, static_cast<u64>(rw), 0, 0);
+        report("mode: O_RDWR 后 lseek 0 == 0", sk == 0, sk);
+        char b[2] = {};
+        const i64 r = usr::sys3(usr::Nr_read, static_cast<u64>(rw),
+                                reinterpret_cast<u64>(b), 1);
+        report("mode: O_RDWR 后 read == 1", r == 1, r);
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(rw));
+    }
+
+    // ④ O_TRUNC 是写意图：在没有 Dir::Write 的目录里必须拒，而且要拒在
+    //    "存储只读"那道边界之前（次序见 ADR-0026；/bin 是派生目录，没有 Write）（参见 ADR-0026）。
+    const i64 tr = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/bin/echo"), 0x200 /*O_TRUNC*/, 0);
+    report("mode: O_TRUNC 无 Dir::Write 时 = -EACCES(-13)", tr == -13, tr);
 }
 
 /* 管道端（Channel 能力）也要能被收窄 —— 只测文件不够。
@@ -941,6 +1010,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     }
 // 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
     check_cap_rights();
+    check_open_access_mode();
     check_cap_rights_channel();
     check_readonly_read();
     check_cap_enforcement();
