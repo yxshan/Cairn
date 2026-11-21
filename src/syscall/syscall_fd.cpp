@@ -529,6 +529,40 @@ void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d,
 }
 
 
+/* 还有别的 fd 指着这个通道吗（跨进程看）。
+ *
+ * 引用计数必须跨进程：管道的两端常常分处两个进程（shell 的管道就是这样），
+ * 只看本进程的 fd 表会在 shell 关掉自己那一份时把整条通道回收掉，
+ * 另一端的 read/write 随即拿到 EIO —— 表现为"管道偶尔断在中间"。
+ *
+ * 参数 `me`/`fd` 是"正在关的那一个"，扫的时候要跳过它自己。 */
+[[nodiscard]] static bool channel_in_use(proc::Pid me, lib::u64 fd, lib::u64 ch) noexcept
+{
+    // 用"进程号 × fd 号"摊平成一个下标来扫，而不是双层循环：
+    // 双层循环里那个"跳过自己"的 `continue` 会多压一层嵌套（新函数必须直接合规，参见 F11）。
+    const lib::u64 slots = static_cast<lib::u64>(proc::Max_procs) * proc::Max_fds;
+    for (lib::u64 i = 0; i < slots; ++i) {
+        const auto pid = static_cast<proc::Pid>(i / proc::Max_fds + 1);
+        const lib::u64 k = i % proc::Max_fds;
+        if (pid == me && k == fd) { continue; }
+        const auto x = proc::fd_get(pid, k);
+        if (x.has_value() && x.value().used && x.value().kind == proc::Fd_kind_channel &&
+            x.value().object == ch) { return true; }
+    }
+    return false;
+}
+
+/* 本进程里还有别的 fd 共享同一个打开文件描述吗。 */
+[[nodiscard]] static bool ofd_in_use(proc::Pid me, lib::u64 fd, lib::u64 ofd) noexcept
+{
+    for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
+        if (k == fd) { continue; }
+        const auto x = proc::fd_get(me, k);
+        if (x.has_value() && x.value().used && x.value().ofd == ofd) { return true; }
+    }
+    return false;
+}
+
 void close_fd(proc::Pid me, lib::u64 fd) noexcept
 {
     const auto d = proc::fd_get(me, fd);
@@ -538,31 +572,12 @@ void close_fd(proc::Pid me, lib::u64 fd) noexcept
     /* 若是管道/套接字端，且没有别的 fd 还指着同一个通道，就回收通道。 */
     if (d.value().kind == proc::Fd_kind_channel) {
         const lib::u64 ch = d.value().object;
-        // 引用计数必须跨进程看：管道的两端常常分处两个进程（shell 的管道就是这样），
-        // 只看本进程的 fd 表会在 shell 关掉自己那一份时把整条通道回收掉，
-        // 另一端的 read/write 随即拿到 EIO —— 表现为"管道偶尔断在中间"。
-        bool still = false;
-        for (lib::u64 p = 1; p <= proc::Max_procs && !still; ++p) {
-            const auto pid = static_cast<proc::Pid>(p);
-            for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
-                if (pid == me && k == fd) { continue; }
-                const auto x = proc::fd_get(pid, k);
-                if (x.has_value() && x.value().used && x.value().kind == proc::Fd_kind_channel &&
-                    x.value().object == ch) { still = true; break; }
-            }
-        }
-        if (!still) { ipc::release(static_cast<lib::usize>(ch)); }
+        if (!channel_in_use(me, fd, ch)) { ipc::release(static_cast<lib::usize>(ch)); }
     }
     // 打开文件描述：只在最后一个引用者消失时才回收。
     // 早了会让 `dup` 出来的另一个 fd 失去共享偏移；晚了就是泄漏槽位。
-    if (d.value().ofd != 0) {
-        bool still = false;
-        for (lib::u64 k = 0; k < proc::Max_fds && !still; ++k) {
-            if (k == fd) { continue; }
-            const auto x = proc::fd_get(me, k);
-            if (x.has_value() && x.value().used && x.value().ofd == d.value().ofd) { still = true; }
-        }
-        if (!still) { proc::ofd_set(me, d.value().ofd, proc::Ofd{}); }
+    if (d.value().ofd != 0 && !ofd_in_use(me, fd, d.value().ofd)) {
+        proc::ofd_set(me, d.value().ofd, proc::Ofd{});
     }
     proc::fd_set(me, fd, proc::File_desc{});          // used = false
 }

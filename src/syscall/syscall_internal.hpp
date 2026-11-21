@@ -202,6 +202,23 @@ inline void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
     for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, t); }   // atime/mtime/ctime（秒）
 }
 
+/* 取用户地址处的一个字节：跨页时先校验该页可读。
+ *
+ * 返回 false 表示那一页不可读（调用方要把它当成 EFAULT 处理）。
+ * `page` 是调用方持有的"上一次校验过的页号"缓存 —— 逐字节读时不能每读一个字节
+ * 就调一次 `user_ok`（那是 O(n) 次页表校验），只在跨页时校验。
+ * 抽出来的原因是：主循环与"超长判定"两处都需要同一套"跨页先校验"的纪律，
+ * 抄两遍就会有一遍被漏掉。 */
+[[nodiscard]] inline bool user_byte_at(lib::u64 a, lib::u64& page, lib::u8& out) noexcept
+{
+    if ((a >> vm::PAGE_SHIFT) != page) {
+        page = a >> vm::PAGE_SHIFT;
+        if (!vm::user_ok(a, 1, false)) { return false; }
+    }
+    arch::copy_from_user(&out, a, 1);
+    return true;
+}
+
 [[nodiscard]] inline bool read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap,
                                           bool* too_long = nullptr) noexcept
 {
@@ -210,25 +227,15 @@ inline void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
     lib::u64 page = ~lib::u64{ 0 };
     bool terminated = false;
     while (n + 1 < cap) {
-        const lib::u64 a = uva + n;
-        if ((a >> vm::PAGE_SHIFT) != page) {
-            page = a >> vm::PAGE_SHIFT;
-            if (!vm::user_ok(a, 1, false)) { out[n] = 0; return false; }
-        }
         lib::u8 c = 0;
-        arch::copy_from_user(&c, a, 1);
+        if (!user_byte_at(uva + n, page, c)) { out[n] = 0; return false; }
         if (c == 0) { terminated = true; break; }
         out[n] = static_cast<char>(c);
         ++n;
     }
     if (!terminated && too_long != nullptr) {
-        const lib::u64 a = uva + n;
-        if ((a >> vm::PAGE_SHIFT) != page && !vm::user_ok(a, 1, false)) {
-            out[n] = 0;
-            return false;
-        }
         lib::u8 c = 0;
-        arch::copy_from_user(&c, a, 1);
+        if (!user_byte_at(uva + n, page, c)) { out[n] = 0; return false; }
         *too_long = (c != 0);
     }
     out[n] = 0;
@@ -402,79 +409,74 @@ struct Exec_space {
     return true;
 }
 
-[[nodiscard]] inline bool push_arg_block(lib::u64 stack_top, const Arg_list& args, const Arg_list& envs,
-                                  vm::Auxv_inputs const& aux_in_base,
-                                  arch::Trap_frame& f) noexcept
-{
+/* 参数块"字符串区"的结果：放完字符串之后的栈指针 + 两个指针数组。 */
+struct Arg_strings {
+    lib::u64 sp = 0;
     lib::u64 arg_ptr[Max_args]{};
     lib::u64 env_ptr[Max_args]{};
-    lib::u64 sp = stack_top;
+};
 
-    // 1. 字符串：从栈顶往下放。之所以先放字符串，是因为指针数组要指向它们，
-    //    而指针数组在更低的地址上、必须最后才对齐定址（见下面第 2 步）。
+/* 参数块第 1 步：把 argv/envp 的字符串从栈顶往下放。
+ * 之所以先放字符串，是因为指针数组要指向它们，而指针数组在更低的地址上、
+ * 必须最后才对齐定址（见第 3 步）。 */
+[[nodiscard]] inline Arg_strings push_arg_strings(lib::u64 stack_top, const Arg_list& args,
+                                                  const Arg_list& envs) noexcept
+{
+    Arg_strings r;
+    r.sp = stack_top;
     for (lib::u64 i = 0; i < args.count; ++i) {
         const lib::u64 n = args.len[i] + 1;      // 含结尾的 0
-        sp -= n;
-        arch::copy_to_user(sp, args.item[i], args.len[i]);
+        r.sp -= n;
+        arch::copy_to_user(r.sp, args.item[i], args.len[i]);
         const lib::u8 z = 0;
-        arch::copy_to_user(sp + args.len[i], &z, 1);
-        arg_ptr[i] = sp;
+        arch::copy_to_user(r.sp + args.len[i], &z, 1);
+        r.arg_ptr[i] = r.sp;
     }
     for (lib::u64 i = 0; i < envs.count; ++i) {
         const lib::u64 n = envs.len[i] + 1;
-        sp -= n;
-        arch::copy_to_user(sp, envs.item[i], envs.len[i]);
+        r.sp -= n;
+        arch::copy_to_user(r.sp, envs.item[i], envs.len[i]);
         const lib::u8 z = 0;
-        arch::copy_to_user(sp + envs.len[i], &z, 1);
-        env_ptr[i] = sp;
+        arch::copy_to_user(r.sp + envs.len[i], &z, 1);
+        r.env_ptr[i] = r.sp;
     }
+    return r;
+}
 
-    // AT_RANDOM 的 16 字节：musl 的 `__init_ssp` 拿它做 stack canary。
-    // 这里先 `-= 16` 再按 16 对齐掩掉低位，是为了保证整个 16 字节块落在同一个
-    // 16 字节边界内；只做减法不掩低位、或只掩低位不预留空间，都可能让它跨边界。
-    // 时间戳是唯一可用的熵源（无 RDRAND、也没有实现 getrandom）—— 这不是密码学随机，
-    // 只用于"每个进程的 canary 不同"这一目的；这一点写在交付说明里，不假装它是随机数。
+/* 参数块第 2 步：AT_RANDOM 的 16 字节（返回放完之后的栈指针与它的地址）。
+ *
+ * musl 的 `__init_ssp` 拿它做 stack canary。先 `-= 16` 再按 16 对齐掩掉低位，
+ * 是为了保证整个 16 字节块落在同一个 16 字节边界内；只做减法不掩低位、
+ * 或只掩低位不预留空间，都可能让它跨边界。
+ * 时间戳是唯一可用的熵源（无 RDRAND、也没有实现 getrandom）—— 这不是密码学随机，
+ * 只用于"每个进程的 canary 不同"这一目的；这一点写在交付说明里，不假装它是随机数。 */
+struct Arg_random { lib::u64 sp = 0; lib::u64 va = 0; };
+
+[[nodiscard]] inline Arg_random push_arg_random(lib::u64 sp) noexcept
+{
     sp -= 16;
     sp &= ~static_cast<lib::u64>(0xF);
-    const lib::u64 random_va = sp;
-    {
-        const lib::u64 t = arch::read_time();
-        lib::u8 rnd[16]{};
-        lib::u64 mix = t * 6364136223846793005ull + 1442695040888963407ull;
-        for (int i = 0; i < 16; ++i) {
-            mix = mix * 6364136223846793005ull + 1ull;
-            rnd[i] = static_cast<lib::u8>((mix >> 33) & 0xFFu);
-        }
-        arch::copy_to_user(random_va, rnd, sizeof(rnd));
+    Arg_random r;
+    r.sp = sp;
+    r.va = sp;
+
+    const lib::u64 t = arch::read_time();
+    lib::u8 rnd[16]{};
+    lib::u64 mix = t * 6364136223846793005ull + 1442695040888963407ull;
+    for (int i = 0; i < 16; ++i) {
+        mix = mix * 6364136223846793005ull + 1ull;
+        rnd[i] = static_cast<lib::u8>((mix >> 33) & 0xFFu);
     }
+    arch::copy_to_user(r.va, rnd, sizeof(rnd));
+    return r;
+}
 
-    // 2. 指针数组 + argc + auxv，整体 16 字节对齐。
-    //
-    // 注意这里不再留"16 字节余量"（原来算的是 `sp - slots*8 - 16`）。那段代码最初
-    // 是为了躲开一个现象：「入口的 `sp` 比 `&argc` 高 16 字节」，于是程序自己的栈帧
-    // 会压掉 `argc` / `argv[0]` 两个 slot。现在根因已定，而且那个现象是测量假象：
-    //   · 真根因是陷入入口在保存那个临时寄存器（`x5`）之前就先用它，把用户传进的
-    //     寄存器值
-    //     踩成了"陷入时的用户 sp"（这就是 `argv[0]` 乱码与"高 16 字节"的来源）；
-    //   · "高 16 字节"是在 `_start` 的序言之后读 `sp` 得到的，把自己的栈帧算了进去。
-    // 帧里的 `x[2]` 一直是准确的 `base`（`a1` 也一直对），所以这里本来就不需要余量。
-    // 去掉它才能让"参数块就压在当前 `sp` 上、程序的帧往下长"这个不变量可判别：
-    // 若哪天入口 `sp` 再偏，argv 门禁会立刻炸，而不是被这 16 字节悄悄吃掉。
-    //
-    // 顺序上：auxv 的项数不是常量（由 `build_auxv` 给出），所以先算表、再算槽位
-    // 总数 —— 顺序反了会写出界。
-    const u64 execfn_va = (args.count > 0) ? arg_ptr[0] : 0;
-    vm::Auxv_inputs aux_in = aux_in_base;
-    aux_in.random_va = random_va;
-    aux_in.execfn_va = execfn_va;
-    const vm::Auxv_table auxv = vm::build_auxv(aux_in);
-
-    //  1(argc) + args + 1(NULL) + envs + 1(NULL) + 2*auxv.count 个字
-    // （auxv 每项是 key/value 两个 8 字节字，最后以 AT_NULL 收尾，已含在 count 里）
-    const lib::u64 slots = 1 + args.count + 1 + envs.count + 1 + auxv.count * 2;
-    const lib::u64 base = (sp - slots * 8) & ~0xFull;
+/* 参数块第 3 步：把 argc / argv / NULL / envp / NULL / auxv 这些 8 字节字写进栈。
+ * auxv 就摆在 envp 的 NULL 之后 —— 旧实现到此为止，libc 因此拿不到起动所需的那几项。 */
+[[nodiscard]] inline bool push_arg_words(lib::u64 base, const Arg_list& args, const Arg_list& envs,
+                                         const Arg_strings& strs, const vm::Auxv_table& auxv) noexcept
+{
     lib::u64 at = base;
-
     lib::u8 w[8]{};
     const auto put = [&at, &w](lib::u64 v) noexcept {
         wr_le64(w, v);
@@ -482,15 +484,48 @@ struct Exec_space {
         at += 8;
     };
     put(args.count);
-    for (lib::u64 i = 0; i < args.count; ++i) { put(arg_ptr[i]); }
+    for (lib::u64 i = 0; i < args.count; ++i) { put(strs.arg_ptr[i]); }
     put(0);                                       // argv 结束
-    for (lib::u64 i = 0; i < envs.count; ++i) { put(env_ptr[i]); }
+    for (lib::u64 i = 0; i < envs.count; ++i) { put(strs.env_ptr[i]); }
     put(0);                                       // envp 结束
-    // auxv 就摆在 envp 的 NULL 之后 —— 旧实现到此为止，libc 因此拿不到起动所需的那几项。
     for (lib::usize i = 0; i < auxv.count; ++i) {
         put(auxv.item[i].key);
         put(auxv.item[i].val);
     }
+    return true;
+}
+
+[[nodiscard]] inline bool push_arg_block(lib::u64 stack_top, const Arg_list& args, const Arg_list& envs,
+                                  vm::Auxv_inputs const& aux_in_base,
+                                  arch::Trap_frame& f) noexcept
+{
+    const Arg_strings strs = push_arg_strings(stack_top, args, envs);
+    const Arg_random rnd = push_arg_random(strs.sp);
+
+    // auxv 的来源就是这一次 `load_elf` 的结果（`AT_PHDR`/`PHNUM`/`PHENT`/`ENTRY`
+    // 都由装载器给出）；`AT_RANDOM` 与 `AT_EXECFN` 由这里补。
+    // 顺序上：auxv 的项数不是常量（由 `build_auxv` 给出），所以先算表、再算槽位
+    // 总数 —— 顺序反了会写出界。
+    vm::Auxv_inputs aux_in = aux_in_base;
+    aux_in.random_va = rnd.va;
+    aux_in.execfn_va = (args.count > 0) ? strs.arg_ptr[0] : 0;
+    const vm::Auxv_table auxv = vm::build_auxv(aux_in);
+
+    //  1(argc) + args + 1(NULL) + envs + 1(NULL) + 2*auxv.count 个字
+    // （auxv 每项是 key/value 两个 8 字节字，最后以 AT_NULL 收尾，已含在 count 里）
+    //
+    // 注意这里不再留"16 字节余量"（原来算的是 `sp - slots*8 - 16`）。那段代码最初
+    // 是为了躲开一个现象：「入口的 `sp` 比 `&argc` 高 16 字节」，于是程序自己的栈帧
+    // 会压掉 `argc` / `argv[0]` 两个 slot。现在根因已定，而且那个现象是测量假象：
+    //   · 真根因是陷入入口在保存那个临时寄存器（`x5`）之前就先用它，把用户传进的
+    //     寄存器值踩成了"陷入时的用户 sp"（这就是 `argv[0]` 乱码与"高 16 字节"的来源）；
+    //   · "高 16 字节"是在 `_start` 的序言之后读 `sp` 得到的，把自己的栈帧算了进去。
+    // 帧里的 `x[2]` 一直是准确的 `base`（`a1` 也一直对），所以这里本来就不需要余量。
+    // 去掉它才能让"参数块就压在当前 `sp` 上、程序的帧往下长"这个不变量可判别：
+    // 若哪天入口 `sp` 再偏，argv 门禁会立刻炸，而不是被这 16 字节悄悄吃掉。
+    const lib::u64 slots = 1 + args.count + 1 + envs.count + 1 + auxv.count * 2;
+    const lib::u64 base = (rnd.sp - slots * 8) & ~0xFull;
+    (void)push_arg_words(base, args, envs, strs, auxv);
 
     // 指针数组的地址直接用 `base`（就是上面 `put` 用的同一个值）。
     // 原来这里用 `at` 反推 `argv_va`，等于把已经算对的东西再算一遍，多一个出错的机会，
@@ -502,6 +537,64 @@ struct Exec_space {
     return true;
 }
 
+/* 读 argv/envp 数组里的一格，三种结局用枚举表达（不用输出参数，参见 F9）。
+ *
+ * 指针数组本身也要校验：旧实现直接把 `uptr + i*8` 交给 copy_from_user，
+ * 于是用户可以用"起头可读、后面是内核地址"的指针让内核替它越界读。
+ * 字符串逐字节读到 NUL 为止（且跨页时先校验），不是"固定读 N 字节"：
+ * 固定读会越过用户字符串的末尾 —— 字符串正好在栈顶附近时，多读的那几十字节
+ * 越过了栈的最后一页，得到 `scause=0xd stval=0x24000`（load page fault）。 */
+enum class Arg_read : lib::u8 {
+    Done,      // 读到一条
+    Stop,      // 数组在此结束（NULL 或读不到）
+    Bad,       // 字符串不可读 ⇒ -EFAULT
+    Too_big,   // 单条超长
+};
+
+[[nodiscard]] inline Arg_read read_arg_one(lib::u64 uptr, lib::u64 i, Arg_list& out,
+                                           char (*store)[Arg_max_len]) noexcept
+{
+    lib::u8 p[8]{};
+    if (!vm::user_ok(uptr + i * 8, 8, false)) { return Arg_read::Stop; }
+    arch::copy_from_user(p, uptr + i * 8, 8);
+    const lib::u64 str_va = rd_le64(p);
+    if (str_va == 0) { return Arg_read::Stop; }                 // NULL 结束
+
+    bool long_str = false;
+    if (!read_user_cstr_checked(str_va, store[i], Arg_max_len, &long_str)) {
+        return Arg_read::Bad;
+    }
+    if (long_str) { return Arg_read::Too_big; }
+
+    lib::u64 n = 0;
+    while (n + 1 < Arg_max_len && store[i][n] != 0) { ++n; }
+    out.item[i] = store[i];
+    out.len[i] = n;
+    out.count = i + 1;
+    return Arg_read::Done;
+}
+
+/* 走满 `Max_args` 条不一定是超限：数组的第 Max_args+1 格是终止 NULL
+ * 时，恰好 `Max_args` 条是合法的（Linux 的 `MAX_ARG_STRINGS` 也是这样）。
+ * 不探这一格的话，"恰好 32 条"会被当成超限而误拒 —— 所以这里多读一格指针
+ * （仍然是数组内的合法位置，不会读出数组之外）。
+ * 那一格读不到、或数组没有终止 NULL，两者都只能说明条目数超限。 */
+[[nodiscard]] inline bool arg_list_has_terminator(lib::u64 uptr) noexcept
+{
+    if (!vm::user_ok(uptr + Max_args * 8, 8, false)) { return false; }
+    lib::u8 p[8]{};
+    arch::copy_from_user(p, uptr + Max_args * 8, 8);
+    return rd_le64(p) == 0;
+}
+
+/* 置"某条超长"标志。单独成函数是为了把 `if (too_big != nullptr)` 那一层
+ * 从 `read_arg_list` 的循环里挪出去 —— 它让那个循环的嵌套超了规定的上限（参见 F11）。 */
+[[nodiscard]] inline bool arg_too_big(bool* too_big) noexcept
+{
+    if (too_big != nullptr) { *too_big = true; }
+    return true;
+}
+
 [[nodiscard]] inline bool read_arg_list(lib::u64 uptr, Arg_list& out, char (*store)[Arg_max_len],
                                  bool* too_big = nullptr, bool* too_many = nullptr) noexcept
 {
@@ -509,80 +602,33 @@ struct Exec_space {
     if (too_many != nullptr) { *too_many = false; }
     if (uptr == 0) { return true; }
     for (lib::u64 i = 0; i < Max_args; ++i) {
-        lib::u8 p[8]{};
-        // 指针数组本身也要校验：旧实现直接把 `uptr + i*8` 交给 copy_from_user，
-        // 于是用户可以用"起头可读、后面是内核地址"的指针让内核替它越界读。
-        if (!vm::user_ok(uptr + i * 8, 8, false)) {
-            return i > 0;                       // 数组中途断了 则 当结束；一个都没有 则 -EFAULT
-        }
-        arch::copy_from_user(p, uptr + i * 8, 8);
-        const lib::u64 str_va = rd_le64(p);
-        if (str_va == 0) { break; }                    // NULL 结束
-
-        // 逐字节读到 NUL 为止（且跨页时先校验），不是"固定读 N 字节"。
-        // 固定读会越过用户字符串的末尾：字符串正好在栈顶附近时，多读的那几十字节
-        // 越过了栈的最后一页，得到 `scause=0xd stval=0x24000`（load page fault）。
-        bool long_str = false;
-        if (!read_user_cstr_checked(str_va, store[i], Arg_max_len, &long_str)) { return false; }
-        if (long_str) {
-            if (too_big != nullptr) { *too_big = true; }
-            return true;
-        }
-        lib::u64 n = 0;
-        while (n + 1 < Arg_max_len && store[i][n] != 0) { ++n; }
-        out.item[i] = store[i];
-        out.len[i] = n;
-        out.count = i + 1;
+        const Arg_read r = read_arg_one(uptr, i, out, store);
+        // 数组中途断了则当结束；一个都没有则是 -EFAULT。这一条区分是旧实现的语义。
+        if (r == Arg_read::Stop) { return i > 0; }
+        if (r == Arg_read::Bad) { return false; }
+        if (r == Arg_read::Too_big) { return arg_too_big(too_big); }
     }
-    //  走满 `Max_args` 条不一定是超限：数组的第 Max_args+1 格是终止 NULL
-    // 时，恰好 `Max_args` 条是合法的（Linux 的 `MAX_ARG_STRINGS` 也是这样）。
-    // 不探这一格的话，"恰好 32 条"会被当成超限而误拒 —— 所以这里多读一格指针
-    // （仍然是数组内的合法位置，不会读出数组之外）。
-    if (out.count == Max_args) {
-        bool terminator = false;
-        if (vm::user_ok(uptr + Max_args * 8, 8, false)) {
-            lib::u8 p[8]{};
-            arch::copy_from_user(p, uptr + Max_args * 8, 8);
-            terminator = (rd_le64(p) == 0);
-        }
-        //  那一格读不到，或数组没有终止 NULL —— 两者都只能说明条目数超限
-        // （这是这里唯一能给出的判断）。
-        if (!terminator) {
-            if (too_big != nullptr) { *too_big = true; }
-            if (too_many != nullptr) { *too_many = true; }
-        }
-    }
-    return true;
+    if (out.count != Max_args) { return true; }
+    if (arg_list_has_terminator(uptr)) { return true; }
+    if (too_many != nullptr) { *too_many = true; }
+    return arg_too_big(too_big);
 }
 
-[[nodiscard]] inline bool deliver_signal(proc::Pid pid) noexcept
+/* 调用用户注册的处理器：把当前上下文压到用户栈，再让 `sret` 落到处理器。
+ *
+ * 单独成段的理由：这一段有 5 处对 trap 帧的固定偏移写入（`+8` ra、`+16` sp、
+ * `+80` a0、`+256` sepc、以及按字遍历整份上下文），而"偏移写错"是信号路径上
+ * 最容易出、又最难归因的一类错。让它单独成段，核对偏移的人只需要看这一处。
+ *
+ * `ra` 指向内核提供的蹦床页（`USER_TRAMPOLINE`），它执行 `ecall rt_sigreturn`。
+ * 为什么用户侧没有蹦床：musl 传过来的内核信号结构里没有 `sa_restorer` 字段
+ * （实测得来），所以 `ra` 只能由内核给。
+ *
+ * 返回 false 表示这一条信号让进程终止（用户栈不可写时按默认动作终止）。
+ */
+[[nodiscard]] inline bool deliver_call_handler(proc::Pid pid, lib::u64 fv, lib::u32 sig,
+                                               lib::u64 h, lib::u64 flags) noexcept
 {
-    const auto snap = proc::get(pid);
-    if (!snap.has_value() || snap.value().state != proc::State::Live) { return true; }
-
-    const lib::u32 sig = proc::take_pending(pid);
-    if (sig == 0) { return true; }
-
-    lib::u64 h = 0, flags = 0;
-    proc::handler_of(pid, sig, h, flags);
-
-    if (h == proc::Sig_ign) { return true; }                 // 显式忽略：什么都不做
-    if (h == proc::Sig_dfl) {
-        if (!proc::sig_default_terminates(sig)) { return true; }   // 默认忽略（SIGCHLD 等）
-        lib::kprintf("[m0] sig: pid=%u terminated by signal %u (default action)\n",
-                     static_cast<unsigned long>(pid), static_cast<unsigned long>(sig));
-        proc::mark_signalled(pid, sig);
-        return false;
-    }
-
-    // ---- 调用处理器 ----
-    // 把当前上下文（`sizeof(Trap_frame)` = 544 字节，含 FP）压到用户栈上，
-    // 然后让 `sret` 落到处理器；`ra` 指向内核提供的蹦床页（`USER_TRAMPOLINE`），
-    // 它执行 `ecall rt_sigreturn`。
-    // 为什么用户侧没有蹦床：musl 传过来的内核信号结构里没有 `sa_restorer` 字段
-    // （实测得来），所以 `ra` 只能由内核给。
-
-    const lib::u64 fv = snap.value().frame_va;
     const lib::u64 old_sp = arch::load_u64(fv + 16);
     // 新栈顶 = 旧 sp 之下留出整份上下文，再向下对齐到 16 字节 —— 上下文本身
     // 必须是 8 字节对齐的整块，而 psABI 要求过程入口的 sp 16 字节对齐。
@@ -614,6 +660,29 @@ struct Exec_space {
                  static_cast<unsigned long>(vm::USER_TRAMPOLINE),
                  static_cast<unsigned long>(flags));
     return true;
+}
+
+[[nodiscard]] inline bool deliver_signal(proc::Pid pid) noexcept
+{
+    const auto snap = proc::get(pid);
+    if (!snap.has_value() || snap.value().state != proc::State::Live) { return true; }
+
+    const lib::u32 sig = proc::take_pending(pid);
+    if (sig == 0) { return true; }
+
+    lib::u64 h = 0, flags = 0;
+    proc::handler_of(pid, sig, h, flags);
+
+    if (h == proc::Sig_ign) { return true; }                 // 显式忽略：什么都不做
+    if (h == proc::Sig_dfl) {
+        if (!proc::sig_default_terminates(sig)) { return true; }   // 默认忽略（SIGCHLD 等）
+        lib::kprintf("[m0] sig: pid=%u terminated by signal %u (default action)\n",
+                     static_cast<unsigned long>(pid), static_cast<unsigned long>(sig));
+        proc::mark_signalled(pid, sig);
+        return false;
+    }
+
+    return deliver_call_handler(pid, snap.value().frame_va, sig, h, flags);
 }
 
 /* fd 组的跨 TU 助手：proc 组（clone / execve）要释放子进程或自己的 fd 表。

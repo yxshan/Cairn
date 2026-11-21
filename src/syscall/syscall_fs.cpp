@@ -521,6 +521,32 @@ lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexc
 }
 
 
+/* 往 `dst` 里追加的结果：写到哪个位置、成功与否（容量不够就失败）。
+ * 用返回值而不是输出参数，是因为调用方要连做三次追加，输出参数会变成三处可写别名。 */
+struct Join_pos { lib::usize w = 0; bool ok = true; };
+
+/* 把 `src` 的前 `n` 个字节追加到 `dst[w]`，每写一个字节前检查容量（留出结尾的 0）。
+ * 抽出来的原因：`path_join` 里这段"边写边查容量"的循环出现了三次，
+ * 抄三遍就有一遍会把 `w + 1 >= cap` 写成 `w >= cap`（那就是一个字节的越界写）。 */
+/* 往 `dst` 写一个字符（同样带容量检查）。单独写一个字符版本，是为了不把字符常量
+ * 写成单字符字符串 —— 那会凭空多出一个字符串字面量，字符串集合比对会报差异。 */
+[[nodiscard]] Join_pos append_char(char* dst, lib::usize w, char c, lib::usize cap) noexcept
+{
+    if (w + 1 >= cap) { return Join_pos{ w, false }; }
+    dst[w] = c;
+    return Join_pos{ w + 1, true };
+}
+
+[[nodiscard]] Join_pos append_chars(char* dst, lib::usize w, const char* src, lib::usize n,
+                                    lib::usize cap) noexcept
+{
+    for (lib::usize i = 0; i < n; ++i) {
+        if (w + 1 >= cap) { return Join_pos{ w, false }; }
+        dst[w++] = src[i];
+    }
+    return Join_pos{ w, true };
+}
+
 [[nodiscard]] bool path_join(const char* dir, const char* rel, char* dst, lib::usize cap) noexcept
 {
     if (rel[0] == '/') { return path_norm(rel, dst, cap); }
@@ -532,15 +558,18 @@ lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexc
     lib::usize w = 0;
     // 起始目录是根时不要再写那个 `/`（否则得到 `//x`，与 `/x` 是两个字符串）。
     if (!(d == 1 && dir[0] == '/')) {
-        for (lib::usize i = 0; i < d; ++i) { if (w + 1 >= cap) { return false; } dst[w++] = dir[i]; }
+        const Join_pos p = append_chars(dst, w, dir, d, cap);
+        if (!p.ok) { return false; }
+        w = p.w;
     }
-    if (w + 1 >= cap) { return false; }
-    dst[w++] = '/';
-    for (lib::usize i = 0; rel[i] != 0; ++i) {
-        if (w + 1 >= cap) { return false; }
-        dst[w++] = rel[i];
-    }
-    dst[w] = 0;
+    const Join_pos slash = append_char(dst, w, '/', cap);
+    if (!slash.ok) { return false; }
+
+    lib::usize n = 0;
+    while (rel[n] != 0) { ++n; }
+    const Join_pos tail = append_chars(dst, slash.w, rel, n, cap);
+    if (!tail.ok) { return false; }
+    dst[tail.w] = 0;
     return path_norm(dst, dst, cap);
 }
 

@@ -218,30 +218,40 @@ void preemptive_b() noexcept
 
 //  程序从 initramfs 里取 —— `/init`、`/bin/echo` 这些路径是真的路径了，
 // 不再是内核里一张按名字硬编码的表。
-[[nodiscard]] User_run run_user_image(const char* path, const char* name) noexcept
-{
-    User_run out{};
+//
+// 这一段按阶段拆成四步：装载 -> 分配 trap 栈 -> 写入口帧 -> 登记进程。
+// 拆的原因不是"为了短"：四个阶段的失败回收动作不同（装载阶段要还地址空间、
+// 分配阶段也要还、登记失败则什么都不用还），混在一处时回收条件只能靠人记。
+struct User_image {
+    vm::Address_space as{};
+    vm::Loaded        loaded{};
+    lib::u64          stop = 0;
+};
 
+/* 第 1 步：取映像、建地址空间、装载 ELF、铺用户栈与信号蹦床。
+ *
+ * 失败路径必须回收半装的地址空间（O2）：`exec_into` 早已修，引导路径原先直接
+ * return，把根表/页表/已映射的叶帧全漏在帧池里。 */
+[[nodiscard]] lib::Optional<User_image> user_image_build(const char* path, const char* name) noexcept
+{
     const auto ent = fs::open(path);
     if (!ent.has_value()) {
         lib::kprintf("[m0] %s: open(%s) FAILED err=%u\n", name, path,
                      static_cast<unsigned long>(ent.error()));
-        return out;
+        return lib::Optional<User_image>{};
     }
     const auto img = fs::entry_span(ent.value());
-    if (!img.has_value()) { return out; }
+    if (!img.has_value()) { return lib::Optional<User_image>{}; }
 
     auto as = vm::create_user_address_space();
-    if (!as.has_value()) { return out; }
+    if (!as.has_value()) { return lib::Optional<User_image>{}; }
 
     const auto loaded = vm::load_elf(as.value(), img.value());
     if (!loaded.has_value()) {
         lib::kprintf("[m0] %s: ELF load FAILED err=%u\n", name,
                      static_cast<unsigned long>(loaded.error()));
-        //   失败路径必须回收半装的地址空间（O2）：`exec_into` 早已修，
-        // 引导路径原先直接 return，把根表/页表/已映射的叶帧全漏在帧池里。
         proc::free_user_pages(as.value());
-        return out;
+        return lib::Optional<User_image>{};
     }
     lib::kprintf("[m0] %s: %s -> ELF %u bytes, entry=0x%x end=0x%x\n", name, path,
                  static_cast<unsigned long>(img.value().size()),
@@ -249,71 +259,110 @@ void preemptive_b() noexcept
                  static_cast<unsigned long>(loaded.value().end));
 
     const auto stop = vm::map_user_stack(as.value());
-    if (!stop.has_value()) { proc::free_user_pages(as.value()); return out; }   //  O2
+    if (!stop.has_value()) { proc::free_user_pages(as.value()); return lib::Optional<User_image>{}; }   //  O2
 
     //  信号返回蹦床页（信号蹦床）：引导起的第一个地址空间也要有，
     // 否则它一装信号处理器就会在返回时踩进未映射地址。
     const auto tramp = vm::map_signal_trampoline(as.value());
-    if (!tramp.has_value()) { proc::free_user_pages(as.value()); return out; }
+    if (!tramp.has_value()) { proc::free_user_pages(as.value()); return lib::Optional<User_image>{}; }
 
-    //  trap 栈：`Trap_stack_pages` 页连续帧，帧放在栈顶之下 `sizeof(Trap_frame)` 字节
-    // （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。
+    User_image out;
+    out.as     = as.value();
+    out.loaded = loaded.value();
+    out.stop   = stop.value();
+    return lib::Optional<User_image>{ out };
+}
+
+/* trap 栈与入口帧的位置。 */
+struct User_frame {
+    lib::u64 frame_va    = 0;
+    lib::u64 tstack_raw  = 0;
+};
+
+/* 第 2 步：分配 trap 栈并清零。
+ *
+ * trap 栈：`Trap_stack_pages` 页连续帧，帧放在栈顶之下 `sizeof(Trap_frame)` 字节
+ * （`arch_enter_user` 据此设 `sscratch`）。1 页不够 —— 见 `proc.hpp`。
+ * 清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
+ * 会是上一个使用者的残值（防御性清零，代价 2 页）。 */
+[[nodiscard]] lib::Optional<User_frame> user_frame_alloc() noexcept
+{
     const auto tstack = vm::alloc_frame_run(proc::Trap_stack_pages);
-    //   清零 trap 栈：入口只在 FS != Off 时保存/恢复浮点区，FS=Off 时那 272 字节
-    // 会是上一个使用者的残值（防御性清零，代价 2 页）。
-    if (tstack.has_value()) {
-        for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
-            arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
-        }
+    if (!tstack.has_value()) { return lib::Optional<User_frame>{}; }
+    for (lib::usize i = 0; i < proc::Trap_stack_pages; ++i) {
+        arch::zero_page_pa(tstack.value().raw + i * vm::PAGE_SIZE);
     }
-    if (!tstack.has_value()) { proc::free_user_pages(as.value()); return out; }   //  O2
-    const u64 ttop     = proc::trap_stack_top(tstack.value());
-    const u64 frame_va = ttop - sizeof(arch::Trap_frame);
+    User_frame f;
+    f.frame_va   = proc::trap_stack_top(tstack.value()) - sizeof(arch::Trap_frame);
+    f.tstack_raw = tstack.value().raw;
+    return lib::Optional<User_frame>{ f };
+}
 
-    //  `sstatus_user` 显式带 FS = Dirty(3)。
-    // @see ADR-0020
-    // 不这么写就得依赖"boot.S 置的 FS 会沿 sstatus 传播到这里"这个隐式链条；
-    // 而 U 态一旦 FS=Off，用户的第一条 FP 指令就是非法指令（busybox 是硬浮点）。
+/* 第 3 步：把入口上下文写进 trap 帧。
+ *
+ * `sstatus_user` 显式带 FS = Dirty(3)（参见 ADR-0020）。不这么写就得依赖
+ * "boot.S 置的 FS 会沿 sstatus 传播到这里"这个隐式链条；而 U 态一旦 FS=Off，
+ * 用户的第一条 FP 指令就是非法指令（busybox 是硬浮点）。
+ *
+ * 入口寄存器要明确置 0，不能靠物理帧"碰巧是干净的"。
+ * 最容易漏的地方（也是浮点上下文那条 ADR 的第三处）：FP 区必须显式清零。
+ * `vm::alloc_frame_run` 从不清零它拿到的帧（`src/vm/phys.cpp:35-47`），
+ * 所以不清的话，引导起的第一个进程读到的是上一个使用者（可能是页表、可能是
+ * 内核栈）留在那 272 字节里的残值。`boot_seq` 的既有纪律就是"入口寄存器明确置 0"，
+ * FP 区同理 —— 而且 `exec_into`（POSIX：execve 重置 FP）也遵守同一条。 */
+void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
+{
+    // SPP=0，SPIE=1，FS=Dirty
     const u64 sstatus_user = ((arch::read_sstatus() & ~(1ull << 8)) | (1ull << 5))
-                             | (3ull << 13);                                         // SPP=0，SPIE=1，FS=Dirty
-    arch::store_u64(frame_va + 16,  stop.value());
-    arch::store_u64(frame_va + 256, loaded.value().entry);
+                             | (3ull << 13);
+    arch::store_u64(frame_va + 16,  stop);
+    arch::store_u64(frame_va + 256, entry);
     arch::store_u64(frame_va + 264, sstatus_user);
-    //   入口寄存器要明确置 0，不能靠物理帧"碰巧是干净的"。
     // `a0 = 0`（不传参数）、`a1`/`a2` = 0、`x[0]` 恒 0。
     arch::store_u64(frame_va + 0,  0);
     arch::store_u64(frame_va + 80, 0);
     arch::store_u64(frame_va + 88, 0);
     arch::store_u64(frame_va + 96, 0);
-    //  最容易漏的地方（也是浮点上下文那条 ADR 的第三处）：FP 区必须显式清零。
-    // `vm::alloc_frame_run` 从不清零它拿到的帧（`src/vm/phys.cpp:35-47`），
-    // 所以不清的话，引导起的第一个进程读到的是上一个使用者（可能是页表、可能是
-    // 内核栈）留在那 272 字节里的残值。`boot_seq` 的既有纪律就是"入口寄存器明确置 0"，
-    // FP 区同理 —— 而且 `exec_into`（POSIX：execve 重置 FP）也遵守同一条。
     for (lib::u64 off = 272; off < 544; off += 8) {
         arch::store_u64(frame_va + off, 0);
     }
+}
 
-    /* 登记成进程（能力空间以引导空间为种子） */
-    const auto pid = proc::create_root(as.value(), loaded.value().entry, stop.value(),
-                                       frame_va, tstack.value().raw, cap::boot_space());
+/* 第 4 步：登记成进程（能力空间以引导空间为种子），并为它铸造根目录能力（7 个权利全给）。
+ * 子进程走能力继承，拿到的是逐字镜像的槽位与代数，所以 `openat` 直接
+ * 凭快照里的 `root_dir_cap` 检查权利，不需要另一张查找表。 */
+[[nodiscard]] proc::Pid user_process_create(const User_image& img, const User_frame& fr) noexcept
+{
+    const auto pid = proc::create_root(img.as, img.loaded.entry, img.stop,
+                                       fr.frame_va, fr.tstack_raw, cap::boot_space());
+    if (pid == proc::No_pid) { return proc::No_pid; }
+
+    auto& sp = proc::space_of(pid);
+    const auto rc = sp.create<fs::Dir_obj, lib::GAll, fs::Dir_obj::full()>(0ull);
+    if (!rc.has_value()) { return pid; }
+    const auto snap = proc::get(pid);
+    if (!snap.has_value()) { return pid; }
+    auto ns = snap.value();
+    ns.root_dir_cap = rc.value().id();
+    proc::update(pid, ns);
+    return pid;
+}
+
+[[nodiscard]] User_run run_user_image(const char* path, const char* name) noexcept
+{
+    User_run out{};
+
+    // 非 const：失败路径上的 `free_user_pages` 要改页表。
+    auto img = user_image_build(path, name);
+    if (!img.has_value()) { return out; }
+
+    const auto fr = user_frame_alloc();
+    if (!fr.has_value()) { proc::free_user_pages(img.value().as); return out; }   //  O2
+
+    user_frame_fill(fr.value().frame_va, img.value().stop, img.value().loaded.entry);
+
+    const proc::Pid pid = user_process_create(img.value(), fr.value());
     if (pid == proc::No_pid) { return out; }
-
-    //  为第一个用户进程铸造根目录能力（7 个权利全给）。
-    // 子进程走能力继承，拿到的是逐字镜像的槽位与代数，所以 `openat` 直接
-    // 凭快照里的 `root_dir_cap` 检查权利，不需要另一张查找表。
-    {
-        auto& sp = proc::space_of(pid);
-        const auto rc = sp.create<fs::Dir_obj, lib::GAll, fs::Dir_obj::full()>(0ull);
-        if (rc.has_value()) {
-            const auto snap = proc::get(pid);
-            if (snap.has_value()) {
-                auto ns = snap.value();
-                ns.root_dir_cap = rc.value().id();
-                proc::update(pid, ns);
-            }
-        }
-    }
 
     const auto task = sched::spawn(&user_entry_fn, name);
     if (!task.has_value()) { return out; }

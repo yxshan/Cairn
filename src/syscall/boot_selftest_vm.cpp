@@ -186,6 +186,36 @@ using lib::usize;
     return true;
 }
 
+/* 建映射、核对 PTE、读写一次、解除映射。
+ *
+ * 抽出来的原因：这四步有 4 条连续的失败返回，留在 `verify_vm_mapping` 里会把
+ * "窗口外必须拒""独立地址空间"两项挤到 40 行之外；而那两项才是这个自检的重点。
+ * 顺序不变：映射必须先建好才能核对 PTE，PTE 核对过之后才能读写。 */
+[[nodiscard]] bool verify_vm_map_rw(vm::Address_space& cur, u64 va, u64 pat,
+                                    Phys_addr data) noexcept
+{
+    /* 1.  建映射（U=0，可读写） */
+    const auto m = vm::map(cur, va, data, vm::Map_flags{ true, true, false, false });
+    if (!m.has_value()) { return false; }
+
+    const auto pte = vm::pte_at(cur, va);
+    if (!pte.has_value() || !arch::pte_is_valid(pte.value()) ||
+        !arch::pte_is_leaf(pte.value())) { return false; }
+    if (arch::pte_pa(pte.value()) != data.raw) { return false; }
+    if (arch::pte_is_user(pte.value())) { return false; }
+
+    /* 2. 本项的判据：高地址真的能读写 */
+    arch::store_u64(va, pat);
+    const u64 back = arch::load_u64(va);
+    lib::kprintf("[m0] vm: va=0x%x -> pa=0x%x  wrote=0x%x read=0x%x -> %s\n",
+                 va, data.raw, pat, back, (back == pat) ? "MATCH" : "MISMATCH");
+    if (back != pat) { return false; }
+
+    /* 3.  解除映射 */
+    if (!vm::unmap(cur, va).has_value()) { return false; }
+    return !vm::is_mapped(cur, va);
+}
+
 [[nodiscard]] bool verify_vm_mapping() noexcept
 {
     //  挑一个未被占用的上半天 VA：直映射在 VPN2 384–386、MMIO 在 256、蹦床恒等在 2。
@@ -209,27 +239,7 @@ using lib::usize;
     const auto data = vm::alloc_frame();
     if (!data.has_value()) { return false; }
 
-    /* 1.  建映射（U=0，可读写） */
-    const auto m = vm::map(cur, kTestVa, data.value(), vm::Map_flags{ true, true, false, false });
-    if (!m.has_value()) { return false; }
-
-    const auto pte = vm::pte_at(cur, kTestVa);
-    if (!pte.has_value() || !arch::pte_is_valid(pte.value()) ||
-        !arch::pte_is_leaf(pte.value())) { return false; }
-    if (arch::pte_pa(pte.value()) != data.value().raw) { return false; }
-    if (arch::pte_is_user(pte.value())) { return false; }
-
-    /* 2. 本项的判据：高地址真的能读写 */
-    arch::store_u64(kTestVa, kPat);
-    const u64 back = arch::load_u64(kTestVa);
-    lib::kprintf("[m0] vm: va=0x%x -> pa=0x%x  wrote=0x%x read=0x%x -> %s\n",
-                 kTestVa, data.value().raw, kPat, back, (back == kPat) ? "MATCH" : "MISMATCH");
-    if (back != kPat) { return false; }
-
-    /* 3.  解除映射 */
-    if (!vm::unmap(cur, kTestVa).has_value()) { return false; }
-    if (vm::is_mapped(cur, kTestVa)) { return false; }
-
+    if (!verify_vm_map_rw(cur, kTestVa, kPat, data.value())) { return false; }
     if (!verify_vm_user_window(cur, data.value(), kPat)) { return false; }
     if (!verify_vm_independent_as(cur, data.value(), kTestVa)) { return false; }
 

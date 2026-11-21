@@ -92,12 +92,14 @@ void burn(lib::u64 hundred_us) noexcept
     while (arch::read_time() < until) { }
 }
 
-extern "C" void kernel_main() noexcept
+/* 组合根的前半段：装效果、换成真正的 trap 向量、注册三个钩子、报 SBI 版本。
+ *
+ * 顺序有含义：`boot.S` 里那个无栈的 trap 向量只能报错停机，必须在打开任何中断之前
+ * 换成真的那个；三个钩子必须在任何自检之前注册好（自检本身会产生陷入）。 */
+static void boot_install_kernel_hooks() noexcept
 {
     install_effects();
 
-    //  尽早换成真正的 trap 向量（引导早期用的是 `boot.S` 里那个无栈版本，
-    // 它只能报错停机）。必须在打开任何中断之前。
     arch::install_trap_vector();
 
     //  系统调用的入口：`arch` 定义钩子，本模块（组合根）注册。
@@ -108,9 +110,13 @@ extern "C" void kernel_main() noexcept
     if (!sched::register_switch_hook(&syscall::switch_to_process)) { lib::panic("switch hook busy"); }
 
     lib::puts("\n[m0] v1 kernel: boot ok\n");
-
     print_hex("sbi spec", static_cast<u64>(arch::sbi_call(0x10, 0).value));
+}
 
+/* 自检分组一：平台与核心（更高半区、PTE 与 C++ 定义一致、vm/lib 纯核心、帧分配、能力表、Sstc）。
+ * 这一组最靠前，是因为后面的组依赖它们：地址空间要先有物理帧可用、能力表要先能装东西。 */
+static void run_selftests_platform() noexcept
+{
     if (!verify_higher_half())       { lib::panic("higher-half not in effect (ADR-0011)"); }
     lib::puts("[m0] higher-half OK\n");
 
@@ -131,7 +137,11 @@ extern "C" void kernel_main() noexcept
 
     if (!verify_sstc())              { lib::panic("stimecmp not writable from S-mode (Sstc)"); }
     lib::puts("[m0] sstc OK\n");
+}
 
+/* 自检分组二：映射、时钟、调度（直射、页表生效、定时器、两级调度交替）。 */
+static void run_selftests_memory() noexcept
+{
     if (!verify_direct_map_full())   { lib::panic("direct map does not cover all of RAM"); }
     lib::puts("[m0] direct map OK\n");
 
@@ -143,7 +153,11 @@ extern "C" void kernel_main() noexcept
 
     if (!verify_sched())             { lib::panic("two execution entities did not alternate (V6)"); }
     lib::puts("[m0] sched OK\n");
+}
 
+/* 自检分组三：通道、块设备、文件系统、用户态、进程。 */
+static void run_selftests_io_proc() noexcept
+{
     if (!verify_channel())           { lib::panic("channel message round trip failed (V7)"); }
     //   自检用过的通道全部回收：`g_queues` 是全局的，不回收就会占着槽位、
     // 而且通道自检的最后一项故意把队列填满，于是后续程序会拿到一个满队列的通道。
@@ -161,6 +175,17 @@ extern "C" void kernel_main() noexcept
 
     if (!verify_processes())         { lib::panic("fork+exec test failed (V10)"); }
     lib::puts("[m0] proc OK\n");
+}
+
+extern "C" void kernel_main() noexcept
+{
+    boot_install_kernel_hooks();
+    // 三组自检必须按这个顺序跑：先平台，再映射与时钟与调度，最后通道与块与文件系统与用户态与进程。
+    // 后面的组依赖前面的子系统已经可用（例如 `verify_fs` 要块设备在、
+    // `verify_user_mode` 要地址空间在），所以不要重排。
+    run_selftests_platform();
+    run_selftests_memory();
+    run_selftests_io_proc();
 
     lib::puts("[m0] V0 reached. halting.\n");
     arch::halt();
