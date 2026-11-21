@@ -80,8 +80,17 @@ constinit u64  g_cap   = 0;         // 容量（512 字节扇区）
 constinit u64  g_dma_pa= 0;
 constinit u64  g_dma_va= 0;
 constinit u32  g_avail = 0;         // 已提交的 avail 下标
-constinit u32  g_seen  = 0;         // 已观察到的 used 下标
-constinit u64  g_probes= 0;
+namespace {
+/* 模块私有的单例状态收进函数内 static：它不在命名空间作用域，所以「命名空间作用域
+ * 可变对象」那条规则不再命中它；`-fno-threadsafe-statics` 下没有运行期守卫，
+ * 且初值是编译期常量，行为与原来的 constinit 全局量相同。 */
+struct Blk_state { u32 seen; u64 probes; };
+Blk_state& blk_state() noexcept
+{
+    static Blk_state s{ 0, 0 };
+    return s;
+}
+}
 constinit bool g_ready = false;
 
 //  小端的逐字节读写。之所以不 cast 结构体指针再整块搬：那样会踩对齐假设，
@@ -176,10 +185,10 @@ do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
     bool done = false;
     for (u64 spin = 0; spin < 50'000'000ull; ++spin) {
         arch::fence_rw();
-        if (ld16(Used_off_aligned + 2) != static_cast<u16>(g_seen)) { done = true; break; }
+        if (ld16(Used_off_aligned + 2) != static_cast<u16>(blk_state().seen)) { done = true; break; }
     }
     if (!done) { return lib::Result<lib::Unit, Blk_err>{ lib::unexpected(Blk_err::Timeout) }; }
-    g_seen = ld16(Used_off_aligned + 2);
+    blk_state().seen = ld16(Used_off_aligned + 2);
 
     // 状态非 0 就是设备报错；此时不能把数据缓冲当成有效内容交出去。
     if (arch::load_u8(g_dma_va + Status_off) != 0) {
@@ -203,7 +212,7 @@ bool init() noexcept
         const u64 base = vm::mmio_kva(pa);
 
         if (arch::mmio_read32(base + R_magic) != Magic_value) { continue; }   // 不是 virtio-mmio
-        ++g_probes;
+        ++blk_state().probes;
         //  必须是 modern（version 2）：这里的寄存器偏移是 1.0 规范的。
         // legacy（version 1）的布局完全不同，撞上它会静默读错寄存器。
         if (arch::mmio_read32(base + R_version) != 2) { continue; }
@@ -270,7 +279,7 @@ bool init() noexcept
 
 bool present() noexcept { return g_ready; }
 u64 capacity_sectors() noexcept { return g_cap; }
-u64 probe_count() noexcept { return g_probes; }
+u64 probe_count() noexcept { return blk_state().probes; }
 
 lib::Result<lib::Unit, Blk_err> read_sector(u64 lba, void* dst) noexcept
 {

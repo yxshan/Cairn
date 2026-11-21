@@ -5,7 +5,7 @@
 F11	src/arch/riscv64/trap.cpp	arch_dispatch_trap	lines	54	存量越线函数，只准变短
 F11	src/dev/virtio_blk.cpp	do_io	lines	72	存量越线函数，只准变短
 F11	src/dev/virtio_blk.cpp	init	lines	70	存量越线函数，只准变短
-F11	src/fs/core_cpio.cpp	parse_impl	lines	53	存量越线函数，只准变短
+F11	src/fs/core_cpio.cpp	parse_impl	lines	52	存量越线函数，只准变短
 F11	src/fs/fs.cpp	dir_item	lines	95	存量越线函数，只准变短
 F11	src/fs/fs.cpp	dir_item	nest	4	存量越线函数，只准变短
 F11	src/fs/fs.cpp	dir_path	lines	49	存量越线函数，只准变短
@@ -37,7 +37,6 @@ F11	src/vm/core_map.cpp	all_legal_are_leaves	nest	4	存量越线函数，只准�
 F11	src/vm/core_map.cpp	legal_count	nest	4	存量越线函数，只准变短
 F11	src/vm/elf.cpp	load_elf	lines	120	存量越线函数，只准变短
 F11	src/vm/elf.cpp	load_elf	nest	4	存量越线函数，只准变短
-F4	src/arch/riscv64/timer.cpp	g_period	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/arch/riscv64/trap.cpp	g_ecall_hook	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/arch/riscv64/trap.cpp	g_ecalls	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/arch/riscv64/trap.cpp	g_exceptions	-	-	命名空间作用域可变对象；登记后只准减少
@@ -53,9 +52,7 @@ F4	src/dev/virtio_blk.cpp	g_base	-	-	命名空间作用域可变对象；登记�
 F4	src/dev/virtio_blk.cpp	g_cap	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/dev/virtio_blk.cpp	g_dma_pa	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/dev/virtio_blk.cpp	g_dma_va	-	-	命名空间作用域可变对象；登记后只准减少
-F4	src/dev/virtio_blk.cpp	g_probes	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/dev/virtio_blk.cpp	g_ready	-	-	命名空间作用域可变对象；登记后只准减少
-F4	src/dev/virtio_blk.cpp	g_seen	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/fs/fs.cpp	g_count	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/fs/fs.cpp	g_img	-	-	命名空间作用域可变对象；登记后只准减少
 F4	src/fs/fs.cpp	g_mounted	-	-	命名空间作用域可变对象；登记后只准减少

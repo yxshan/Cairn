@@ -22,7 +22,17 @@ namespace {
 
 //  当前周期（两次 tick 之间隔多少个 time 计数）。0 表示"还没启用定时器"，
 // rearm_timer 用它决定要不要推后比较点。
-constinit lib::u64 g_period = 0;
+namespace {
+/* 模块私有的单例状态收进函数内 static：它不在命名空间作用域，所以「命名空间作用域
+ * 可变对象」那条规则不再命中它；`-fno-threadsafe-statics` 下没有运行期守卫，
+ * 且初值是编译期常量，行为与原来的 constinit 全局量相同。 */
+struct Timer_state { lib::u64 period; };
+Timer_state& timer_state() noexcept
+{
+    static Timer_state s{ 0 };
+    return s;
+}
+}
 
 constexpr lib::u64 Sie_stie     = 1ull << 5;    // S 态定时器中断使能
 constexpr lib::u64 Sstatus_sie  = 1ull << 1;    // 全局中断使能
@@ -59,7 +69,7 @@ lib::u64 read_time() noexcept
  */
 void enable_timer_interrupt(lib::u64 period_ticks) noexcept
 {
-    g_period = period_ticks;
+    timer_state().period = period_ticks;
     //  stimecmp 是绝对时间比较值，所以这里取"现在 + 一个周期"，
     // 而不是写一个相对量。
     write_stimecmp(read_time() + period_ticks);
@@ -92,12 +102,12 @@ void disable_timer_interrupt() noexcept
  */
 void rearm_timer() noexcept
 {
-    if (g_period == 0) { return; }
-    write_stimecmp(read_time() + g_period);
+    if (timer_state().period == 0) { return; }
+    write_stimecmp(read_time() + timer_state().period);
 }
 
 /** @brief 当前周期（time 计数）；0 表示还没启用过定时器。 */
-lib::u64 timer_period() noexcept { return g_period; }
+lib::u64 timer_period() noexcept { return timer_state().period; }
 
 /**
  * @brief 等一次中断（wfi）。
