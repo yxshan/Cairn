@@ -48,6 +48,27 @@ def gate_patterns() -> "list[tuple[bool, str]]":
     return [(m.group(1) == "E", m.group(2)) for m in GATE_RE.finditer(text)]
 
 
+def uncovered_gates() -> "list[tuple[int, str]]":
+    """有 `✗`/`ok=0` 但那一条不是"读 run.log 的字面量 grep -q"的门禁（行号, 原文）。
+
+    判据：该行本身或其上一个非空行里出现 `grep -q '<字面量>' ... run.log` 才算覆盖；
+    用变量（`"$$want"`）或循环（`for n in ...`）的模式不吃文字匹配，所以列出来。"""
+    lines = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    out: list[tuple[int, str]] = []
+    for i, line in enumerate(lines):
+        if "✗" not in line or "ok=0" not in line:
+            continue
+        cand = [line]
+        j = i - 1
+        while j >= 0 and not lines[j].strip():
+            j -= 1
+        if j >= 0:
+            cand.append(lines[j])
+        if not any(GATE_RE.search(c) for c in cand):
+            out.append((i + 1, line.strip()))
+    return out
+
+
 def gate_total() -> int:
     """`test-l2` 配方里"会报 ✗"的判据总条数（含删行式体检覆盖不到的那些）。"""
     text = (ROOT / "Makefile").read_text(encoding="utf-8")
@@ -135,9 +156,17 @@ def main() -> int:
     # 计数式、`[ $$ok -eq 1 ]` 式、MiB 循环式的那几条原理上不在这套体检里 ——
     # 列为边界而不是假装它们被覆盖了。
     all_gates = gate_total()
-    print(f"覆盖边界：test-l2 配方共 {all_gates} 条判据，其中 {total} 条是"
-          f"读 {log.name} 的 grep -q（删行式体检覆盖），其余 {all_gates - total} 条"
-          f"（计数式 / 循环式 / 多趟持久化）不在本体检内，需靠机制变异或真实运行证明。")
+    # 把"哪几处不在体检内"逐条列出来 —— 只说"有 7 处"等于让人自己去找，
+    # 而找不到的那几处正是最容易被当成"已被覆盖"的。
+    uncov = uncovered_gates()
+    if uncov:
+        print(f"        不在删除式体检内的 {len(uncov)} 处（逐条）：")
+        for ln, txt in uncov:
+            print(f"          Makefile:{ln}  {txt[:96]}")
+    auditable = all_gates - len(uncov)
+    print(f"覆盖边界：test-l2 配方共 {all_gates} 条判据；{len(uncov)} 条原理上不吃删行式审计"
+          f"（上面逐条列出：变量模式 / 计数式 / 循环式 / 多趟持久化）；"
+          f"其余 {auditable} 条里共有 {total} 个不同的 grep 模式（有一行含两个模式）。")
     print("注意：本体检的红方向看不见"
           "『标记也印在失败信息里』这一类缺陷"
           "（删掉匹配行后门禁仍会命中），这类门禁必须另做机制变异。")
