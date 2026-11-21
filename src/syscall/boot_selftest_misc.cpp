@@ -124,30 +124,11 @@ using lib::usize;
 // @see V7
 // 判据是「L2：消息匹配」。
 // 这里是继承与传递那道闸门第一次被代码检验：`Transfer` 只管跨主体传递。
-[[nodiscard]] bool verify_channel() noexcept
+/* 闸门与移动语义：附一个没有 `Transfer` 的能力必须被拒（且源能力还在），
+ * 带 `Transfer` 的可以送出且源槽位作废。 */
+[[nodiscard]] bool verify_channel_gate(cap::Space& sp, auto const& send_end,
+                                       auto const& recv_end) noexcept
 {
-    auto& sp = cap::boot_space();
-
-    const auto ends = ipc::create(sp);
-    if (!ends.has_value()) { return false; }
-    const auto send_end = ends.value().send;
-    const auto recv_end = ends.value().recv;
-
-    /* 1.  纯数据消息往返 */
-    ipc::Message m{};
-    m.w0 = 0xAAAA'1111'2222'3333ull;
-    m.w1 = 0xBBBB'4444'5555'6666ull;
-    if (!ipc::send(sp, send_end, m).has_value()) { return false; }
-
-    const auto got = ipc::recv(sp, recv_end);
-    if (!got.has_value()) { return false; }
-    if (got.value().w0 != m.w0 || got.value().w1 != m.w1) { return false; }
-    lib::kprintf("[m0] chan: round trip ok (0x%x / 0x%x)\n", got.value().w0, got.value().w1);
-
-    /* 2.  队列空时非阻塞地报 `Would_block`（不等待） */
-    const auto empty = ipc::recv(sp, recv_end);
-    if (empty.has_value() || empty.error() != ipc::Err::Would_block) { return false; }
-
     /* 3. 闸门：附一个没有 `Transfer` 的能力，必须被拒 */
     const auto no_xfer = sp.create<vm::Frame, lib::only(lib::Generic::Duplicate),
                                    vm::Frame::only(vm::Frame::R::Read)>(0x1234'5000ull);
@@ -182,6 +163,32 @@ using lib::usize;
     if (slot.value().object != 0x1234'6000ull) { return false; }
     lib::kprintf("[m0] chan: cap moved through channel (obj=0x%x); "
                  "untransferable one REJECTED\n", slot.value().object);
+    return true;
+}
+
+[[nodiscard]] bool verify_channel() noexcept
+{
+    auto& sp = cap::boot_space();
+
+    const auto ends = ipc::create(sp);
+    if (!ends.has_value()) { return false; }
+    const auto send_end = ends.value().send;
+    const auto recv_end = ends.value().recv;
+
+    /* 1.  纯数据消息往返 */
+    ipc::Message m{};
+    m.w0 = 0xAAAA'1111'2222'3333ull;
+    m.w1 = 0xBBBB'4444'5555'6666ull;
+    if (!ipc::send(sp, send_end, m).has_value()) { return false; }
+
+    const auto got = ipc::recv(sp, recv_end);
+    if (!got.has_value()) { return false; }
+    if (got.value().w0 != m.w0 || got.value().w1 != m.w1) { return false; }
+    lib::kprintf("[m0] chan: round trip ok (0x%x / 0x%x)\n", got.value().w0, got.value().w1);
+
+    /* 2.  队列空时非阻塞地报 `Would_block`（不等待） */
+    const auto empty = ipc::recv(sp, recv_end);
+    if (empty.has_value() || empty.error() != ipc::Err::Would_block) { return false; }
 
     /* 5.  队列满时同样报 `Would_block`（非阻塞） */
     ipc::Message fill{};

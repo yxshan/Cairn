@@ -24,10 +24,8 @@ F11	src/proc/proc.cpp	create_common	nest	4	存量越线函数，只准变短
 F11	src/proc/proc.cpp	free_user_pages	lines	41	存量越线函数，只准变短
 F11	src/proc/proc.cpp	free_user_pages	nest	4	存量越线函数，只准变短
 F11	src/sched/sched.cpp	reclaim_dead	nest	4	存量越线函数，只准变短
-F11	src/syscall/boot_selftest_misc.cpp	verify_channel	lines	68	存量越线函数，只准变短
 F11	src/syscall/boot_selftest_proc.cpp	run_user_image	lines	109	存量越线函数，只准变短
 F11	src/syscall/boot_selftest_proc.cpp	run_user_image	nest	4	存量越线函数，只准变短
-F11	src/syscall/boot_selftest_vm.cpp	verify_phys	lines	41	存量越线函数，只准变短
 F11	src/syscall/boot_selftest_vm.cpp	verify_vm_mapping	lines	84	存量越线函数，只准变短
 F11	src/syscall/boot_seq.cpp	kernel_main	lines	71	存量越线函数，只准变短
 F11	src/syscall/syscall.cpp	on_user_ecall	lines	346	存量越线函数，只准变短

@@ -137,6 +137,55 @@ using lib::usize;
 // @see M0-7
 // @see V4
 // 判据是「L2：高地址读写」—— 不是"PTE 写进去了"，是"那地址真能读写"。
+/* 第 4、5 段：用户页不得装在内核地址上；装在用户窗口内合法，且 SUM 打开后
+ * S 模式确实能读写它（写读之后立刻关掉 SUM）。 */
+[[nodiscard]] bool verify_vm_user_window(vm::Address_space& cur, Phys_addr data, u64 kPat) noexcept
+{
+    //  4.   R4 回归测试：用户页不得装在内核地址上
+    // 用 PLIC 的内核映射地址（X12 报出的那个形态）试装一个 U=1 页，必须被拒。
+    const auto bad = vm::map(cur, vm::mmio_kva(vm::PLIC_PA), data,
+                             vm::Map_flags{ true, false, false, true });
+    if (bad.has_value()) { return false; }
+    if (bad.error() != vm::Map_err::Out_of_window) { return false; }
+
+    /* 5.  用户页装在用户窗口内合法；SUM 打开后 S 模式确实能读写它 */
+    constexpr u64 kUserVa = 0x0000'0000'2000'0000ull;          // 512 MiB，在 v1 的 1 GiB 窗口内
+    const auto um = vm::map(cur, kUserVa, data, vm::Map_flags{ true, true, false, true });
+    if (!um.has_value()) { return false; }
+
+    const auto upte = vm::pte_at(cur, kUserVa);
+    if (!upte.has_value() || !arch::pte_is_user(upte.value())) { return false; }
+    /* U 与 G 不可同现（用户映射不得标全局） */
+    if ((upte.value() & arch::PteGlobal) != 0) { return false; }
+
+    arch::set_sum(true);
+    arch::store_u64(kUserVa, kPat);
+    const u64 uback = arch::load_u64(kUserVa);
+    arch::set_sum(false);                                       // 立刻关掉
+    lib::kprintf("[m0] vm: user va=0x%x (SUM on) read=0x%x -> %s\n",
+                 kUserVa, uback, (uback == kPat) ? "MATCH" : "MISMATCH");
+    if (uback != kPat) { return false; }
+    if (!vm::unmap(cur, kUserVa).has_value()) { return false; }
+    return true;
+}
+
+/* 第 6 段：新建一张独立地址空间（不装入 satp），练习根表分配与遍历，
+ * 并验证它与当前地址空间互不影响。 */
+[[nodiscard]] bool verify_vm_independent_as(vm::Address_space& cur, Phys_addr data, u64 test_va) noexcept
+{
+    //  6.  新建一张独立的地址空间（不装入 satp）：练习根表分配与遍历，
+    // 并验证两张表互不影响。
+    auto fresh = vm::create_address_space();   // 非 const：后面要往里 map
+    if (!fresh.has_value()) { return false; }
+    if (vm::is_mapped(fresh.value(), test_va)) { return false; }
+    const auto fm = vm::map(fresh.value(), test_va, data,
+                            vm::Map_flags{ true, false, false, false });
+    if (!fm.has_value()) { return false; }
+    if (!vm::is_mapped(fresh.value(), test_va)) { return false; }
+    if (vm::is_mapped(cur, test_va)) { return false; }        // 互不影响
+    return true;
+}
+
 [[nodiscard]] bool verify_vm_mapping() noexcept
 {
     //  挑一个未被占用的上半天 VA：直映射在 VPN2 384–386、MMIO 在 256、蹦床恒等在 2。
@@ -181,42 +230,8 @@ using lib::usize;
     if (!vm::unmap(cur, kTestVa).has_value()) { return false; }
     if (vm::is_mapped(cur, kTestVa)) { return false; }
 
-    //  4.   R4 回归测试：用户页不得装在内核地址上
-    // 用 PLIC 的内核映射地址（X12 报出的那个形态）试装一个 U=1 页，必须被拒。
-    const auto bad = vm::map(cur, vm::mmio_kva(vm::PLIC_PA), data.value(),
-                             vm::Map_flags{ true, false, false, true });
-    if (bad.has_value()) { return false; }
-    if (bad.error() != vm::Map_err::Out_of_window) { return false; }
-
-    /* 5.  用户页装在用户窗口内合法；SUM 打开后 S 模式确实能读写它 */
-    constexpr u64 kUserVa = 0x0000'0000'2000'0000ull;          // 512 MiB，在 v1 的 1 GiB 窗口内
-    const auto um = vm::map(cur, kUserVa, data.value(), vm::Map_flags{ true, true, false, true });
-    if (!um.has_value()) { return false; }
-
-    const auto upte = vm::pte_at(cur, kUserVa);
-    if (!upte.has_value() || !arch::pte_is_user(upte.value())) { return false; }
-    /* U 与 G 不可同现（用户映射不得标全局） */
-    if ((upte.value() & arch::PteGlobal) != 0) { return false; }
-
-    arch::set_sum(true);
-    arch::store_u64(kUserVa, kPat);
-    const u64 uback = arch::load_u64(kUserVa);
-    arch::set_sum(false);                                       // 立刻关掉
-    lib::kprintf("[m0] vm: user va=0x%x (SUM on) read=0x%x -> %s\n",
-                 kUserVa, uback, (uback == kPat) ? "MATCH" : "MISMATCH");
-    if (uback != kPat) { return false; }
-    if (!vm::unmap(cur, kUserVa).has_value()) { return false; }
-
-    //  6.  新建一张独立的地址空间（不装入 satp）：练习根表分配与遍历，
-    // 并验证两张表互不影响。
-    auto fresh = vm::create_address_space();   // 非 const：后面要往里 map
-    if (!fresh.has_value()) { return false; }
-    if (vm::is_mapped(fresh.value(), kTestVa)) { return false; }
-    const auto fm = vm::map(fresh.value(), kTestVa, data.value(),
-                            vm::Map_flags{ true, false, false, false });
-    if (!fm.has_value()) { return false; }
-    if (!vm::is_mapped(fresh.value(), kTestVa)) { return false; }
-    if (vm::is_mapped(cur, kTestVa)) { return false; }        // 互不影响
+    if (!verify_vm_user_window(cur, data.value(), kPat)) { return false; }
+    if (!verify_vm_independent_as(cur, data.value(), kTestVa)) { return false; }
 
     vm::free_frame(data.value());
     lib::kprintf("[m0] vm: high-va map/rw/unmap OK; independent AS OK; "
@@ -230,6 +245,29 @@ using lib::usize;
 // 刻意不在内核里把池取空：L1 已用全新池测过耗尽路径，而内核取空后
 // 后续里程碑就没有帧可用了。所以这里只验证"分配—归还—计数自洽"。
 // 归还时不必记住地址：上面已验证分配是连续首次适配，故地址可推算。
+/* 连续 256 帧：必须逐个递增 —— 这样归还时才能按算术推算地址。
+ * 分配、核对、全部归还，最后要求帧数回到起点。 */
+[[nodiscard]] bool verify_phys_sequential(Phys_addr first, usize free0) noexcept
+{
+    constexpr usize kN = 256;
+    Phys_addr prev = first;
+    for (usize i = 1; i < kN; ++i) {
+        const auto f = vm::alloc_frame();
+        if (!f.has_value() || f.value().raw != prev.raw + vm::PAGE_SIZE) { return false; }
+        prev = f.value();
+    }
+    if (vm::frames_free() != free0 - kN)      { return false; }
+
+    for (usize i = 0; i < kN; ++i) {
+        vm::free_frame(Phys_addr{ first.raw + i * vm::PAGE_SIZE });
+    }
+    lib::kprintf("[m0] alloc/free %u frames -> free=%u (expect %u)\n",
+                 static_cast<unsigned long>(kN),
+                 static_cast<unsigned long>(vm::frames_free()),
+                 static_cast<unsigned long>(free0));
+    return vm::frames_free() == free0;
+}
+
 [[nodiscard]] bool verify_phys() noexcept
 {
     const Phys_addr reserved_end{ arch::kernel_end_pa() };
@@ -254,24 +292,8 @@ using lib::usize;
     if (first.value().raw < reserved_end.raw) { return false; }
     if (!vm::in_ram(first.value()) || !vm::is_page_aligned(first.value())) { return false; }
 
-    /* 连续 256 帧：必须逐个递增 —— 这样归还时才能按算术推算地址 */
-    constexpr usize kN = 256;
-    Phys_addr prev = first.value();
-    for (usize i = 1; i < kN; ++i) {
-        const auto f = vm::alloc_frame();
-        if (!f.has_value() || f.value().raw != prev.raw + vm::PAGE_SIZE) { return false; }
-        prev = f.value();
-    }
-    if (vm::frames_free() != free0 - kN)      { return false; }
-
-    for (usize i = 0; i < kN; ++i) {
-        vm::free_frame(Phys_addr{ first.value().raw + i * vm::PAGE_SIZE });
-    }
-    lib::kprintf("[m0] alloc/free %u frames -> free=%u (expect %u)\n",
-                 static_cast<unsigned long>(kN),
-                 static_cast<unsigned long>(vm::frames_free()),
-                 static_cast<unsigned long>(free0));
-    return vm::frames_free() == free0;
+    return verify_phys_sequential(first.value(), free0);
 }
+
 
 } // namespace kernel::syscall
