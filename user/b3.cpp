@@ -470,6 +470,77 @@ static void check_dir_lookup_traversal() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(d2));
 }
 
+/* SCM_RIGHTS 传不出去的那种 fd（参见 ADR-0025）：控制台没有能力对象，没有东西可复制。
+ * 这条守的是"拿 console 去发"必须回 -EBADF，而不是静默把空能力发出去。
+ * 注意：同一函数里另一条失败（复制槽位失败）在 Max_fds=32 与 Slot_count=256 之下
+ * 从用户态到不了，已登记在已知限制清单里，不在这里硬造。 */
+static void check_scm_console_fd_rejected() noexcept
+{
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) {
+        report("scm2: socketpair 成功", false, -1);
+        return;
+    }
+    u8 ctl[24] = { 0 };
+    u64* const p0 = reinterpret_cast<u64*>(ctl);
+    u32* const p1 = reinterpret_cast<u32*>(ctl);
+    p0[0] = 20;                       // cmsg_len
+    p1[2] = 1;                        // SOL_SOCKET
+    p1[3] = 1;                        // SCM_RIGHTS
+    p1[4] = 1;                        // 控制台 fd：没有能力对象
+    char payload[4] = { 'n', 'o', 0, 0 };
+    Iovec iov{ reinterpret_cast<u64>(payload), 2 };
+    Msghdr mh{};
+    mh.iov = reinterpret_cast<u64>(&iov);
+    mh.iovlen = 1;
+    mh.control = reinterpret_cast<u64>(ctl);
+    mh.controllen = sizeof(ctl);
+
+    const i64 r = usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]),
+                            reinterpret_cast<u64>(&mh), 0);
+    report("scm2: 传控制台 fd = -EBADF(-9)", r == -9, r);
+
+    // 失败不得留下半发送状态：对端读不到东西（空队列回 -EAGAIN）。
+    u8 rmh[56] = { 0 };
+    const i64 got = usr::sys3(usr::Nr_recvmsg, static_cast<u64>(sv[0]),
+                              reinterpret_cast<u64>(rmh), 0);
+    report("scm2: 被拒后消息未发出 = -EAGAIN(-11)", got == -11, got);
+
+    // 被拒不得弄坏控制台：零长度写必须成功。
+    const i64 w = usr::sys3(usr::Nr_write, 1, reinterpret_cast<u64>("x"), 0);
+    report("scm2: 被拒后控制台仍可用 = 0", w == 0, w);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+}
+
+/* openat 的第一个参数不是目录时必须回 ENOTDIR。
+ * 正对照放在这里是有意的：只验"文件 fd 当 dirfd 要报错"的话，
+ * 一个"一律回 -20"的实现也能通过，所以必须同时验"目录 fd 当 dirfd 能打开子文件"。 */
+static void check_openat_notdir() noexcept
+{
+    const i64 f = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    report("notdir: 先打开一个文件", f >= 3, f);
+    if (f < 3) { return; }
+
+    const i64 bad = usr::sys4(usr::Nr_openat, static_cast<u64>(f),
+                              reinterpret_cast<u64>("x"), 0, 0);
+    report("notdir: 文件 fd 当 dirfd = -ENOTDIR(-20)", bad == -20, bad);
+
+    const i64 dir = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                              reinterpret_cast<u64>("/"), 0x10000, 0);
+    const i64 good = dir >= 3
+        ? usr::sys4(usr::Nr_openat, static_cast<u64>(dir),
+                    reinterpret_cast<u64>("hello.txt"), 0, 0)
+        : -1;
+    report("notdir: 目录 fd 当 dirfd 能打开子文件", good >= 3, good);
+
+    if (good >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(good)); }
+    if (dir >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(dir)); }
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(f));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -833,6 +904,8 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_dir_lookup_traversal();
     check_generic_narrowing_keeps_ops();
     check_scm_rights_transfer();
+    check_scm_console_fd_rejected();
+    check_openat_notdir();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);

@@ -190,6 +190,8 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     }
     // 归档条目在内核镜像里，改它就是改代码段 —— 所以是 `-EROFS`，
     // 不是 ENOSYS，更不是假成功。
+    // 用户态目前到不了这里：openat_existing 在入口就对"归档 + 写意图"回了 -EROFS，
+    // 拿不到"有 Write 权利又指向归档条目"的 fd。保留作纵深防御，见已知限制清单。
     if (!fs::overlay_is(d.value().object)) { return -30; }         // -EROFS
 
     const auto ofd = proc::ofd_get(me, d.value().ofd);
