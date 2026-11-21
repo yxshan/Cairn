@@ -681,10 +681,22 @@ static void check_unlinkat_removedir() noexcept
     report("rmdir: 建非空目录成功", mk2 == 0, mk2);
     /* 两格这轮【造不出来】，如实记在这里而不是硬造：
      * ① 非空目录回 ENOTEMPTY：在【新建的覆盖层目录】里创建任何东西都回 -EACCES
-     *    （mkdirat 与 open(O_CREAT) 都试过），原因未查明 —— 已作为独立缺陷登记；
+     *    （mkdirat 与 open(O_CREAT) 都试过）。原因已查明：
+     *    `resolve_path` 的跨层规则一旦发现"父目录不是起点"就把 `derived` 置真，
+     *    而 `create` / `write` / `unlink` 都写着 `!derived && ...`，于是跨一层就一律拒写；
+     *    另一条路（先 open 子目录拿一个目录 fd 再在它里面建）也走不通，因为
+     *    `openat_existing_dir` 只装 `Dir_lookup_read`，那组权利不含 `Create`。
+     *    两路都堵死，所以全系统只有 `/` 可写。
+     *    根因不是编码错误：ADR-0014 的派生基线表（参见 ADR-0014）里没有一行能派生出可写的子目录，
+     *    代码照着表实现，于是"跨层即只读"被写成了注释里的既定行为。
+     *    改动它等于改契约（要给 ADR-0014 补一行，或改 `resolve_path` 的语义；参见 ADR-0014），
+     *    所以这里只登记、不动语义，等队长裁决。
      * ② 归档目录：实测 rmdir("/bin") 回 -ENOTEMPTY(-39) 而不是 -EROFS(-30)。
      *    /bin 本来就非空，POSIX 下这两个 errno 的先后是实现定义的，所以期望本身有歧义，
-     *    不作为判据（写一个歧义的判据比不写更糟）。 */
+     *    不作为判据（写一个歧义的判据比不写更糟）。
+     *    实现的实际顺序是 存在、非目录、根 EBUSY、归档只读、缺 Unlink、非空，依次判定，
+     *    也就是只读存储先回答；这与"只读文件系统先回 EROFS"的通行做法一致，
+     *    因此把当前顺序记为有意为之，而不是缺陷（参见 ADR-0025）。 */
 }
 
 /* fd 表满与通道表满的 errno 必须分清：进程 fd 表满回 EMFILE，通道表满回 ENFILE。
