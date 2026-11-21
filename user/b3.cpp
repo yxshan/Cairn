@@ -435,6 +435,41 @@ static void check_dir_read_right() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
+/* 路径穿越要 Dir::Lookup（参见 ADR-0014 的派生基线：Lookup 派生的子目录上限是
+ * {Lookup, Read}，两者分工不同）。两格：只留 Lookup 能穿过去打开子文件；只留 Read
+ * （缺 Lookup）必须被拒。守的是 openat_perm_of 里那道 p_lookup 闸门 —— 变异矩阵里
+ * 把 p_lookup 改成恒真，全套判据都没有变红，这两格就是补那个缺口的。 */
+static void check_dir_lookup_traversal() noexcept
+{
+    const i64 d1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/"), 0x10000, 0);
+    const i64 d2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/"), 0x10000, 0);
+    report("lookup: 打开两个目录 fd", d1 >= 3 && d2 >= 3, d1);
+    if (d1 < 3 || d2 < 3) { return; }
+
+    const i64 m = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(d1));
+    const u64 keep_gen = static_cast<u64>(m) & kGenericMask;
+
+    // 只留 Lookup：应当能穿过去打开子文件（File 上限由派生基线给出）。
+    const i64 r1 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(d1), keep_gen | 0x01u);
+    report("lookup: 只留 Lookup = 0", r1 == 0, r1);
+    const i64 f1 = usr::sys4(usr::Nr_openat, static_cast<u64>(d1),
+                             reinterpret_cast<u64>("hello.txt"), 0, 0);
+    report("lookup: 只留 Lookup 时 openat 子文件 >= 3", f1 >= 3, f1);
+    if (f1 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(f1)); }
+
+    // 只留 Read（缺 Lookup）：必须 -EACCES。
+    const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(d2), keep_gen | 0x02u);
+    report("lookup: 只留 Read = 0", r2 == 0, r2);
+    const i64 f2 = usr::sys4(usr::Nr_openat, static_cast<u64>(d2),
+                             reinterpret_cast<u64>("hello.txt"), 0, 0);
+    report("lookup: 缺 Lookup 时 openat 子文件 = -EACCES(-13)", f2 == -13, f2);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(d1));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(d2));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -795,6 +830,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_recvmsg_rights();
     check_cap_rights_dir();
     check_dir_read_right();
+    check_dir_lookup_traversal();
     check_generic_narrowing_keeps_ops();
     check_scm_rights_transfer();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
