@@ -36,12 +36,18 @@ ARCHFLAGS := --target=$(TARGET) -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-re
 # 128 MiB 的机器装不下这一条。
 RAM_MB   := 512
 
+# 归档条目在 cpio 头里写下的 mtime。用【固定值】而不是"现在"：
+# ① 可复现构建（同一份源码两次构建的 initramfs 逐字节相同）；
+# ② 判据才能写精确值（`ls -l` 的日期列不再是 0，也不是每次变）。
+ARCHIVE_MTIME ?= 1600000000
+
 CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
             -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
             -nostdlib -nostdinc++ \
             -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 \
             -Iinclude -O2 -g -ffunction-sections -fdata-sections \
             -DDSH_RAM_MB=$(RAM_MB) \
+            -DDSH_ARCHIVE_MTIME=$(ARCHIVE_MTIME) \
 	            -MMD -MP
 
 ASFLAGS  := $(ARCHFLAGS) -Iinclude -DDSH_RAM_MB=$(RAM_MB)

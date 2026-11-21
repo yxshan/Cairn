@@ -148,6 +148,7 @@ struct Cpio_entry {
     lib::u64 name_offset = 0;
     lib::u64 name_size   = 0;    // 含结尾 NUL
     lib::u32 mode        = 0;    // 低 16 位是权限；0o100000 是普通文件
+    lib::u32 mtime       = 0;    // 归档头里的 mtime（newc 布局的第 5 个字段）
 };
 
 /** @brief 解析 `off` 处的一个条目。全程边界检查（归档是内嵌的，但仍然不信任它的数字）。 */
@@ -193,7 +194,8 @@ void mount(lib::Span<const lib::u8> archive) noexcept;
 [[nodiscard]] lib::Result<lib::u64, Fs_err> size_of(lib::u64 entry) noexcept;
 
 /** @brief 条目的修改时间（秒）。覆盖层条目给出记下的那个值；归档条目目前恒 0，
- * 因为本内核还不解析 cpio 头的 mtime 字段（已知限制，见实现说明）。 */
+ * 归档条目的 mtime 来自 cpio 头；覆盖层条目来自 `overlay_set_mtime`。
+ * 归档是构建期固化的，所以它的 mtime 是一个【固定值】（可复现构建），不是"现在"。 */
 [[nodiscard]] lib::u32 mtime_of(lib::u64 entry) noexcept;
 
 /** @brief 归档里是否存在这个名字（不论它是普通文件还是目录）。

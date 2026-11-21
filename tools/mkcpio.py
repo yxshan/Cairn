@@ -24,9 +24,15 @@ import sys, os
 HDR = 110          # 6(magic) + 13*8
 
 
+# 归档条目的 mtime（cpio 头的第 6 个字段，newc 布局）。
+# 写【固定值】而不是"现在"：① 可复现构建（同一份源码两次打包逐字节相同）；
+# ② 内核侧的判据才能写"非零且像真实时间戳"。可用环境变量 ARCHIVE_MTIME 覆盖。
+MTIME = int(os.environ.get("ARCHIVE_MTIME", "1600000000"))
+
+
 def entry(name: str, data: bytes, mode: int, ino: int) -> bytes:
     namez = name.encode() + b"\0"
-    fields = [ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(namez), 0]
+    fields = [ino, mode, 0, 0, 1, MTIME, len(data), 0, 0, 0, 0, len(namez), 0]
     out = b"070701" + b"".join(b"%08X" % f for f in fields)
     assert len(out) == HDR, len(out)
     out += namez

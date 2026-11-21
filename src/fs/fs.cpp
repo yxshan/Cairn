@@ -133,10 +133,14 @@ lib::Result<u64, Fs_err> size_of(u64 entry) noexcept
 // 只有覆盖层条目才有真正的修改时间。
 lib::u32 mtime_of(u64 entry) noexcept
 {
-    if (!overlay_is(entry)) { return 0; }
-    Overlay_info info{};
-    if (!overlay_info(entry, &info)) { return 0; }
-    return info.mtime;
+    if (overlay_is(entry)) {
+        Overlay_info info{};
+        if (!overlay_info(entry, &info)) { return 0; }
+        return info.mtime;
+    }
+    const auto e = parse_cpio_entry(g_img, entry);
+    if (!e.has_value()) { return 0; }
+    return e.value().mtime;
 }
 
 lib::Result<lib::u32, Fs_err> mode_of(u64 entry) noexcept

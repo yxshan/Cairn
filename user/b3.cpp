@@ -705,6 +705,26 @@ static void check_emfile_shape() noexcept
     for (int k = 0; k < n; ++k) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(held[k])); }
 }
 
+/* 归档条目的 mtime 不再是 0（参见 V14 验收记录第五节第 3 条：时间戳恒 0 曾是已登记偏离）。
+ * cpio 头的 mtime 字段现在会被解析；构建期写的是 Makefile 里的 ARCHIVE_MTIME 固定值
+ * （可复现构建），所以判据不写死具体数值，只要求"看起来像一个真实时间戳"。 */
+static void check_archive_mtime() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    report("mtime: openat(/hello.txt) 得到 fd", fd >= 3, fd);
+    if (fd < 3) { return; }
+    unsigned char st[128] = {};
+    const i64 rc = usr::sys2(usr::Nr_fstat, static_cast<u64>(fd),
+                             reinterpret_cast<u64>(st));
+    report("mtime: fstat 成功", rc == 0, rc);
+    u64 mt = 0;
+    for (int k = 7; k >= 0; --k) { mt = (mt << 8) | st[88 + k]; }     // st_mtime@88
+    report("mtime: 归档条目的 mtime 不是 0", mt != 0, static_cast<i64>(mt));
+    report("mtime: mtime 像一个真实时间戳（>= 1e9）", mt >= 1000000000ull, static_cast<i64>(mt));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1074,6 +1094,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_openat_notdir();
     check_unlinkat_removedir();
     check_emfile_shape();
+    check_archive_mtime();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);

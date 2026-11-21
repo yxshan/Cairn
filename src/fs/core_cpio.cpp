@@ -19,6 +19,14 @@
  * @see ADR-0019
  */
 
+//  归档条目在 cpio 头里写下的 mtime。默认给一个固定值而不是 0：
+//  ① 可复现构建（同一份源码两次构建的 initramfs 逐字节相同）；
+//  ② 判据才能写"非零且像真实时间戳"。Makefile 会用 ARCHIVE_MTIME 覆盖它，
+//  但 L1 门禁那套旗标不带 -D，所以这里必须有默认值，否则纯核心单独编译就断。
+#ifndef DSH_ARCHIVE_MTIME
+#define DSH_ARCHIVE_MTIME 1600000000u
+#endif
+
 namespace kernel::fs {
 
 namespace {
@@ -53,6 +61,10 @@ namespace {
     return off <= s.size() && n <= s.size() && (off + n) <= s.size();
 }
 
+//  字段偏移：magic 6 字节，之后 13 个 8 位十六进制字段：
+// ino=6  mode=14  mtime=46  filesize=54  …  namesize=94  check=102
+// （初版把 namesize 写成 14 + 11*8 = 102 —— 那是 check，差一个字段。）
+// 注释放在函数【外】是因为函数体里每一行都计入规模的棘轮。
 constexpr lib::Result<Cpio_entry, Fs_err>
 parse_impl(lib::Span<const lib::u8> img, lib::u64 off) noexcept
 {
@@ -66,11 +78,9 @@ parse_impl(lib::Span<const lib::u8> img, lib::u64 off) noexcept
     }
 
     Cpio_entry e{};
-    lib::u64 mode = 0, filesize = 0, namesize = 0;
-    //  字段偏移：magic 6 字节，之后 13 个 8 位十六进制字段。
-    // ino=6  mode=14  …  filesize=54  …  namesize=94  check=102
-    // （初版把 namesize 写成 14 + 11*8 = 102 —— 那是 check，差一个字段。）
-    if (!read_hex8(img, off + 14, mode) ||
+    lib::u64 mode = 0, mtime = 0, filesize = 0, namesize = 0;
+    if (!read_hex8(img, off + 14 + 4 * 8, mtime) ||
+        !read_hex8(img, off + 14, mode) ||
         !read_hex8(img, off + 14 + 5 * 8, filesize) ||
         !read_hex8(img, off + 14 + 10 * 8, namesize)) {
         return lib::Result<Cpio_entry, Fs_err>{ lib::unexpected(Fs_err::Bad_magic) };
@@ -107,6 +117,7 @@ parse_impl(lib::Span<const lib::u8> img, lib::u64 off) noexcept
                           img[e.name_offset + 3] == 'I' && img[e.name_offset + 4] == 'L' &&
                           img[e.name_offset + 5] == 'E' && img[e.name_offset + 6] == 'R');
     e.next_offset = trailer ? 0 : next;
+    e.mtime = static_cast<lib::u32>(mtime);
     return lib::Result<Cpio_entry, Fs_err>{ e };
 }
 
@@ -174,7 +185,7 @@ constexpr void put_header(Arc& a, lib::u64 ino, lib::u64 mode, lib::u64 size,
     put_hex8(a, 0);                 // uid
     put_hex8(a, 0);                 // gid
     put_hex8(a, 1);                 // nlink
-    put_hex8(a, 0);                 // mtime
+    put_hex8(a, DSH_ARCHIVE_MTIME);  // mtime：固定值（可复现构建），见 Makefile 的 ARCHIVE_MTIME
     put_hex8(a, size);
     put_hex8(a, 0); put_hex8(a, 0); // devmajor, devminor
     put_hex8(a, 0); put_hex8(a, 0); // rdevmajor, rdevminor
