@@ -434,7 +434,7 @@ test-l2: $(BIN) $(DISK)
 	grep -q 't22: T22-OK-RENAMEAT2' $(BUILD)/run.log \
 	  || { echo "  ✗ t22: renameat2 的语义/errno 不对"; ok=0; }; \
 	grep -q 't22: T22-OK-UNLINKAT' $(BUILD)/run.log \
-	  || { echo "  ✗ t22: unlinkat 的语义/errno 不对（EISDIR/EROFS/EINVAL）"; ok=0; }; \
+	  || { echo "  ✗ t22: unlinkat 的语义/errno 不对（EISDIR/EROFS/ENOENT）"; ok=0; }; \
 	grep -q 't22: T22-OK-MPROTECT' $(BUILD)/run.log \
 	  || { echo "  ✗ t22: mprotect 没有真的改页权限（子进程写只读页没被 SIGSEGV 打死）"; ok=0; }; \
 	grep -q 'T22-OK-FOR-c' $(BUILD)/run.log \

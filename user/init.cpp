@@ -388,7 +388,10 @@ extern "C" void v14c_tests() noexcept
         usr::write_str(" AT_REMOVEDIR=");
         usr::write_num(static_cast<u64>(u4));
         usr::write_str("\n");
-        usr::write_str((u1 == 0 && gone == -2 && u2 == -2 && u3 == -30 && u4 == -22)
+        /* u4：`/f10` 此时已经不存在，而 `AT_REMOVEDIR` 现在走 rmdir 语义，
+         * 所以不存在回 `-ENOENT(-2)`，不再是一律 `-EINVAL(-22)`
+         * （参见 docs/v1/verify/V14.md 第五节第 2 条的修订）。 */
+        usr::write_str((u1 == 0 && gone == -2 && u2 == -2 && u3 == -30 && u4 == -2)
                        ? "t22: T22-OK-UNLINKAT\n" : "t22: MISS unlinkat\n");
     }
 

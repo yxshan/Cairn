@@ -623,19 +623,50 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     return 0;
 }
 
+/* `unlinkat` 的 rmdir 分支（`AT_REMOVEDIR`）。抽出来是为了让 `do_unlinkat` 回到 40 行以内（参见 S4.7 的规模规则），
+ * 判断顺序与 errno 与内联时一字不差：不存在 ENOENT、非目录 ENOTDIR、根 EBUSY、归档 EROFS、
+ * 缺 Dir::Unlink EACCES、非空 ENOTEMPTY。顺序要点是先分"不存在"再分"不是目录"（Linux 如此）。 */
+[[nodiscard, gnu::noinline]] lib::i64 unlinkat_rmdir(const Path_res& pr) noexcept
+{
+    const bool is_dir_now = (str_eq(pr.full, "/") || fs::is_dir(pr.full));
+    const bool exists_now = is_dir_now || fs::overlay_open(pr.full).has_value()
+                            || fs::archive_has(pr.full);
+    if (!exists_now) { return -2; }                                           // -ENOENT
+    if (!is_dir_now) { return -20; }                                          // -ENOTDIR
+    if (str_eq(pr.full, "/")) { return -16; }                                 // -EBUSY（根不可删）
+    if (fs::archive_has(pr.full)) {
+        lib::kprintf("[m0] unlinkat: %s 在只读归档里 ⇒ -EROFS(-30)\n", pr.full);
+        return -30;                                                           // -EROFS
+    }
+    if (!pr.unlink) {
+        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink ⇒ -EACCES(-13)\n", pr.full);
+        return -13;
+    }
+    const auto del = fs::overlay_unlink(pr.full);
+    if (!del.has_value()) { return -39; }                                     // -ENOTEMPTY
+    return 0;
+}
+
 [[nodiscard, gnu::noinline]] lib::i64 do_unlinkat(lib::u64 dirfd, lib::u64 uptr, lib::u64 flags) noexcept
 {
     char rel[fs::Cpio_max_name]{};
     if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }
-    if (flags != 0) {
-        lib::kprintf("[m0] unlinkat: flags=0x%x 未支持（AT_REMOVEDIR=0x200）⇒ -EINVAL(-22)\n",
+    /* `AT_REMOVEDIR` 走 rmdir 语义；其余 flag 仍然不支持（保留原来的 EINVAL）。
+     * 这两个方向不能混：`unlink` 一个目录是 EISDIR，`rmdir` 一个非目录是 ENOTDIR。
+     * 混起来 busybox 的 `rmdir` / `rm` 会拿到误导性的 errno（参见 V14 验收记录第五节第 2 条的修订）。 */
+    constexpr lib::u64 kAt_removedir = 0x200;
+    if (flags != 0 && flags != kAt_removedir) {
+        lib::kprintf("[m0] unlinkat: flags=0x%x 不支持 ⇒ -EINVAL(-22)\n",
                      static_cast<unsigned long>(flags));
         return -22;
     }
     Path_res pr{};
     if (!resolve_path(proc::current(), dirfd, rel, pr)) { return pr.err; }
 
-    if (str_eq(pr.full, "/") || fs::is_dir(pr.full)) { return -21; }          // -EISDIR
+    const bool is_dir_now = (str_eq(pr.full, "/") || fs::is_dir(pr.full));
+    if (flags == kAt_removedir) { return unlinkat_rmdir(pr); }
+
+    if (is_dir_now) { return -21; }                                           // -EISDIR
     const auto ov = fs::overlay_open(pr.full);
     if (!ov.has_value()) {
         /* 归档条目删不掉：它在内核镜像里，改它就是改代码段。 */

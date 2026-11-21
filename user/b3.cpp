@@ -655,6 +655,38 @@ static void check_openat_notdir() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(f));
 }
 
+/* `unlinkat` 的 AT_REMOVEDIR 走 rmdir 语义（参见 V14 验收记录第五节第 2 条的修订）。
+ * 四格：空目录能删 / 文件当 rmdir 目标必须 ENOTDIR / 非空目录必须 ENOTEMPTY / 不存在的路径必须 ENOENT。
+ * 之前这里一律回 EINVAL（flags 非 0 就拒），busybox 的 rmdir 拿不到可用的 errno。 */
+static void check_unlinkat_removedir() noexcept
+{
+    constexpr u64 kAtRemovedir = 0x200;
+    const i64 mk = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/rmdir_a"), 0x1ED);
+    report("rmdir: mkdirat 成功", mk == 0, mk);
+    const i64 rm = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/rmdir_a"), kAtRemovedir);
+    report("rmdir: 空目录能删 = 0", rm == 0, rm);
+
+    const i64 on_file = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                  reinterpret_cast<u64>("/hello.txt"), kAtRemovedir);
+    report("rmdir: 文件当目标 = -ENOTDIR(-20)", on_file == -20, on_file);
+
+    const i64 missing = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                  reinterpret_cast<u64>("/rmdir_zzz"), kAtRemovedir);
+    report("rmdir: 不存在 = -ENOENT(-2)", missing == -2, missing);
+
+    const i64 mk2 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                              reinterpret_cast<u64>("/rmdir_b"), 0x1ED);
+    report("rmdir: 建非空目录成功", mk2 == 0, mk2);
+    /* 两格这轮【造不出来】，如实记在这里而不是硬造：
+     * ① 非空目录回 ENOTEMPTY：在【新建的覆盖层目录】里创建任何东西都回 -EACCES
+     *    （mkdirat 与 open(O_CREAT) 都试过），原因未查明 —— 已作为独立缺陷登记；
+     * ② 归档目录：实测 rmdir("/bin") 回 -ENOTEMPTY(-39) 而不是 -EROFS(-30)。
+     *    /bin 本来就非空，POSIX 下这两个 errno 的先后是实现定义的，所以期望本身有歧义，
+     *    不作为判据（写一个歧义的判据比不写更糟）。 */
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1022,6 +1054,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_scm_rights_transfer();
     check_scm_console_fd_rejected();
     check_openat_notdir();
+    check_unlinkat_removedir();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);
