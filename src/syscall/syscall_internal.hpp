@@ -267,6 +267,96 @@ struct Wait4_opts { lib::i64 err; proc::Pid target; bool nohang; };
 
 /* proc 组的入口前向声明：`exec_into` 的定义里调用 `push_arg_block`，而后者定义在后面
  * 因此必须先声明，否则头文件内顺序出错（mover 的已知边界）。签名从定义处原样抄，不要手写。 */
+/* 「跑起来一张新地址空间」需要带出来的东西：空间本身、入口、用户栈顶，
+ * 以及 auxv 需要的四个装载器输出。 */
+struct Exec_space {
+    vm::Address_space as{};
+    lib::u64 entry     = 0;
+    lib::u64 stack_top = 0;
+    lib::u64 phdr      = 0;
+    lib::u64 phent     = 0;
+    lib::u64 phnum     = 0;
+};
+
+/* execve 第一阶段：建一张全新的用户地址空间，把镜像、用户栈、信号蹦床页都装进去。
+ * 任何一步失败都自己回收半装的地址空间 —— 不回收就是每次失败的 execve 泄漏一整张空间。 */
+[[nodiscard]] inline lib::Optional<Exec_space> exec_build_space(lib::Span<const lib::u8> img) noexcept
+{
+    auto fresh = vm::create_user_address_space();
+    if (!fresh.has_value()) { return lib::Optional<Exec_space>{}; }
+
+    const auto loaded = vm::load_elf(fresh.value(), img);
+    if (!loaded.has_value()) {
+        // 失败时明确报出原因：静默 `return false` 只让 `execve` 回 -ENOEXEC，
+        // 从用户侧根本看不出是"镜像末端压到了用户栈窗口"还是别的。
+        // 同时把这份半装好的地址空间还回去 —— 不还就是每次失败泄漏一整张地址空间。
+        lib::kprintf("[m0] execve: ELF 装载失败 err=%u（镜像末端必须 <= USER_STACK_BASE=0x%x）\n",
+                     static_cast<unsigned long>(static_cast<unsigned>(loaded.error())),
+                     static_cast<unsigned long>(vm::USER_STACK_BASE));
+        proc::free_user_pages(fresh.value());
+        return lib::Optional<Exec_space>{};
+    }
+
+    const auto stop = vm::map_user_stack(fresh.value());
+    if (!stop.has_value()) {
+        lib::kprintf("[m0] execve: 用户栈映射失败 err=%u\n",
+                     static_cast<unsigned long>(static_cast<unsigned>(stop.error())));
+        proc::free_user_pages(fresh.value());
+        return lib::Optional<Exec_space>{};
+    }
+
+    // 信号返回蹦床页：新地址空间必须重新映射它（旧空间上的那张映射随它一起被回收）。
+    // 不映射的话，信号处理器返回时 `ra` 会指向未映射的地址，取指就页错误，进程被打死。
+    // 这一点在选择"用内核蹦床"时就已经定死（musl 的内核信号结构里没有 `sa_restorer`）。
+    {
+        const auto tr = vm::map_signal_trampoline(fresh.value());
+        if (!tr.has_value()) {
+            lib::kprintf("[m0] execve: 蹦床页映射失败 err=%u\n",
+                         static_cast<unsigned long>(static_cast<unsigned>(tr.error())));
+            proc::free_user_pages(fresh.value());
+            return lib::Optional<Exec_space>{};
+        }
+    }
+    return lib::Optional<Exec_space>{ Exec_space{ fresh.value(), loaded.value().entry, stop.value(),
+                                                  loaded.value().phdr, loaded.value().phent,
+                                                  loaded.value().phnum } };
+}
+
+/* execve 第二阶段：内核栈水位自检，然后切 satp 并回收旧地址空间。
+ * 顺序是先切 satp、再回收旧空间，两步之间不能有别的动作 —— 否则会留下
+ * "satp 仍指向已归还的帧"的窗口。 */
+[[nodiscard]] inline bool exec_switch_space(proc::Pid me, const proc::Snapshot& snap,
+                                            const Exec_space& built) noexcept
+{
+    // 内核栈水位自检 —— trap 栈够用这件事的守门人。
+    // `execve` 是内核里最深的一条调用链：到这里为止已经压了
+    // `arch_trap_entry` 的 544 B 帧 + `arch_dispatch_trap` 16 B +
+    // `on_user_ecall` 约 2976 B + 本函数的帧 —— 而 trap 栈只有 `Trap_stack_pages` 页。
+    // 这不是"探测症状"，而是把"trap 栈够用"变成每次 execve 都检查的不变式：
+    // 真不够时立刻死在这里，而不是悄悄地改写下面那一帧（可能是页表）。
+    // 判据写成 `+ sizeof(arch::Trap_frame)` 而不是写死字节数，是为了让帧再变大时
+    // 这个账自动跟着走 —— 帧从 272 改成 544 字节就是一次实例。
+    // @see ADR-0020
+    KASSERT(arch::read_sp() >= snap.frame_va + sizeof(arch::Trap_frame)
+                                  - proc::Trap_stack_pages * vm::PAGE_SIZE);
+
+    // 顺序必须先切 `satp`，再回收旧地址空间，两步之间不能有别的动作。
+    // `free_user_pages` 连旧空间的根表一起还回帧池（不还的话每个进程永久泄漏
+    // 3 张页表帧，帧池前沿被抬高，下一个 clone 的 trap 栈地址就会漂移），
+    // 因此不能留下"`satp` 仍指向已归还的帧"这种窗口 —— 哪怕期间恰好不分配内存。
+    auto old_as = snap.as;
+
+    auto s = snap;
+    s.as = built.as;
+    s.entry = built.entry;
+    s.stack_top = built.stack_top;
+    proc::update(me, s);
+
+    vm::install_user_space(built.as);     // 切 satp（内核半张是克隆来的）
+    proc::free_user_pages(old_as);             // 旧空间（含它的根表）此刻已不在 satp 上
+    return true;
+}
+
 [[nodiscard]] inline bool exec_into(lib::Span<const lib::u8> img, arch::Trap_frame& f,
                              const Arg_list& args, const Arg_list& envs) noexcept;
 [[nodiscard]] inline bool push_arg_block(lib::u64 stack_top, const Arg_list& args, const Arg_list& envs,
@@ -283,70 +373,11 @@ struct Wait4_opts { lib::i64 err; proc::Pid target; bool nohang; };
     auto snap = proc::get(me);                 // 非 const：free_user_pages 要改页表
     if (!snap.has_value()) { return false; }
 
-    auto fresh = vm::create_user_address_space();
-    if (!fresh.has_value()) { return false; }
+    const auto built = exec_build_space(img);
+    if (!built.has_value()) { return false; }
+    if (!exec_switch_space(me, snap.value(), built.value())) { return false; }
 
-    const auto loaded = vm::load_elf(fresh.value(), img);
-    if (!loaded.has_value()) {
-        // 失败时明确报出原因：静默 `return false` 只让 `execve` 回 -ENOEXEC，
-        // 从用户侧根本看不出是"镜像末端压到了用户栈窗口"还是别的。
-        // 同时把这份半装好的地址空间还回去 —— 不还就是每次失败泄漏一整张地址空间。
-        lib::kprintf("[m0] execve: ELF 装载失败 err=%u（镜像末端必须 <= USER_STACK_BASE=0x%x）\n",
-                     static_cast<unsigned long>(static_cast<unsigned>(loaded.error())),
-                     static_cast<unsigned long>(vm::USER_STACK_BASE));
-        proc::free_user_pages(fresh.value());
-        return false;
-    }
-
-    const auto stop = vm::map_user_stack(fresh.value());
-    if (!stop.has_value()) {
-        lib::kprintf("[m0] execve: 用户栈映射失败 err=%u\n",
-                     static_cast<unsigned long>(static_cast<unsigned>(stop.error())));
-        proc::free_user_pages(fresh.value());
-        return false;
-    }
-
-    // 信号返回蹦床页：新地址空间必须重新映射它（旧空间上的那张映射随它一起被回收）。
-    // 不映射的话，信号处理器返回时 `ra` 会指向未映射的地址，取指就页错误，进程被打死。
-    // 这一点在选择"用内核蹦床"时就已经定死（musl 的内核信号结构里没有 `sa_restorer`）。
-    {
-        const auto tr = vm::map_signal_trampoline(fresh.value());
-        if (!tr.has_value()) {
-            lib::kprintf("[m0] execve: 蹦床页映射失败 err=%u\n",
-                         static_cast<unsigned long>(static_cast<unsigned>(tr.error())));
-            proc::free_user_pages(fresh.value());
-            return false;
-        }
-    }
-
-    // 内核栈水位自检 —— trap 栈够用这件事的守门人。
-    // `execve` 是内核里最深的一条调用链：到这里为止已经压了
-    // `arch_trap_entry` 的 544 B 帧 + `arch_dispatch_trap` 16 B +
-    // `on_user_ecall` 约 2976 B + 本函数的帧 —— 而 trap 栈只有 `Trap_stack_pages` 页。
-    // 这不是"探测症状"，而是把"trap 栈够用"变成每次 execve 都检查的不变式：
-    // 真不够时立刻死在这里，而不是悄悄地改写下面那一帧（可能是页表）。
-    // 判据写成 `+ sizeof(arch::Trap_frame)` 而不是写死字节数，是为了让帧再变大时
-    // 这个账自动跟着走 —— 帧从 272 改成 544 字节就是一次实例。
-    // @see ADR-0020
-    KASSERT(arch::read_sp() >= snap.value().frame_va + sizeof(arch::Trap_frame)
-                                  - proc::Trap_stack_pages * vm::PAGE_SIZE);
-
-    // 顺序必须先切 `satp`，再回收旧地址空间，两步之间不能有别的动作。
-    // `free_user_pages` 连旧空间的根表一起还回帧池（不还的话每个进程永久泄漏
-    // 3 张页表帧，帧池前沿被抬高，下一个 clone 的 trap 栈地址就会漂移），
-    // 因此不能留下"`satp` 仍指向已归还的帧"这种窗口 —— 哪怕期间恰好不分配内存。
-    auto old_as = snap.value().as;
-
-    auto s = snap.value();
-    s.as = fresh.value();
-    s.entry = loaded.value().entry;
-    s.stack_top = stop.value();
-    proc::update(me, s);
-
-    vm::install_user_space(fresh.value());     // 切 satp（内核半张是克隆来的）
-    proc::free_user_pages(old_as);             // 旧空间（含它的根表）此刻已不在 satp 上
-
-    f.sepc = loaded.value().entry;
+    f.sepc = built.value().entry;
 
     // POSIX 与浮点上下文那条 ADR 都要求：`execve` 必须重置浮点环境（不复位就是脏状态）。
     // 整份 `Trap_frame`（含 f0–f31 与 fcsr）就是"进程上下文"，`sret` 会把它们恢复出去，
@@ -359,14 +390,14 @@ struct Wait4_opts { lib::i64 err; proc::Pid target; bool nohang; };
     // auxv 的来源就是这一次 `load_elf` 的结果（`AT_PHDR`/`PHNUM`/`PHENT`/`ENTRY`
     // 都由装载器给出）；`AT_RANDOM` 与 `AT_EXECFN` 由 `push_arg_block` 补。
     vm::Auxv_inputs aux_in{};
-    aux_in.phdr  = loaded.value().phdr;
-    aux_in.phent = loaded.value().phent;
-    aux_in.phnum = loaded.value().phnum;
-    aux_in.entry = loaded.value().entry;
+    aux_in.phdr  = built.value().phdr;
+    aux_in.phent = built.value().phent;
+    aux_in.phnum = built.value().phnum;
+    aux_in.entry = built.value().entry;
 
     // 真的摆 argv/envp + auxv —— 旧实现这里写死 `argc = 0`，于是 exec 出来的程序
     // 一个参数都收不到（`argv[0]` 乱码那条门禁就是靠这一步才成立的）。
-    if (!push_arg_block(stop.value(), args, envs, aux_in, f)) { return false; }
+    if (!push_arg_block(built.value().stack_top, args, envs, aux_in, f)) { return false; }
 
     return true;
 }
