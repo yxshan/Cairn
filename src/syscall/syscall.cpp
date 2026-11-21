@@ -441,7 +441,6 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     /* ---- 1. 从哪里开始解析 ---- */
     char base_dir[fs::Cpio_max_name]{};
     lib::Slot_id dir_cap{};
-    bool base_derived = false;
     if (dirfd == static_cast<lib::u64>(-100) || rel[0] == '/') {          // AT_FDCWD 或绝对路径
         base_dir[0] = '/'; base_dir[1] = 0;
         if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
@@ -455,7 +454,6 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
                 lib::usize k = 0;
                 while (c[k] != 0 && k + 1 < sizeof(base_dir)) { base_dir[k] = c[k]; ++k; }
                 base_dir[k] = 0;
-                base_derived = true;
             }
         }
     } else {
@@ -478,28 +476,17 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
         return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), 0);
     };
-    const bool same_dir    = str_eq(out.parent, base_dir);
-    const bool parent_root = str_eq(out.parent, "/");
-    lib::Slot_id parent_cap = dir_cap;
-    bool derived = base_derived;
-    // 父目录与起点不同，说明路径跨了一层。跨层之后只剩派生能力（`Lookup`+`Read`），
-    // 所以下面那些需要写权利的动作一律被否掉 —— 这就是"读子目录里的文件可以、
-    // 在子目录里创建或改写不可以"的落点。唯一的例外是"父目录是根、起点也没走偏"：
-    // 那时父目录就是根能力本身，权利照原样。
-    if (!same_dir) {
-        if (parent_root && snap.has_value() && !base_derived) {
-            parent_cap = snap.value().root_dir_cap;
-        } else {
-            derived = true;
-        }
-    }
-    out.parent_cap = parent_cap;
-    out.lookup = may_on(parent_cap, fs::Dir_obj::R::Lookup);
-    out.write  = !derived && may_on(parent_cap, fs::Dir_obj::R::Write);
-    out.create = !derived && may_on(parent_cap, fs::Dir_obj::R::Create);
-    out.unlink = !derived && may_on(parent_cap, fs::Dir_obj::R::Unlink);
-    out.rn_src = !derived && may_on(parent_cap, fs::Dir_obj::R::RenameSource);
-    out.rn_tgt = !derived && may_on(parent_cap, fs::Dir_obj::R::RenameTarget);
+    /* 权威始终来自起点能力（根能力或 dirfd 的能力），路径走了几层不改变它。
+     * 以前这里按"路径是否跨层"把五项写权利一律清零，结果是只有根目录可写 ——
+     * 那是把实现细节（解析走了几层）冒充成了授权策略（参见 ADR-0027）。
+     * 上界仍是起点能力：它没有的权利，这里一样判不出来。 */
+    out.parent_cap = dir_cap;
+    out.lookup = may_on(dir_cap, fs::Dir_obj::R::Lookup);
+    out.write  = may_on(dir_cap, fs::Dir_obj::R::Write);
+    out.create = may_on(dir_cap, fs::Dir_obj::R::Create);
+    out.unlink = may_on(dir_cap, fs::Dir_obj::R::Unlink);
+    out.rn_src = may_on(dir_cap, fs::Dir_obj::R::RenameSource);
+    out.rn_tgt = may_on(dir_cap, fs::Dir_obj::R::RenameTarget);
     return true;
 }
 
@@ -611,6 +598,12 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         return -17;
     }
     if (!pr.create) { return -13; }                                          // -EACCES
+    // 归档目录里不能新增名字（理由同 openat_create，参见 ADR-0027 的不变式 3）。
+    if (!str_eq(pr.parent, "/")
+        && !fs::overlay_lookup(pr.parent, nullptr)
+        && (fs::is_dir(pr.parent) || fs::archive_has(pr.parent))) {
+        return -30;                                                          // -EROFS
+    }
     const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
     const auto made = fs::overlay_mkdir(pr.full, static_cast<lib::u32>(mode), now);
     if (!made.has_value()) {

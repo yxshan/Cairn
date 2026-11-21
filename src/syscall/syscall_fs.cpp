@@ -124,27 +124,13 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
         return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), 0);
     };
-    //  路径每走一层就要那一层的能力。起点那份是调用者的（根能力或 dirfd 的能力）；
-    // 一旦跨进子目录，能拿到的只是派生出来的目录能力，按派生基线它只有
-    // `Lookup` 与 `Read` —— 于是"读子目录里的文件"可以，"在子目录里创建或改写"
-    // 不可以。这条正好是"未持 `Dir::Write` 时写既有文件回 EACCES"的落点。
-    const auto snap = proc::get(me);
-    const bool same_dir    = str_eq(parent, w.base_dir);
-    const bool parent_root = str_eq(parent, "/");
-    lib::Slot_id parent_cap = w.dir_cap;
-    bool derived = w.base_derived;
-    if (!same_dir) {
-        if (parent_root && snap.has_value() && !w.base_derived) {
-            parent_cap = snap.value().root_dir_cap;
-        } else {
-            derived = true;
-        }
-    }
-    p.parent_cap = parent_cap;
-    p.derived    = derived;
-    p.p_lookup   = may_on(parent_cap, fs::Dir_obj::R::Lookup);
-    p.p_write    = !derived && may_on(parent_cap, fs::Dir_obj::R::Write);
-    p.p_create   = !derived && may_on(parent_cap, fs::Dir_obj::R::Create);
+    /* 同 resolve_path：权威来自起点能力，不按路径深浅清零（参见 ADR-0027）。
+     * 上界仍是调用者持有的那份 —— 它没有 Write/Create 时下面照样判否。 */
+    p.parent_cap = w.dir_cap;
+    p.derived    = false;
+    p.p_lookup   = may_on(w.dir_cap, fs::Dir_obj::R::Lookup);
+    p.p_write    = may_on(w.dir_cap, fs::Dir_obj::R::Write);
+    p.p_create   = may_on(w.dir_cap, fs::Dir_obj::R::Create);
     return p;
 }
 
@@ -179,13 +165,25 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
                                                   const Openat_req& req) noexcept
 {
     if (req.wr || req.want_trunc) { return -21; }                         // -EISDIR
-    //  目录 fd 拿到的是派生的目录能力：派生基线只给 `Lookup` 与 `Read`，
-    // 于是拿这个 fd 去创建或改写子项会被拒 —— 那正是模型在工作。
+    /* 目录 fd 的权利 = 派生上限 ∩ 源能力的权利（参见 ADR-0027 决策二）：
+     * 源能力带 Lookup+Write+Create 时，派生出来的目录能力是可写的；否则只剩读。
+     * 且【不随 open 的访问模式收窄】（参见同 ADR 决策三）：POSIX 下只读 dirfd
+     * 仍可 mkdirat/unlinkat，判的是目录本身的写权限。 */
+    auto& sp = proc::space_of(me);
+    const auto src = sp.mask_of(w.dir_cap);
     lib::u64 did = 0;
     if (!dir_id_of(w.full, &did)) { return -2; }
-    const lib::u64 fd = install_fd<fs::Dir_obj, fs::Dir_lookup_read>(
+    const lib::u64 fd = install_fd<fs::Dir_obj, fs::Dir_obj::full()>(
         me, proc::Fd_kind_dir, did, req.o_cloexec, 0, false);
     if (fd == 0) { return -24; }                                          // -EMFILE
+    if (src.has_value()) {
+        const auto nd = proc::fd_get(me, fd);
+        if (nd.has_value()) {
+            const auto rights  = static_cast<lib::u16>(src.value() & 0xFFFFu);
+            const auto generic = static_cast<lib::u8>((src.value() >> 16) & 0xFFu);
+            (void)sp.narrow(nd.value().cap, rights, generic);
+        }
+    }
     return static_cast<lib::i64>(fd);
 }
 
@@ -237,6 +235,18 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
 {
     if (!req.want_creat) { return -2; }                                   // -ENOENT
     if (!p.p_create) { return -13; }                                      // -EACCES
+    /* 父目录若只存在于归档（只读下层），就不能在它里面新增名字 —— 那会在覆盖层里
+     * 造一个同名影子，把归档里的系统文件顶掉。以前这条被"跨层即只读"顺带挡住，
+     * 拆掉那条之后必须在这里明写（参见 ADR-0027 的不变式 3）。 */
+    {
+        char pdir[fs::Cpio_max_name]{}, pbase[fs::Cpio_max_name]{};
+        if (path_split(w.full, pdir, sizeof(pdir), pbase, sizeof(pbase))
+            && !str_eq(pdir, "/")            // 根是覆盖层的挂载点，本身可写
+            && !fs::overlay_lookup(pdir, nullptr)
+            && (fs::is_dir(pdir) || fs::archive_has(pdir))) {
+            return -30;                                                   // -EROFS
+        }
+    }
     const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
     const auto made = fs::overlay_create(w.full, static_cast<lib::u32>(mode), now);
     if (!made.has_value()) {

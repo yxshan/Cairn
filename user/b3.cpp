@@ -275,7 +275,8 @@ static void check_open_access_mode() noexcept
     //    "存储只读"那道边界之前（次序见 ADR-0026；/bin 是派生目录，没有 Write）（参见 ADR-0026）。
     const i64 tr = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                              reinterpret_cast<u64>("/bin/echo"), 0x200 /*O_TRUNC*/, 0);
-    report("mode: O_TRUNC 无 Dir::Write 时 = -EACCES(-13)", tr == -13, tr);
+    //  深度不再冒充权威之后，权利这关过了，回答的是存储那道边界（参见 ADR-0027）。
+    report("mode: 归档里的 O_TRUNC = -EROFS(-30)", tr == -30, tr);
 }
 
 /* 管道端（Channel 能力）也要能被收窄 —— 只测文件不够。
@@ -737,6 +738,46 @@ static void check_archive_mtime() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
+/* 路径深浅不得冒充权威（参见 ADR-0027）：权威来自起点能力，不来自路径写法。
+ * 四格：路径形式能建 / 只读 dirfd 也能建 / 上界没有 Create 时仍拒 / 只读存储仍 -EROFS。 */
+static void check_write_beyond_root() noexcept
+{
+    const i64 mk = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/zzz"), 0o755);
+    report("deep: mkdirat(/zzz) = 0", mk == 0, mk);
+
+    const i64 f1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/zzz/f"), 0x40 | 0x1, 0);
+    report("deep: 子目录里建文件 >= 3", f1 >= 3, f1);
+    if (f1 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(f1)); }
+
+    const i64 dfd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                              reinterpret_cast<u64>("/zzz"), 0x10000, 0);
+    report("deep: 打开子目录拿 dirfd >= 3", dfd >= 3, dfd);
+    if (dfd < 3) { return; }
+
+    const i64 mk2 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(dfd),
+                              reinterpret_cast<u64>("sub"), 0o755);
+    report("deep: 只读 dirfd 仍可 mkdirat = 0", mk2 == 0, mk2);
+
+    const i64 m = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(dfd));
+    const u64 keep = (static_cast<u64>(m) & kGenericMask) | 0x03u;      // Lookup|Read，通用位保留
+    const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(dfd), keep);
+    report("deep: 收窄到 Lookup|Read = 0", r == 0, r);
+
+    const i64 bad = usr::sys4(usr::Nr_openat, static_cast<u64>(dfd),
+                              reinterpret_cast<u64>("g"), 0x40 | 0x1, 0);
+    report("deep: 上界没有 Create 时建文件 = -EACCES", bad == -13, bad);
+    const i64 bad2 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(dfd),
+                               reinterpret_cast<u64>("sub2"), 0o755);
+    report("deep: 上界没有 Create 时 mkdirat = -EACCES", bad2 == -13, bad2);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(dfd));
+
+    const i64 ro = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/bin/zzz"), 0x40 | 0x1, 0);
+    report("deep: 归档里创建 = -EROFS(-30)", ro == -30, ro);
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -951,13 +992,14 @@ extern "C" void _start(long argc, char** argv) noexcept
         }
         const i64 w4 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/bin/echo"), 1 /*O_WRONLY*/, 0);
-        // 两道边界要分清：`/bin` 不在起点目录里，走到它只能拿到派生的目录能力，
-// 那里面没有 `Write`，所以先撞权利（-EACCES）；只读存储那道边界由上面 w1 承担
-// （`/hello.txt` 在起点目录里、持有 `Write`，于是撞的是 -EROFS）。
-        report("子目录里的文件先撞权利（/bin/echo, O_WRONLY 回 -EACCES）", w4 == -13, w4);
+        // 深度不再冒充权威（参见 ADR-0027）：权利这关由起点能力判定，过了之后
+        // 由存储回答 —— 归档里的既有文件写不进去，回 -EROFS。
+        report("归档里的既有文件 O_WRONLY = -EROFS(-30)", w4 == -30, w4);
         const i64 w5 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/bin/nf"), 0x40 | 1, 0o644);
-        report("没有该目录的 Create 时新建回 -EACCES（/bin/nf）", w5 == -13, w5);
+        // "没有 Create 回 -EACCES"这一格由 check_write_beyond_root 的收窄 dirfd 承担；
+        // 这里守的是另一条：归档目录里不能新增名字（明写在 openat_create 里）。
+        report("归档目录里新建 = -EROFS(-30)", w5 == -30, w5);
         const i64 w3 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/hello.txt"), 0x200 /*O_TRUNC*/, 0);
         report("openat(O_TRUNC) == -EROFS", w3 == -30, w3);
@@ -1107,6 +1149,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_unlinkat_removedir();
     check_emfile_shape();
     check_archive_mtime();
+    check_write_beyond_root();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);
