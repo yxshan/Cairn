@@ -269,6 +269,51 @@ static void check_cap_rights_dir() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
+/* 只读能力必须真的能读 —— 这是一条【正】对照。
+ * 反例只有在"用只读能力读成功"时才暴露：现有判据只测"收窄到 0 之后必须失败"，
+ * 那条把 Read 检查写成 Write 也照样过（变异矩阵实测：无判据变红）。
+ * （参见 ADR-0024 与 docs/v1/交接-V14进度.md 的变异矩阵一节） */
+static void check_readonly_read() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    report("roread: openat(/hello.txt, O_RDONLY) 得到 fd", fd >= 3, fd);
+    if (fd < 3) { return; }
+
+    char b[8] = { 0 };
+    const i64 n = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                            reinterpret_cast<u64>(b), 1);
+    report("roread: 只读能力能读到 1 字节", n == 1, n);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+
+    // 负对照：另开一个 fd，只留 Seek（把 Read 收走），read 必须精确回 -9。
+    const i64 fd2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                              reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    if (fd2 < 3) { report("roread: 第二个 fd", false, fd2); return; }
+    const i64 m2 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(fd2));
+    const u64 keep_generic2 = static_cast<u64>(m2) & kGenericMask;
+    const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(fd2),
+                             keep_generic2 | 0x02u);          // 只留 Seek
+    report("roread: 只留 Seek = 0", r2 == 0, r2);
+    const i64 n2 = usr::sys3(usr::Nr_read, static_cast<u64>(fd2),
+                             reinterpret_cast<u64>(b), 1);
+    report("roread: 只留 Seek 时 read = -EBADF(-9)", n2 == -9, n2);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd2));
+
+    // 【真】只读能力的路径：父目录是派生出来的（只有 Lookup|Read）时，
+    // openat 授予的是 File_read_only。根目录下打开反而拿到 read_write
+    // （can_write 只看父目录的 Dir::Write，不看请求的访问模式）。
+    const i64 fd3 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                              reinterpret_cast<u64>("/bin/echo"), 0, 0);
+    report("roread: 子目录里的文件 openat 得到 fd", fd3 >= 3, fd3);
+    if (fd3 >= 3) {
+        const i64 n3 = usr::sys3(usr::Nr_read, static_cast<u64>(fd3),
+                                 reinterpret_cast<u64>(b), 1);
+        report("roread: 派生目录下的只读能力能读到 1 字节", n3 == 1, n3);
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd3));
+    }
+}
+
 /* 收窄到【0 权利】之后，每一个 fd 操作都必须失败 —— 否则收窄就是可以被绕过的。
  * read 是对照：它已被证明会查（收窄到只剩 Read 时 write 回 -EACCES）。 */
 static void check_cap_enforcement() noexcept
@@ -897,6 +942,7 @@ extern "C" void _start(long argc, char** argv) noexcept
 // 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
     check_cap_rights();
     check_cap_rights_channel();
+    check_readonly_read();
     check_cap_enforcement();
     check_recvmsg_rights();
     check_cap_rights_dir();
