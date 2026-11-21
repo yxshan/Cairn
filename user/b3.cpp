@@ -71,6 +71,14 @@ void report(const char* what, bool ok, i64 got) noexcept
 }
 // Iovec：`readv`/`writev` 的散列表项（base/len 各 8 字节，与内核收到的布局一致）。
 struct Iovec { u64 base; u64 len; };
+// Msghdr：`sendmsg`/`recvmsg` 的头（56 字节，与 init.cpp 的 fdpass 一致）。
+struct Msghdr {
+    u64 name; u32 namelen; u32 pad0;
+    u64 iov; u64 iovlen;
+    u64 control; u64 controllen;
+    u32 flags; u32 pad1;
+};
+static_assert(sizeof(Msghdr) == 56, "msghdr 必须 56 字节");
 
 // @brief 跑 `busybox sh -c <脚本>`，把它的 stdout 收进 `buf`；@return 读到的字节数（0 = 管道里没有东西）。
 // @pre   `cap` 要留出结尾 NUL 的位置（函数内部会写 `buf[n] = 0`）。
@@ -317,6 +325,61 @@ static void check_recvmsg_rights() noexcept
     report("recv: 0 权利后 recvmsg = -EBADF", rv == -9, rv);   // 必须 -9：-11 是"没数据"，不是"权利被拒"
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[0]));
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(p32[1]));
+}
+
+/* SCM_RIGHTS 的 Transfer 闸门（参见 ADR-0025）：把能力交给其他主体需要 Transfer。
+ * 三格：带 Transfer 能发 / 收窄掉 Transfer 必须回 -EPERM / 被拒之后源 fd 仍然可用。
+ * socketpair 的写端负责发；被发送的能力是管道读端（Channel 的默认通用位含 Transfer）。 */
+static void check_scm_rights_transfer() noexcept
+{
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) {
+        report("scm: socketpair 成功", false, -1);
+        return;
+    }
+    u32 pay[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pay), 0) != 0) {
+        report("scm: pipe2 成功", false, -1);
+        return;
+    }
+
+    u8 ctl[24] = { 0 };
+    u64* const p0 = reinterpret_cast<u64*>(ctl);
+    u32* const p1 = reinterpret_cast<u32*>(ctl);
+    p0[0] = 20;                       // cmsg_len
+    p1[2] = 1;                        // SOL_SOCKET
+    p1[3] = 1;                        // SCM_RIGHTS
+    p1[4] = pay[0];                   // 要交出去的那个 fd
+    char payload[4] = { 'o', 'k', 0, 0 };
+    Iovec iov{ reinterpret_cast<u64>(payload), 2 };
+    Msghdr mh{};
+    mh.iov = reinterpret_cast<u64>(&iov);
+    mh.iovlen = 1;
+    mh.control = reinterpret_cast<u64>(ctl);
+    mh.controllen = sizeof(ctl);
+
+    // 正对照：管道读端带 Transfer，应当发得出去。
+    const i64 ok = usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]),
+                             reinterpret_cast<u64>(&mh), 0);
+    report("scm: 带 Transfer 能发", ok >= 0, ok);
+
+    // 负对照：只清通用位（Transfer 被收窄掉），权利一位不动。
+    const i64 m0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(pay[0]));
+    const i64 nr = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(pay[0]),
+                             static_cast<u64>(m0) & kRightsMask);
+    report("scm: 收窄掉 Transfer = 0", nr == 0, nr);
+    const i64 denied = usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]),
+                                 reinterpret_cast<u64>(&mh), 0);
+    report("scm: 缺 Transfer 时 sendmsg = -EPERM(-1)", denied == -1, denied);
+
+    // 失败不得改状态：被拒之后那个 fd 必须仍然可用。
+    const i64 still = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(pay[0]));
+    report("scm: 被拒后源 fd 仍可用", still >= 0, still);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[1]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
 }
 
 /* 通用位收窄【不该】影响操作：把通用位清 0、权利全保留之后，
@@ -733,6 +796,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_cap_rights_dir();
     check_dir_read_right();
     check_generic_narrowing_keeps_ops();
+    check_scm_rights_transfer();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);

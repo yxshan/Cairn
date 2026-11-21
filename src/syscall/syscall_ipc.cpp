@@ -257,11 +257,23 @@ namespace kernel::syscall {
     if (c != 0) { return c; }
 
     const auto r = ipc::send_at(proc::space_of(me), d.value().cap, msg);
-    if (!r.has_value()) {
+    if (r.has_value()) { return static_cast<lib::i64>(msg.w0); }
+
+    /*
+     * 拒绝语义（参见 ADR-0025）：失败不能一律压成 -EAGAIN ——
+     * 那会让「这份能力本来就不许交出去」看起来像「队列满，稍后再试」，
+     * 用户态重试一万次结果也一样。这里按 ipc::Err 逐一映射。
+     *
+     * 拒绝之后源 fd 与源槽位必须原样：send_at 只在闸门通过【之后】才消耗源槽位，
+     * 而 sendmsg_one_fd 送出去的是 duplicate_slot 的副本，所以失败不动用户态那一份。
+     */
+    switch (r.error()) {
+    case ipc::Err::Would_block: return static_cast<lib::i64>(-11);   // -EAGAIN：重试有意义
+    case ipc::Err::No_transfer: return static_cast<lib::i64>(-1);    // -EPERM：能力层拒绝
+    case ipc::Err::Bad_handle:  return static_cast<lib::i64>(-9);    // -EBADF：这个 fd 不能发
+    case ipc::Err::No_such_cap: return static_cast<lib::i64>(-9);    // -EBADF：附带的能力不存在
     }
-    if (!r.has_value()) {
-    }
-    return static_cast<lib::i64>(r.has_value() ? msg.w0 : static_cast<u64>(-11));   // -EAGAIN
+    return static_cast<lib::i64>(-1);
 }
 
 

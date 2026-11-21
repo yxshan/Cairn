@@ -61,6 +61,7 @@
 | v2.14 | 2026-10-24 | 使用者选定方案 B：**L1 三段也走标签** —— `@resp`（负责）/ `@nonresp`（不负责）/ `@onfail`（失败由谁负责），标签表 11 → **14** 个。S4.9 不再用方括号标题，L1 三段成为**文件头的必填标签**；门禁新增"标签必须在固定集合内"（防 `@parm` 之类别字）|
 | v2.15 | 2026-10-24 | 复盘三次"实现通过→独立验证判 needs_revision"（t8/t12/t14），确认病因是**验收判据系统性偏窄**（只覆盖最显然的路径）。新增 **S6.8 验收判据的三条自检**：更深一层 / 失败路径不得改状态 / 对着真实调用方实际做的事 |
 | v2.16 | 2026-11-03 | 执行 ADR-0024：新增两个**本 OS 扩展** syscall `cap_rights_limit(1000)` / `cap_rights_get(1001)`（句柄的权利可按单调性收窄、可读回），编号表见 `docs/abi/extensions.tsv`（与 Linux 的生成表分开维护）；`S5.4` 补 fd 权利衰减的语义行。实测：b3 的 8 条判据在 QEMU 里全过（含"放大失败后掩码未变"与"dup 继承收窄后的掩码"）|
+| v2.17 | 2026-11-21 | 执行 ADR-0025：`SCM_RIGHTS` 的拒绝语义落地 —— `send_at` 的 `No_transfer` 不再被压成 `-EAGAIN`，改为 **`-EPERM`**（`Would_block` 仍是 `-EAGAIN`、`Bad_handle`/`No_such_cap` 改 `-EBADF`）；S3.7.1 补两个通用权利的**执行状态**（`Transfer` 已执行、`Duplicate` 设计上不执行）|
 | v2.10 | 2026-10-12 | 执行 ADR-0017/0018（**均为接口层裁决，不改条款语义**）：**S3.7.4** 补 `blk_flush` 的权利需求 = `Write`；**S3.1** 的 `syscall` 行补"引导编排"（不设 `boot` 模块）。其余七条接口形状裁决与六处命名统一属接口层，不写入标准 |
 | v2.9 | 2026-10-12 | 执行调研批次二（ADR-0014…0016）：**`Dir` 新增 `Write`**（派生基线，`Dir` 6→7、专属权利 25→26）；**模块表与门禁**（`user` 并入 `syscall`、`arch` 补用户内存访问、锁序表归 `cap`、新增 **S6.7 门禁归属**、禁 `reinterpret_cast`）；**编码约定七条**（新增 **F14** 值类型默认成员初始化器、`Frame` 引导默认值、失败语义、S4.3 推迟项、D.3 措辞限定、V9/V14 判据） |
 | v2.8 | 2026-10-12 | 执行调研批次一（ADR-0010…0013）：**C2** 三条途径正交；**S3.7.3** 无权利类型的退化 `Spec`；**S3.7.6 R1** `Cap<T,G,S>` 带默认值、第三参必须是值；**S3.7.4** 继承不要求 `Transfer`；**S5.2/S5.3** 重写（编号为主键、38 项、V13 补 `sendmsg`/`recvmsg`）；**S6.3** 补 C6 与「地址空间隔离」两行；**附录 D.2** 三处冲突落定；**附录 E.2/E.12** 重写 |
@@ -298,8 +299,8 @@ docs/verify/                          验收记录
 | **通用权利** | 描述"这份能力本身能怎么动"，与对象类型无关 | `Duplicate`、`Transfer` |
 | **专属权利** | 描述"能对对象做什么"，每个对象类型各自定义 | 见 S3.7.2 |
 
-- `Duplicate`：在本能力空间内**复制**（对应 `dup`）
-- `Transfer`：交给**其他主体**（对应 `SCM_RIGHTS`）
+- `Duplicate`：在本能力空间内**复制**（对应 `dup`）—— **v1 设计上不执行**（ADR-0025 §2.3：同一主体的复制不产生新权威；要求它只会让收窄过通用位的 fd 不能 `dup`/`fork`）
+- `Transfer`：交给**其他主体**（对应 `SCM_RIGHTS`）—— **已执行**：`src/ipc/channel.cpp` 的 `send_at` 在把能力放进消息之前查它，缺则 `sendmsg` 回 **`-EPERM`**（ADR-0025）
 
 #### S3.7.2 带权利的对象类型（7 个，共 **26** 个专属权利）
 
@@ -766,7 +767,7 @@ tools/gen-syscalls.sh   →   docs/abi/riscv64-syscalls.tsv   （纳入版本控
 | `rt_sigaction` `rt_sigprocmask` `rt_sigreturn` `kill` `tkill` | 信号 | `rt_sigreturn` 是信号返回的**唯一**路径 |
 | `pipe2` `dup` `dup3` | 管道与复制 | `pipe`/`dup2` 落到 `pipe2`/`dup3` |
 | `ioctl` | 设备控制（**仅白名单项**） | 白名单见附录 D |
-| **`sendmsg` `recvmsg`** | **能力的通道传递（`SCM_RIGHTS`）** | **V13 的承载接口** |
+| **`sendmsg` `recvmsg`** | **能力的通道传递（`SCM_RIGHTS`）** | **V13 的承载接口**；附带的能力缺 `Transfer` ⇒ **`-EPERM`**（不压成 `-EAGAIN`），拒绝后源 fd 与源槽位不变（ADR-0025）|
 | `clock_gettime` `nanosleep` | 时间 | — |
 
 **范围之外的 syscall 一律返回 `ENOSYS`。**
