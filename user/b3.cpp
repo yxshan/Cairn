@@ -687,6 +687,24 @@ static void check_unlinkat_removedir() noexcept
      *    不作为判据（写一个歧义的判据比不写更糟）。 */
 }
 
+/* fd 表满与通道表满的 errno 必须分清：进程 fd 表满回 EMFILE，通道表满回 ENFILE。
+ * 之前只有通道表满那一半有判据（参见 Makefile 里 t22 那段门禁），进程 fd 表满一直没有判据。 */
+static void check_emfile_shape() noexcept
+{
+    i64 held[32] = {};
+    int n = 0;
+    i64 last = 0;
+    for (int k = 0; k < 32 && n < 32; ++k) {
+        last = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                         reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        if (last < 0) { break; }
+        held[n++] = last;
+    }
+    report("emfile: 一直开到 fd 表满", last < 0, last);
+    report("emfile: 表满回 -EMFILE(-24)", last == -24, last);
+    for (int k = 0; k < n; ++k) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(held[k])); }
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1055,6 +1073,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_scm_console_fd_rejected();
     check_openat_notdir();
     check_unlinkat_removedir();
+    check_emfile_shape();
     es(g_fail == 0 ? "b3: 全部系统调用语义判据通过\n"
                                : "b3: 有判据失败\n");
     (void)usr::sys1(usr::Nr_exit, g_fail == 0 ? 0 : 1);
