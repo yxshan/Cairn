@@ -680,9 +680,29 @@ static void check_unlinkat_removedir() noexcept
     const i64 mk2 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
                               reinterpret_cast<u64>("/rmdir_b"), 0x1ED);
     report("rmdir: 建非空目录成功", mk2 == 0, mk2);
-    /* 两格这轮【造不出来】，如实记在这里而不是硬造：
+
+    /* 自 ADR-0027 起这两格能造出来了（参见 ADR-0027）：根目录与覆盖层里建出来的目录可写，
+     * 所以"非空目录"造得出来。下面四格把 ENOTEMPTY 钉住，并带一格正对照
+     * （空掉之后必须能删），否则"所有 rmdir 都回 -39"的实现也能过。 */
+    const i64 nf = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/rmdir_b/f"),
+                             0x41, /* O_CREAT|O_WRONLY */
+                             0x1A4);
+    report("rmdir: 在子目录里建文件成功（ADR-0027 之后可造）", nf >= 3, nf);
+    if (nf >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(nf)); }
+    const i64 rm_ne = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                reinterpret_cast<u64>("/rmdir_b"), kAtRemovedir);
+    report("rmdir: 非空目录 = -ENOTEMPTY(-39)", rm_ne == -39, rm_ne);
+    const i64 uf = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/rmdir_b/f"), 0);
+    report("rmdir: 清掉子文件 = 0", uf == 0, uf);
+    const i64 rm_ok = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                                reinterpret_cast<u64>("/rmdir_b"), kAtRemovedir);
+    report("rmdir: 空掉之后能删 = 0（正对照）", rm_ok == 0, rm_ok);
+
+    /* 历史痕迹（保留）：这两格曾经造不出来，根因与修法如下。
      * ① 非空目录回 ENOTEMPTY：在【新建的覆盖层目录】里创建任何东西都回 -EACCES
-     *    （mkdirat 与 open(O_CREAT) 都试过）。原因已查明：
+     *    （mkdirat 与 open(O_CREAT) 都试过）。根因已查明：
      *    `resolve_path` 的跨层规则一旦发现"父目录不是起点"就把 `derived` 置真，
      *    而 `create` / `write` / `unlink` 都写着 `!derived && ...`，于是跨一层就一律拒写；
      *    另一条路（先 open 子目录拿一个目录 fd 再在它里面建）也走不通，因为
@@ -691,7 +711,8 @@ static void check_unlinkat_removedir() noexcept
      *    根因不是编码错误：ADR-0014 的派生基线表（参见 ADR-0014）里没有一行能派生出可写的子目录，
      *    代码照着表实现，于是"跨层即只读"被写成了注释里的既定行为。
      *    改动它等于改契约（要给 ADR-0014 补一行，或改 `resolve_path` 的语义；参见 ADR-0014），
-     *    所以这里只登记、不动语义，等队长裁决。
+     *    ADR-0027 已把这条修掉（参见 ADR-0027）：权威沿派生链逐跳取交集，不再按路径深浅清零，
+     *    并给派生基线补了可写目录一行。于是"非空目录"造得出来，判据见上面四格。
      * ② 归档目录：实测 rmdir("/bin") 回 -ENOTEMPTY(-39) 而不是 -EROFS(-30)。
      *    /bin 本来就非空，POSIX 下这两个 errno 的先后是实现定义的，所以期望本身有歧义，
      *    不作为判据（写一个歧义的判据比不写更糟）。
