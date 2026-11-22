@@ -408,6 +408,20 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     if (fs::is_dir(pn.full)) { return -21; }                                 // -EISDIR
     /* 目标是归档条目：覆盖层不能把它盖掉（那会让"东西还在"这条判据失真）。 */
     if (!fs::overlay_lookup(pn.full, nullptr) && fs::archive_has(pn.full)) { return -30; }
+    /* 目标的父目录若只存在于归档（只读下层），同样不能在它里面新增名字 —— 与
+     * openat_create 的那条保护同源（参见 ADR-0027 的不变式 3）。
+     * 注意：这一格目前【从用户态不可达】—— rename 只允许同目录（跨目录回 -EXDEV），
+     * 而同目录意味着源也在这个归档目录里，源只可能是归档条目，上一段已经拦掉。
+     * 保留它是纵深防御：将来若放开跨目录 rename，它就是唯一拦"造影子顶掉系统文件"的一道。 */
+    {
+        char pdir[fs::Cpio_max_name]{}, pbase[fs::Cpio_max_name]{};
+        if (path_split(pn.full, pdir, sizeof(pdir), pbase, sizeof(pbase))
+            && !str_eq(pdir, "/")            // 根是覆盖层的挂载点，本身可写
+            && !fs::overlay_lookup(pdir, nullptr)
+            && (fs::is_dir(pdir) || fs::archive_has(pdir))) {
+            return -30;                                                   // -EROFS
+        }
+    }
     return 0;
 }
 
