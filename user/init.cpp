@@ -1132,6 +1132,14 @@ extern "C" void _start(long argc, char** argv) noexcept
                                  reinterpret_cast<u64>("/f1"), 0, 0);
         usr::write_str(ut == 0 ? "t16: T16-OK-UTIM\n" : "t16: MISS utimensat\n");
     }
+    /* 归档条目是只读存储：改它的时间戳必须回 -EROFS，不能"接受但不记"。
+     * 这里同时给出正对照（覆盖层条目回 0，由上面的 T16-OK-UTIM 承担），
+     * 免得"一律回 -EROFS"的实现也能过。 */
+    {
+        const i64 bad = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
+                                  reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        usr::write_str(bad == -30 ? "t16: T16-OK-UTIM-EROFS\n" : "t16: MISS utimensat erofs\n");
+    }
 
     // ---- 时间戳必须"写得进、读得回"（否则 utimensat 就是假成功）----
 // 写一个已知的 mtime，再用两条独立路径读回来比对：`fstat` 与 `newfstatat`。

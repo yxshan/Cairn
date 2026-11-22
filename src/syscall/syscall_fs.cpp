@@ -525,10 +525,13 @@ Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* 
 
 lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexcept
 {
-    if (fs::overlay_is(entry) && want_time) {
-        const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
-        if (!r.has_value()) { return -5; }
-    }
+    /* UTIME_OMIT 表示"这一格不要改"，没有要写的东西，所以只读存储上也算成功。 */
+    if (!want_time) { return 0; }
+    /* 归档条目在只读下层：改它的时间戳必须明说改不了，不能"接受但不记"。
+     * 那种假成功会让调用方以为时间戳已经生效（POSIX 在只读文件系统上回 EROFS）。 */
+    if (!fs::overlay_is(entry)) { return -30; }                          // -EROFS
+    const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
+    if (!r.has_value()) { return -5; }
     return 0;
 }
 
