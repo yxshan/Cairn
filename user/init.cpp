@@ -568,6 +568,33 @@ extern "C" void v14c_tests() noexcept
         (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
         usr::write_str(st == 0 ? "t22: T22-OK-NESTED-SUBST\n" : "t22: MISS nested subst\n");
     }
+    /* 管道容量与满员语义（这个缺口记在验收记录的覆盖边界一节，
+     * 参见 docs/v1/verify/V14.md）。Pipe_bytes = 4096，写的分块是 512。
+     * 三格：一次写 8000 只能收下 4096（精确值，短写是 POSIX 允许的）；
+     * 再写 1 字节时满员必须回 -EAGAIN(-11)，不许回 0；读回 4096 且内容逐字节对。 */
+    {
+        u32 p[2] = { 0, 0 };
+        if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(p), 0) != 0) {
+            usr::write_str("t22: MISS pipe2(cap)\n");
+        } else {
+            // 非零初值让它落进 .data 而不是 .bss（用户程序不许有 .bss）。
+            static unsigned char big[8000] = { 1 };
+            for (unsigned i = 0; i < sizeof(big); ++i) { big[i] = static_cast<unsigned char>(i & 0x7Fu); }
+            const i64 w1 = usr::sys3(usr::Nr_write, static_cast<u64>(p[1]),
+                                     reinterpret_cast<u64>(big), sizeof(big));
+            const i64 w2 = usr::sys3(usr::Nr_write, static_cast<u64>(p[1]),
+                                     reinterpret_cast<u64>(big), 1);
+            static unsigned char back[4096] = { 1 };
+            const i64 r1 = usr::sys3(usr::Nr_read, static_cast<u64>(p[0]),
+                                     reinterpret_cast<u64>(back), sizeof(back));
+            bool same = (r1 == 4096);
+            for (unsigned i = 0; same && i < 4096; ++i) { same = back[i] == big[i]; }
+            const bool ok = (w1 == 4096) && (w2 == -11) && same;
+            usr::write_str(ok ? "t22: T22-OK-PIPE-CAP\n" : "t22: MISS pipe cap\n");
+        }
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
+    }
 }
 
 // @brief 入口：真的收 `argc`/`argv`（内核按 RISC-V ELF psABI 放在 `a0`/`a1`，栈顶也摆了同一份）。

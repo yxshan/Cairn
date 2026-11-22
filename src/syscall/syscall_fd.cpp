@@ -172,6 +172,10 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
         done += w.value();
         if (w.value() < n) { break; }                              // 短写
     }
+    /* 一个字节都没写进去且不是错误（环满）时不能返回 0：POSIX 的 write 要么写至少
+     * 一个字节、要么回错误，返回 0 会被用户态读成"成功但没写"，于是在自己的循环里空转。
+     * 本内核的通道不阻塞，所以满员这一格按非阻塞语义回 EAGAIN。 */
+    if (done == 0 && len > 0) { return -11; }                       // -EAGAIN（环满）
     return static_cast<lib::i64>(done);
 }
 
