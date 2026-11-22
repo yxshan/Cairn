@@ -498,6 +498,28 @@ extern "C" void v14c_tests() noexcept
         // 这里把本进程的 cwd 复位，免得后续（若有）判据踩到。
         (void)usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/"));
     }
+    /* `ls -l` 的权限段与日期列一直只由独立探针证明，不在门禁里（这个缺口记在
+     * V14 验收记录的覆盖边界一节（参见 docs/v1/verify/V14.md））。这里把它拉进门禁：跑一次
+     * `busybox ls -l /hello.txt`，子进程以 0 退出就打 T22-OK-LSL；
+     * 权限段与日期列的断言由 Makefile 在 run.log 上 grep 同一条输出行。
+     * 归档条目的 mtime 是打包时的固定值（1600000000 对应 2020-09-13），所以日期可断言。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char q0[] = "busybox";
+            static char q1[] = "ls";
+            static char q2[] = "-l";
+            static char q3[] = "/hello.txt";
+            static char* qav[5] = { q0, q1, q2, q3, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(qav), 0, 0);
+            usr::write_str("t22: MISS exec ls-l\n");
+            (void)usr::sys1(usr::Nr_exit_group, 42);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+        usr::write_str(st == 0 ? "t22: T22-OK-LSL\n" : "t22: MISS ls -l 退出码非 0\n");
+    }
 }
 
 // @brief 入口：真的收 `argc`/`argv`（内核按 RISC-V ELF psABI 放在 `a0`/`a1`，栈顶也摆了同一份）。

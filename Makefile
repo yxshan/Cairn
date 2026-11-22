@@ -425,6 +425,10 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ t22: 通道表用完没有回明确错误（-ENFILE），或通道被泄漏"; ok=0; }; \
 	grep -q 't22: T22-OK-CHAN-RECLAIM' $(BUILD)/run.log \
 	  || { echo "  ✗ t22: 关闭管道端之后通道没有回收（槽位永久泄漏）"; ok=0; }; \
+	grep -q 't22: T22-OK-LSL' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: busybox ls -l 没有跑起来或以非 0 退出"; ok=0; }; \
+	grep -qE '^-rw-r--r-- +1 +0 +0 +[0-9]+ .*2020' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: ls -l 的权限段或日期列不对（归档 mtime 固定值对应 2020）"; ok=0; }; \
 	grep -q 'echo: argv = echo b1 b2 .*b31' $(BUILD)/run.log \
 	  || { echo "  ✗ t22: 恰好 32 条 argv 被误拒或截断（Max_args 边界没修）"; ok=0; }; \
 	grep -q 't22: T22-OK-ARGV32' $(BUILD)/run.log \
