@@ -547,6 +547,27 @@ extern "C" void v14c_tests() noexcept
         const bool ok = (st != 0) && (fs == -2);          // 失败退出，且目标是 ENOENT
         usr::write_str(ok ? "t22: T22-OK-NO-LINKAT\n" : "t22: MISS ln 行为\n");
     }
+    /* 深嵌套命令替换：`$( )` 每层都要再 fork 一个子 shell，输出经管道回流。
+     * 本项此前只有"长脚本"那条边界，没有嵌套深度这条，现在补上（这个缺口记在
+     * V14 验收记录的覆盖边界一节，参见 docs/v1/verify/V14.md）。
+     * 判据分两半：子进程以 0 退出，且日志里出现三层内的令牌。 */
+    {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char q0[] = "busybox";
+            static char q1[] = "sh";
+            static char q2[] = "-c";
+            static char q3[] = "echo $(echo $(echo $(echo T22-NESTED-DEEP-OK)))";
+            static char* qav[5] = { q0, q1, q2, q3, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(qav), 0, 0);
+            usr::write_str("t22: MISS exec nested\n");
+            (void)usr::sys1(usr::Nr_exit_group, 44);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+        usr::write_str(st == 0 ? "t22: T22-OK-NESTED-SUBST\n" : "t22: MISS nested subst\n");
+    }
 }
 
 // @brief 入口：真的收 `argc`/`argv`（内核按 RISC-V ELF psABI 放在 `a0`/`a1`，栈顶也摆了同一份）。

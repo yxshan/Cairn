@@ -431,6 +431,10 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ t22: ls -l 的权限段或日期列不对（归档 mtime 固定值对应 2020）"; ok=0; }; \
 	grep -q 't22: T22-OK-NO-LINKAT' $(BUILD)/run.log \
 	  || { echo "  ✗ t22: ln 的运行时证据缺失（未实现 applet 必须失败且造不出目标）"; ok=0; }; \
+	grep -q 't22: T22-OK-NESTED-SUBST' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 三层嵌套命令替换没有正常结束"; ok=0; }; \
+	grep -q 'T22-NESTED-DEEP-OK' $(BUILD)/run.log \
+	  || { echo "  ✗ t22: 嵌套命令替换的输出没回流（令牌没出现）"; ok=0; }; \
 	grep -q 'echo: argv = echo b1 b2 .*b31' $(BUILD)/run.log \
 	  || { echo "  ✗ t22: 恰好 32 条 argv 被误拒或截断（Max_args 边界没修）"; ok=0; }; \
 	grep -q 't22: T22-OK-ARGV32' $(BUILD)/run.log \
