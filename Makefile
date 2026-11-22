@@ -366,9 +366,9 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ t16: 截断重定向没有成立（O_TRUNC 或既有文件写路径）"; ok=0; }; \
 	grep -q 'T16-OK-TOUCH' $(BUILD)/run.log \
 	  || { echo "  ✗ t16: touch 没有成立（utimensat 或内容保持）"; ok=0; }; \
-	grep -qE 't16: T16-OK-UTIM$$' $(BUILD)/run.log \
+	grep -q 't16: T16-OK-UTIM-OVERLAY' $(BUILD)/run.log \
 	  || { echo "  ✗ t16: 覆盖层条目的 utimensat 没有回 0（正对照）"; ok=0; }; \
-	grep -q 't16: T16-OK-UTIM-EROFS' $(BUILD)/run.log \
+	grep -q 't16: T16-OK-UTIM-ARCHIVE' $(BUILD)/run.log \
 	  || { echo "  ✗ t16: 归档条目的 utimensat 没有回 -EROFS（假成功回来了）"; ok=0; }; \
 	grep -q 'T18-OK-MTIME' $(BUILD)/run.log \
 	  || { echo "  ✗ t18: mtime 写得进读不回（utimensat 假成功）"; ok=0; }; \

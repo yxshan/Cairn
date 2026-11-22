@@ -584,13 +584,37 @@ extern "C" void v14c_tests() noexcept
                                      reinterpret_cast<u64>(big), sizeof(big));
             const i64 w2 = usr::sys3(usr::Nr_write, static_cast<u64>(p[1]),
                                      reinterpret_cast<u64>(big), 1);
+            // 单条 read 至多取 kChunk(512) 个字节（短读，POSIX 允许），所以分两次取满 4096，
+            // 同时把"单条读的分块上限"也一起验了（第一格必须是 512）。
             static unsigned char back[4096] = { 1 };
             const i64 r1 = usr::sys3(usr::Nr_read, static_cast<u64>(p[0]),
                                      reinterpret_cast<u64>(back), sizeof(back));
-            bool same = (r1 == 4096);
-            for (unsigned i = 0; same && i < 4096; ++i) { same = back[i] == big[i]; }
-            const bool ok = (w1 == 4096) && (w2 == -11) && same;
-            usr::write_str(ok ? "t22: T22-OK-PIPE-CAP\n" : "t22: MISS pipe cap\n");
+            unsigned total = (r1 > 0) ? static_cast<unsigned>(r1) : 0;
+            bool match = (r1 > 0);
+            for (unsigned i = 0; match && i < total && i < 4096; ++i) { match = back[i] == big[i]; }
+            while (match && total < 4096) {
+                const i64 rn = usr::sys3(usr::Nr_read, static_cast<u64>(p[0]),
+                                         reinterpret_cast<u64>(back) + total, 4096 - total);
+                if (rn <= 0) { match = false; break; }
+                for (int k = 0; match && k < static_cast<int>(rn); ++k) {
+                    match = back[total + static_cast<unsigned>(k)] == big[total + static_cast<unsigned>(k)];
+                }
+                total += static_cast<unsigned>(rn);
+            }
+            const bool ok = (w1 == 4096) && (w2 == -11) && (r1 == 512) && match && (total == 4096);
+            if (ok) {
+                usr::write_str("t22: T22-OK-PIPE-CAP\n");
+            } else {
+                usr::write_str("t22: MISS pipe cap w1=");
+                usr::write_num(static_cast<u64>(w1));
+                usr::write_str(" w2=");
+                usr::write_num(static_cast<u64>(w2));
+                usr::write_str(" r1=");
+                usr::write_num(static_cast<u64>(r1));
+                usr::write_str(" total=");
+                usr::write_num(static_cast<u64>(total));
+                usr::write_str("\n");
+            }
         }
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[0]));
         (void)usr::sys1(usr::Nr_close, static_cast<u64>(p[1]));
@@ -1130,7 +1154,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     {
         const i64 ut = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
                                  reinterpret_cast<u64>("/f1"), 0, 0);
-        usr::write_str(ut == 0 ? "t16: T16-OK-UTIM\n" : "t16: MISS utimensat\n");
+        usr::write_str(ut == 0 ? "t16: T16-OK-UTIM-OVERLAY\n" : "t16: MISS utimensat\n");
     }
     /* 归档条目是只读存储：改它的时间戳必须回 -EROFS，不能"接受但不记"。
      * 这里同时给出正对照（覆盖层条目回 0，由上面的 T16-OK-UTIM 承担），
@@ -1138,7 +1162,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     {
         const i64 bad = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
                                   reinterpret_cast<u64>("/hello.txt"), 0, 0);
-        usr::write_str(bad == -30 ? "t16: T16-OK-UTIM-EROFS\n" : "t16: MISS utimensat erofs\n");
+        usr::write_str(bad == -30 ? "t16: T16-OK-UTIM-ARCHIVE\n" : "t16: MISS utimensat archive\n");
     }
 
     // ---- 时间戳必须"写得进、读得回"（否则 utimensat 就是假成功）----
