@@ -520,6 +520,33 @@ extern "C" void v14c_tests() noexcept
         (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
         usr::write_str(st == 0 ? "t22: T22-OK-LSL\n" : "t22: MISS ls -l 退出码非 0\n");
     }
+    /* 未实现 applet 的运行时证据。此前这一类只有源码级证据（编号没定义就回 -ENOSYS），
+     * 没有运行日志。以 ln 为例：它走 linkat，本内核没有这个编号，所以必须失败，
+     * 而且不能在覆盖层里造出目标文件。同类的 truncate/mount/chown/chmod/fg/bg/jobs
+     * 的分类与理由记在 V14 验收记录的覆盖边界一节（参见 docs/v1/verify/V14.md）。 */
+    {
+        (void)usr::sys1(usr::Nr_unlinkat, reinterpret_cast<u64>("/lnprobe"));
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) {
+            static char q0[] = "busybox";
+            static char q1[] = "ln";
+            static char q2[] = "/hello.txt";
+            static char q3[] = "/lnprobe";
+            static char* qav[5] = { q0, q1, q2, q3, nullptr };
+            (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
+                            reinterpret_cast<u64>(qav), 0, 0);
+            usr::write_str("t22: MISS exec ln\n");
+            (void)usr::sys1(usr::Nr_exit_group, 43);
+        }
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+        u64 probe[32] = {};
+        const i64 fs = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(-100),
+                                 reinterpret_cast<u64>("/lnprobe"),
+                                 reinterpret_cast<u64>(probe), 0);
+        const bool ok = (st != 0) && (fs == -2);          // 失败退出，且目标是 ENOENT
+        usr::write_str(ok ? "t22: T22-OK-NO-LINKAT\n" : "t22: MISS ln 行为\n");
+    }
 }
 
 // @brief 入口：真的收 `argc`/`argv`（内核按 RISC-V ELF psABI 放在 `a0`/`a1`，栈顶也摆了同一份）。
