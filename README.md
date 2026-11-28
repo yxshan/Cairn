@@ -1,0 +1,92 @@
+# Cairn
+
+**Cairn** is a monolithic capability OS written from scratch — C++20, RISC-V64, S-mode only,
+running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
+
+> Cairn：用石头一块块垒起来的路标。这个项目也是这样垒的 —— 每一块都放在能被后来者看见的地方。
+
+---
+
+## 现在能做什么（V14）
+
+**真实的第三方静态二进制能跑起来**：静态链接的 busybox（musl，997,192 B）被 `execve` 到、
+执行了它的 `sh`，完成了重定向、管道、内建命令、`for`/`while`/`if`、命令替换、`read` 循环、
+`cd`/`pwd` 与 `trap`。验收记录见 [`docs/v1/verify/V14.md`](docs/v1/verify/V14.md)。
+
+```
+git 220+ 提交 ｜ 约 29.7k 行 ｜ 判据 172 条 ｜ 门禁六段 ｜ gate-audit 94/94 双向
+```
+
+## 核心抽象：一切皆能力
+
+没有 `uid`/`gid` 授权（`getuid` 恒 `ENOSYS`，那是设计）。能做什么由**持有的能力**决定：
+
+```
+fd（整数，能力的别名） → Slot_id → Slot{对象, 权利, 通用位, 代数}
+```
+
+- **不能伪造**：类型由编译器强制（`Cap<File>` 与 `Cap<Dir>` 是两个类型）。
+- **只能收窄**：`cap_rights_limit`（本 OS 扩展，编号 1000）放大一律 `-EPERM` 且不改状态；
+  `cap_rights_get`（1001）读回掩码。
+- **路径不是字符串，是对目录能力的图遍历**：每一跳只能衰减。
+- **POSIX 是视图**：fd 是能力的整数别名，所以 busybox 能跑，而不需要给它开特权。
+
+相关决策：[ADR-0001 一切皆能力](docs/adr/0001-一切皆能力.md)、
+[ADR-0014 派生基线](docs/adr/0014-Dir的派生基线.md)、
+[ADR-0024 句柄的权利衰减](docs/adr/0024-句柄的权利衰减.md)、
+[ADR-0026 实际授予按访问模式收窄](docs/adr/0026-openat的实际授予按访问模式收窄.md)、
+[ADR-0027 路径深浅不得冒充权威](docs/adr/0027-路径深浅不得冒充权威.md)。
+
+## 构建与运行
+
+需要：LLVM/clang（本仓库用 22.x）、RISC-V 裸机工具链（`riscv64-elf-*`）、QEMU（`qemu-system-riscv64`）。
+
+```bash
+make                 # 构建 build/kernel.elf 与 build/kernel.bin
+make test            # 起 QEMU 跑完整验收（约 6 分钟）
+make gates           # 六段门禁：词法 / F1 符号级 / L1 AST / L4 台账 / trace / registry
+make gate-audit      # 门禁自检：每条 grep 门禁必须【能绿也能红】（94/94 双向）
+make trace-dump      # 从 QEMU 内存里导出内核事件环
+```
+
+macOS + Homebrew 的默认路径写在 `Makefile` 顶部；换平台改那几行即可。
+
+## 这个仓库的特殊之处：它更在意"检查能不能失败"
+
+一套判据全绿，只证明**整体没坏到底**，不证明**每个安全边界都有判据守着**。所以这里有：
+
+| 机制 | 作用 |
+|---|---|
+| **`make gates`（六段）** | 词法约束、纯核心无效果调用（符号级）、函数规模与全局对象（AST）、台账自证、trace 结构、编号一致性 |
+| **`make gate-audit`** | 反身检查：每条 `grep` 门禁都要证明它**能红**，不是摆设 |
+| **变异矩阵** | 故意改坏实现，看哪条判据会红；红了才算"有守"。已覆盖 18 个函数，结论记在交接文档 |
+| **删行式体检** | 删掉源码里某一行，看门禁会不会发现 |
+
+这套东西抓到过两个真缺陷（都发生在"以为已经验收完了"之后）：`openat` 的授权不看请求的
+访问模式（只读打开却拿到可写能力）、`write_channel` 在环满时返回 0（POSIX 要求至少写一字节或回错误）。
+
+## 有意不做的事（不是遗漏）
+
+| 不做 | 原因 |
+|---|---|
+| **身份模型**（`uid`/`gid`） | 授权由能力承担；`getuid` 恒 `ENOSYS` 是设计，不是缺口 |
+| **`Duplicate` 的执行** | 同主体复制不产生新权威；转交由 `Transfer` 在 `SCM_RIGHTS` 处把住 |
+| **信号面的单条变异隔离** | 蹦床类变异天然级联，硬造判据比如实登记更糟 |
+| **`on_user_ecall` 里的薄壳 case** | 62 个 case 里 53 个是 ≤3 行的薄壳，搬出去净减 0 或为负 |
+| 作业控制、持久化文件系统、动态链接、网络 | 不在 V14 范围 |
+
+完整的"没做到的"清单在 [`docs/v1/verify/V14.md`](docs/v1/verify/V14.md) 的 §五、§六与关账声明里 —— **这一节不许空**，是项目的规矩。
+
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [`docs/OS制作标准.md`](docs/OS制作标准.md) | 带编号的接口标准（`S5.x` 等条款），契约的单一真相 |
+| [`docs/adr/`](docs/adr/) | 27 份架构决策记录，含被否决的方案与理由 |
+| [`docs/v1/verify/V14.md`](docs/v1/verify/V14.md) | V14 验收记录：偏离、覆盖边界、关账声明 |
+| [`docs/v1/交接-V14进度.md`](docs/v1/交接-V14进度.md) | 交接文档：方法、踩过的坑、还开着什么 |
+| [`docs/abi/`](docs/abi/) | syscall 编号表（Linux 生成表 + 本 OS 扩展表分开维护） |
+
+## 许可
+
+MIT，见 [`LICENSE`](LICENSE)。

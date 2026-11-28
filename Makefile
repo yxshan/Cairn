@@ -30,7 +30,7 @@ TARGET    := riscv64-unknown-elf
 ARCHFLAGS := --target=$(TARGET) -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax
 
 # 旗标集合：逐条对照标准写成（参见 S4.1），勿随意增删。
-# 内存大小：唯一权威来源。同时喂给 QEMU 的 -m 与编译器的 -DDSH_RAM_MB，
+# 内存大小：唯一权威来源。同时喂给 QEMU 的 -m 与编译器的 -DCAIRN_RAM_MB，
 # 所以"内核以为有多少内存"与"机器真有多少内存"不可能漂移。
 # 取 512 MiB 是为了满足验收判据里的「单个 128 MiB 分配」（参见 S6.4 的 V9）：
 # 128 MiB 的机器装不下这一条。
@@ -46,11 +46,11 @@ CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
             -nostdlib -nostdinc++ \
             -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 \
             -Iinclude -O2 -g -ffunction-sections -fdata-sections \
-            -DDSH_RAM_MB=$(RAM_MB) \
-            -DDSH_ARCHIVE_MTIME=$(ARCHIVE_MTIME) \
+            -DCAIRN_RAM_MB=$(RAM_MB) \
+            -DCAIRN_ARCHIVE_MTIME=$(ARCHIVE_MTIME) \
 	            -MMD -MP
 
-ASFLAGS  := $(ARCHFLAGS) -Iinclude -DDSH_RAM_MB=$(RAM_MB)
+ASFLAGS  := $(ARCHFLAGS) -Iinclude -DCAIRN_RAM_MB=$(RAM_MB)
 LDFLAGS  := -T linker.ld -nostdlib --no-relax -Map build/kernel.map
 
 # L1（AST）门禁的旗标：与真实构建同源（直接取自 CXXFLAGS），只去掉两处：
@@ -60,11 +60,11 @@ L1_CXXFLAGS := $(filter-out -MMD -MP -Werror,$(CXXFLAGS))
 
 # L1（宿主）用：纯核心在宿主编译，static_assert 在此求值（参见 F2 的纯粹性判据）
 HOSTCFLAGS := -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -nostdinc++ \
-              -Iinclude -Wall -Wextra -Werror -DDSH_RAM_MB=$(RAM_MB)
+              -Iinclude -Wall -Wextra -Werror -DCAIRN_RAM_MB=$(RAM_MB)
 
 # L1 的测试文件是 hosted 的（它们用 <cstdio> 之类），而被测的纯核心是 freestanding 的。
 # 两者旗标必须分开：混成一套会让测试文件找不到标准头（M0-12 实测踩到）。
-HOSTTESTFLAGS := -std=c++20 -Iinclude -Wall -Wextra -Werror -DDSH_RAM_MB=$(RAM_MB)
+HOSTTESTFLAGS := -std=c++20 -Iinclude -Wall -Wextra -Werror -DCAIRN_RAM_MB=$(RAM_MB)
 
 # 用户程序（参见 V9 的判据）：独立编译与链接，产出 raw binary 供 `src/user/blob.S` 内嵌。
 # 它们不放在 `src/` 下，因为 `tools/gates.py` 扫 `src/`，
@@ -78,7 +78,7 @@ FAST     ?= 0
 USERFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
              -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror \
              -O2 -ffunction-sections -fdata-sections -MMD -MP \
-             -DDSH_MEMTEST_FAST=$(FAST)
+             -DCAIRN_MEMTEST_FAST=$(FAST)
 
 BUILD    := build
 DISK     := $(BUILD)/disk.img

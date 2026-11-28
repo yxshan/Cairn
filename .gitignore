@@ -13,3 +13,12 @@ build/
 __pycache__/
 *.pyc
 .DS_Store
+
+# 团队协作状态（多人/多代理的工作记录，不属于代码库）
+.agent-teams/
+
+# 会话工具产物（不是项目的一部分）
+check-plugin-updates.js
+deepseek-import-manifest.json
+delete-imported-sessions.py
+dup-analysis.json

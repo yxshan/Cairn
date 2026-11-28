@@ -132,7 +132,7 @@ B4 无解释的内部编号）。"前"取自 `123a3fa~2`（整改前）。
 for f in verify/v14/*.cpp: clang++ --target=riscv64-unknown-elf … -fsyntax-only $f
 语法失败: 0 / 42
 ```
-旗标与 `verify/v14/run.sh` 编译探针时用的完全一致（`-Iuser -Iverify/v14 -DDSH_MEMTEST_FAST=0`）。
+旗标与 `verify/v14/run.sh` 编译探针时用的完全一致（`-Iuser -Iverify/v14 -DCAIRN_MEMTEST_FAST=0`）。
 > 说明：本区没有"导出的目标文件反汇编逐字节相同"这种证据，因为这些探针不在 `make` 的
 > 构建图里（`run.sh` 临时编译它们、只把 `/init` 换掉再重链内核）。可用的最硬证据是
 > "同一性判据 + 全部 42 个探针按原旗标通过语法检查"。

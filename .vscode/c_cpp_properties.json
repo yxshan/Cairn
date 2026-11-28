@@ -16,8 +16,8 @@
         "-fno-rtti",
         "-fno-threadsafe-statics",
         "-nostdlib",
-        "-DDSH_RAM_MB=512",
-        "-DDSH_MEMTEST_FAST=0"
+        "-DCAIRN_RAM_MB=512",
+        "-DCAIRN_MEMTEST_FAST=0"
       ],
       "includePath": [
         "${workspaceFolder}/include",

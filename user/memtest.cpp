@@ -41,7 +41,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     usr::write_str("hello from U-mode\n");
 // 128 MiB 是这三级里关键的那一级（单个大分配）：机器内存因此定在 512 MiB —— 128 MiB 的机器装不下。
     // ① 依次 1 / 16 / 128 MiB —— S6.4 的 V9 判据（@see Makefile 的 RAM_MB）。
-#if DSH_MEMTEST_FAST
+#if CAIRN_MEMTEST_FAST
     // 迭代模式：跳过 128 MiB（最慢的一段）；`make test` 用默认的完整模式（FAST=0），判据不变。
     const u64 sizes[3] = { 1, 16, 16 };
 #else

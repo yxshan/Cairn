@@ -23,8 +23,8 @@
 //  ① 可复现构建（同一份源码两次构建的 initramfs 逐字节相同）；
 //  ② 判据才能写"非零且像真实时间戳"。Makefile 会用 ARCHIVE_MTIME 覆盖它，
 //  但 L1 门禁那套旗标不带 -D，所以这里必须有默认值，否则纯核心单独编译就断。
-#ifndef DSH_ARCHIVE_MTIME
-#define DSH_ARCHIVE_MTIME 1600000000u
+#ifndef CAIRN_ARCHIVE_MTIME
+#define CAIRN_ARCHIVE_MTIME 1600000000u
 #endif
 
 namespace kernel::fs {
@@ -185,7 +185,7 @@ constexpr void put_header(Arc& a, lib::u64 ino, lib::u64 mode, lib::u64 size,
     put_hex8(a, 0);                 // uid
     put_hex8(a, 0);                 // gid
     put_hex8(a, 1);                 // nlink
-    put_hex8(a, DSH_ARCHIVE_MTIME);  // mtime：固定值（可复现构建），见 Makefile 的 ARCHIVE_MTIME
+    put_hex8(a, CAIRN_ARCHIVE_MTIME);  // mtime：固定值（可复现构建），见 Makefile 的 ARCHIVE_MTIME
     put_hex8(a, size);
     put_hex8(a, 0); put_hex8(a, 0); // devmajor, devminor
     put_hex8(a, 0); put_hex8(a, 0); // rdevmajor, rdevminor

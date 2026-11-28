@@ -103,9 +103,9 @@ _start:
      * 这里原来是写死的 64（= 128 MiB）。改内存大小之后忘了改它，
      *    症状是"访问直映射里超过 128 MiB 的部分触发存储页错误" ——
      *    而 stval 是个看着完全正常的直映射地址，非常难从现象推回"这张表少了一半"。
-     *    条目数必须跟着 DSH_RAM_MB 走（ASFLAGS 里带进来了）。 */
+     *    条目数必须跟着 CAIRN_RAM_MB 走（ASFLAGS 里带进来了）。 */
     li      t3, 0x80000000
-    li      t5, (DSH_RAM_MB / 2)
+    li      t5, (CAIRN_RAM_MB / 2)
 .Lram:
     srli    t4, t3, 12
     slli    t4, t4, 10

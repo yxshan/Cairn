@@ -37,15 +37,15 @@ inline constexpr lib::u64 KERNEL_VMA  = DIRECT_BASE + KERNEL_LMA;
 
 /** @brief 物理内存（QEMU virt，`-m $(RAM_MB)`；基址由 A10 独立复核）。
  *
- * ⚠️ 大小不是硬编码的：由构建系统用 `-DDSH_RAM_MB` 传进来，而同一个变量
+ * ⚠️ 大小不是硬编码的：由构建系统用 `-DCAIRN_RAM_MB` 传进来，而同一个变量
  *    也喂给 QEMU 的 `-m`。这样"内核以为有多少内存"与"机器真有多少内存"
  *    不可能漂移 —— v1 还没有解析设备树的 `/memory`，所以这是一条必要的临时约束。 */
-#ifndef DSH_RAM_MB
-#error "DSH_RAM_MB 必须由构建系统定义（与 QEMU 的 -m 取同一个值）"
+#ifndef CAIRN_RAM_MB
+#error "CAIRN_RAM_MB 必须由构建系统定义（与 QEMU 的 -m 取同一个值）"
 #endif
 inline constexpr lib::u64 RAM_BASE   = 0x0000'0000'8000'0000ull;
 inline constexpr lib::u64 RAM_SIZE   =
-    static_cast<lib::u64>(DSH_RAM_MB) * 1024ull * 1024ull;
+    static_cast<lib::u64>(CAIRN_RAM_MB) * 1024ull * 1024ull;
 
 inline constexpr lib::u64 PAGE_SHIFT = 12;
 inline constexpr lib::u64 PAGE_SIZE  = 1ull << PAGE_SHIFT;

@@ -1,5 +1,5 @@
-#ifndef DSH_USER_SYS_HPP
-#define DSH_USER_SYS_HPP
+#ifndef CAIRN_USER_SYS_HPP
+#define CAIRN_USER_SYS_HPP
 /** @brief 用户程序的 syscall 包装与最小工具（共用；@see `docs/abi/riscv64-syscalls.tsv`）。
  * @resp    提供 `sys0`..`sys6` 的 ecall 包装、写字符串/数字/十六进制的工具、信号 ABI 的实测结构布局、以及 U 态浮点读写。
  * @nonresp 不解释任何系统调用的语义（那是内核侧），也不判断某个编号在本内核是否已实现；未实现的编号原样回 -ENOSYS。
