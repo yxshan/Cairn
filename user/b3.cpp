@@ -1293,6 +1293,44 @@ static void check_socketpair_no_leak_on_emfile() noexcept
     for (int i = 0; i < n; ++i) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(held[i])); }
 }
 
+/* fork 要把打开文件描述的偏移继承过去。
+ * 判据：父先读 2 字节（偏移到 2），fork；子再读 1 字节并把该字节作为退出码；
+ * 父随后自己读 1 字节。两者必须是同一个字节。
+ * 子进程的 ofd 表没被抄过去时，它退回私有偏移 0，读到的是第 0 个字节。 */
+static void check_fork_inherits_ofd_offset() noexcept
+{
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    if (fd < 3) { report("ofd: 打开 /hello.txt 得到 fd", false, fd); return; }
+
+    u8 two[2] = { 0, 0 };
+    const i64 n2 = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                             reinterpret_cast<u64>(two), 2);
+    report("ofd: 父先读 2 字节", n2 == 2, n2);
+    if (n2 != 2) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); return; }
+
+    const i64 kid = usr::sys0(usr::Nr_clone);
+    if (kid == 0) {
+        u8 c = 0;
+        const i64 r = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                                reinterpret_cast<u64>(&c), 1);
+        (void)usr::sys1(usr::Nr_exit, (r == 1) ? static_cast<u64>(c) : 0);
+        for (;;) { }
+    }
+    if (kid < 0) { report("ofd: fork 成功", false, kid); return; }
+
+    u64 st = 0;
+    (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(kid), reinterpret_cast<u64>(&st), 0, 0);
+    const i64 child_byte = (static_cast<i64>(st) >> 8) & 0xFF;
+
+    u8 mine = 0;
+    const i64 r2 = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
+                             reinterpret_cast<u64>(&mine), 1);
+    report("ofd: 子进程读到的字节 = 父随后读到的字节",
+           r2 == 1 && child_byte == static_cast<i64>(mine), child_byte);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1668,6 +1706,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_recvmsg_iov_len();
     check_reap_releases_cap();
     check_socketpair_no_leak_on_emfile();
+    check_fork_inherits_ofd_offset();
     check_scm_console_fd_rejected();
     check_openat_notdir();
     check_unlinkat_removedir();

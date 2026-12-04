@@ -304,6 +304,14 @@ void ofd_set(Pid pid, lib::u64 id, Ofd v) noexcept
     p->ofds[id - 1] = v;
 }
 
+void ofd_copy_table(Pid from, Pid to) noexcept
+{
+    auto* src = at(from);
+    auto* dst = at(to);
+    if (src == nullptr || dst == nullptr) { return; }
+    for (usize i = 0; i < Max_ofds; ++i) { dst->ofds[i] = src->ofds[i]; }
+}
+
 
 //  取下一个「已到达且未被阻塞」的信号。
 // 先按阻塞掩码筛一遍再挑最小号：挑号顺序必须确定，
@@ -448,6 +456,16 @@ bool has_object(Pid pid, u64 object, cap::Kind kind) noexcept
     return p != nullptr && p->caps.has_object(object, kind);
 }
 
+/*  复制用户页的失败出口：把已经建好的那部分地址空间还掉，再返回错误。
+ *  两处失败（分不到帧、映射失败）共用它。不还的话每次失败都永久吃掉
+ *  一片帧（根表、中间表、已复制的页都没人接手）。 */
+[[nodiscard]] lib::Result<vm::Address_space, vm::Map_err>
+map_fail(vm::Address_space& out, vm::Map_err e) noexcept
+{
+    free_user_pages(out);
+    return lib::Result<vm::Address_space, vm::Map_err>{ lib::unexpected(e) };
+}
+
 lib::Result<vm::Address_space, vm::Map_err>
 copy_user_pages(vm::Address_space const& src) noexcept
 {
@@ -481,10 +499,7 @@ copy_user_pages(vm::Address_space const& src) noexcept
                 const u64 va = (vpn2 << 30) | (vpn1 << 21) | (vpn0 << 12);
 
                 const auto nf = vm::alloc_frame();
-                if (!nf.has_value()) {
-                    return lib::Result<vm::Address_space, vm::Map_err>{
-                        lib::unexpected(vm::Map_err::No_frame) };
-                }
+                if (!nf.has_value()) { return map_fail(out, vm::Map_err::No_frame); }
                 // 先拷内容再映射：映射成功之后这一帧就归子进程的空间管了。
                 arch::copy_page_pa(nf.value().raw, arch::pte_pa(pte));
 
@@ -495,10 +510,8 @@ copy_user_pages(vm::Address_space const& src) noexcept
                                         arch::pte_is_user(pte) };
                 const auto m = vm::map(out, va, nf.value(), mf);
                 if (!m.has_value()) {
-                    // 映射失败必须立刻还帧，否则这个失败本身就是一次泄漏。
-                    vm::free_frame(nf.value());
-                    return lib::Result<vm::Address_space, vm::Map_err>{
-                        lib::unexpected(m.error()) };
+                    vm::free_frame(nf.value());                  // 映射失败先还这一帧
+                    return map_fail(out, m.error());
                 }
             }
         }

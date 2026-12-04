@@ -138,6 +138,11 @@ void seed_stdio(Pid pid) noexcept;
 [[nodiscard]] lib::Optional<Ofd> ofd_get(Pid pid, lib::u64 id) noexcept;
 /// @brief 写回一个打开文件描述（编号无效时静默忽略）。
 void ofd_set(Pid pid, lib::u64 id, Ofd v) noexcept;
+/*  把 from 的打开文件描述表整张抄给 to。
+ *  子进程继承的 fd 里带着 ofd 编号；只抄 fd 不抄这张表的话，那些编号在子进程里
+ *  指向未使用的槽位，于是子进程的偏移停在 0、永远不推进。更糟的是子进程之后
+ *  分配 ofd 会发出同一个编号，让继承来的 fd 与新打开的文件共用一份偏移、互相踩。 */
+void ofd_copy_table(Pid from, Pid to) noexcept;
 
 /// @brief 取一个 fd 表项的副本；fd 越大或未使用则返回空 Optional。
 [[nodiscard]] lib::Optional<File_desc> fd_get(Pid pid, lib::u64 fd) noexcept;

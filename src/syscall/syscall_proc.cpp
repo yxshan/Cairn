@@ -151,6 +151,9 @@ void clone_fd_table(proc::Pid me, proc::Pid cpid) noexcept
 {
     // 原第 103-111 行。fd 表随 fork 过去（POSIX）；能力继承已由 inherit_caps 做过。
     // @see ADR-0012
+    //  打开文件描述表也要一起抄：继承的 fd 里带 ofd 编号，表不抄的话那些编号在
+    // 子进程里指向空槽，偏移不推进，而且子进程之后分配 ofd 会撞上同一个编号。
+    proc::ofd_copy_table(me, cpid);
     for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
         const auto d = proc::fd_get(me, k);
         if (d.has_value() && d.value().used) { proc::fd_set(cpid, k, d.value()); }
