@@ -140,10 +140,18 @@ Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64
     // 铸进父进程的空间里，但把槽位号记在子进程的记录上：
     // 于是「谁是父」这件事由子进程一侧也能看出来。
     auto* par = at(parent);
-    if (par != nullptr && chi != nullptr) {
-        const auto c = par->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
-        if (c.has_value()) { chi->snap.parent_cap = c.value().id(); }
+    if (par == nullptr || chi == nullptr) { abandon(child); return No_pid; }
+
+    const auto c = par->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
+    if (!c.has_value()) {
+        /*  铸不出来就不能留下这个子进程：没有这份能力，父进程既等不了它也终止不了它
+         *  —— 那种孩子会一直占着进程表项与地址空间，而调用方还以为 fork 成功了。
+         *  先把 parent_cap 置成越界哨兵再回收，否则 abandon 会去释放一个从未分配过的槽位。 */
+        chi->snap.parent_cap = lib::Slot_id{ static_cast<lib::u32>(cap::Slot_count), 0 };
+        abandon(child);
+        return No_pid;
     }
+    chi->snap.parent_cap = c.value().id();
     return child;
 }
 
