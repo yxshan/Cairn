@@ -623,6 +623,26 @@ extern "C" void v14c_tests() noexcept
 
 // @brief 入口：真的收 `argc`/`argv`（内核按 RISC-V ELF psABI 放在 `a0`/`a1`，栈顶也摆了同一份）。
 // @post  正常路径不返回；argv 门禁的判据由 `/bin/echo` 那一侧打印。
+// @brief 执行生命周期与打开描述的用户态回归，父进程保留真实 wait 状态供门禁检查。
+void run_n1_tests() noexcept
+{
+    const i64 kid = usr::sys0(usr::Nr_clone);
+    if (kid == 0) {
+        static char name[] = "n1";
+        static char* argv[2] = { name, nullptr };
+        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/n1"),
+                        reinterpret_cast<u64>(argv), 0, 0);
+        (void)usr::sys1(usr::Nr_exit_group, 127);
+        for (;;) { }
+    }
+    u64 status = 0;
+    const i64 waited = kid > 0 ? usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                                          reinterpret_cast<u64>(&status), 0, 0) : -1;
+    usr::write_str("n1: child status=");
+    usr::write_num(waited == kid && kid > 0 ? status : 65535);
+    usr::write_str("\n");
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;   // init 自己不读参数（由 /bin/echo 读）
@@ -977,6 +997,8 @@ extern "C" void _start(long argc, char** argv) noexcept
     usr::write_str(" code=");
     usr::write_num((status >> 8) & 0xFF);       // POSIX 的 wait 状态编码
     usr::write_str("\n");
+
+    run_n1_tests();
 
     // ---- V14/B3-1：系统调用的独立语义验收（`/bin/b3`；@see docs/v1/子代理-v14-B3-任务单.md）----
 // 它逐个编号给出可判别判据（不是"代码里写了 case"）。与 busybox 的 `ENOSYS` 报告互为交叉证据：

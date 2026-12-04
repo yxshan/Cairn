@@ -35,7 +35,6 @@ struct Proc {
     Snapshot  snap{};             // 含 vm::Address_space
     cap::Space caps{};            // 每个进程一张能力表
     File_desc fds[Max_fds]{};     // 0/1/2 可以是真表项（重定向）；其余按需分配
-    Ofd       ofds[Max_ofds]{};   // 打开文件描述（dup 共享偏移的宿主）
     bool      used = false;
 };
 
@@ -130,7 +129,8 @@ Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64
 {
     //  子进程的能力空间先空着（随后由 inherit_caps 填），所以这里传空指针。
     // 先填再拷是刻意的顺序：继承要求两头都是干净的镜像。
-    const Pid child = create_common(parent, as, entry, stack_top, frame_va, trap_stack_pa, nullptr);
+    // 登记成功之前资源仍归调用方；临时记录不可拥有它们，否则失败时会清理两遍。
+    const Pid child = create_common(parent, vm::Address_space{}, entry, stack_top, frame_va, 0, nullptr);
     if (child == No_pid) { return No_pid; }
 
     auto* chi = at(child);
@@ -152,6 +152,8 @@ Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64
         return No_pid;
     }
     chi->snap.parent_cap = c.value().id();
+    chi->snap.as = as;
+    chi->snap.trap_stack_pa = trap_stack_pa;
     return child;
 }
 
@@ -280,46 +282,12 @@ lib::Optional<File_desc> fd_get(Pid pid, lib::u64 fd) noexcept
 void fd_set(Pid pid, lib::u64 fd, File_desc d) noexcept
 {
     auto* p = at(pid);
-    if (p != nullptr && fd < Max_fds) { p->fds[fd] = d; }
+    if (p == nullptr || fd >= Max_fds) { return; }
+    const auto old = p->fds[fd];
+    if (d.used && d.ofd != 0) { ofd_retain(d.ofd); }
+    p->fds[fd] = d;
+    if (old.used && old.ofd != 0) { ofd_release(old.ofd); }
 }
-
-//  打开文件描述的表操作。编号从 1 开始（0 表示「没有」），
-// 所以下标一律是编号减一。这张表是 fd 之间共享偏移的宿主：
-// 两个 fd 指向同一个打开文件描述时，它们的读写位置必须一起动。
-lib::u64 ofd_alloc(Pid pid) noexcept
-{
-    auto* p = at(pid);
-    if (p == nullptr) { return 0; }
-    for (lib::u64 i = 1; i <= Max_ofds; ++i) {
-        if (!p->ofds[i - 1].used) { p->ofds[i - 1].used = true; return i; }
-    }
-    return 0;
-}
-
-lib::Optional<Ofd> ofd_get(Pid pid, lib::u64 id) noexcept
-{
-    auto* p = at(pid);
-    // 0 号是「没有」，所以要显式挡掉，不能只查范围。
-    if (p == nullptr || id == 0 || id > Max_ofds) { return lib::Optional<Ofd>{}; }
-    if (!p->ofds[id - 1].used) { return lib::Optional<Ofd>{}; }
-    return lib::Optional<Ofd>{ p->ofds[id - 1] };
-}
-
-void ofd_set(Pid pid, lib::u64 id, Ofd v) noexcept
-{
-    auto* p = at(pid);
-    if (p == nullptr || id == 0 || id > Max_ofds) { return; }
-    p->ofds[id - 1] = v;
-}
-
-void ofd_copy_table(Pid from, Pid to) noexcept
-{
-    auto* src = at(from);
-    auto* dst = at(to);
-    if (src == nullptr || dst == nullptr) { return; }
-    for (usize i = 0; i < Max_ofds; ++i) { dst->ofds[i] = src->ofds[i]; }
-}
-
 
 //  取下一个「已到达且未被阻塞」的信号。
 // 先按阻塞掩码筛一遍再挑最小号：挑号顺序必须确定，
@@ -512,7 +480,7 @@ copy_user_pages(vm::Address_space const& src) noexcept
                 arch::copy_page_pa(nf.value().raw, arch::pte_pa(pte));
 
                 // 权限逐位照抄父进程：复制不能把只读页变成可写页。
-                const vm::Map_flags mf{ true,
+                const vm::Map_flags mf{ (pte & arch::PteRead) != 0,
                                         arch::pte_is_writable(pte),
                                         arch::pte_is_executable(pte),
                                         arch::pte_is_user(pte) };
@@ -595,8 +563,10 @@ void release_process(Proc& p) noexcept
     }
     p.snap = Snapshot{};
     p.caps.clear();          // 原地清空（不能整体赋值，栈上装不下那份临时对象）
-    for (usize i = 0; i < Max_fds; ++i) { p.fds[i] = File_desc{}; }
-    for (usize i = 0; i < Max_ofds; ++i) { p.ofds[i] = Ofd{}; }
+    for (auto& fd : p.fds) {
+        if (fd.used && fd.ofd != 0) { ofd_release(fd.ofd); }
+        fd = File_desc{};
+    }
     // used 最后清：它一旦为假，这个槽位就允许被下一个进程复用了。
     p.used = false;
 }

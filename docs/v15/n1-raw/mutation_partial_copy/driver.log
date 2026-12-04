@@ -1,0 +1,10 @@
+[v15] lifecycle FAIL: copy restores allocation budget
+[v15] lifecycle FAIL: copy restores allocation budget
+[v15] lifecycle FAIL: copy restores allocation budget
+[v15] lifecycle FAIL: copy restores allocation budget
+[v15] lifecycle FAIL: copy outcome matches available frames
+[v15] lifecycle FAIL: copy restores allocation budget
+[v15] lifecycle FAIL: exhaustion probes restore complete frame baseline
+[v15] lifecycle FAIL: all probes restore frame baseline
+PANIC: clone resource ownership failed (N1)
+FAIL: docs/v15/n1-raw/partial_copy

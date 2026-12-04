@@ -74,19 +74,13 @@ inline constexpr lib::usize Max_cwd = 256;
 
 //  一个打开的文件（v1 只读）。存归档条目偏移而不是裸指针 ——
 // `Snapshot` 会按值跨模块传出，裸指针会违反 F10（参见之）。
-/** @brief 打开文件描述：Linux `struct file` 的 v1 替身（参见 F3；阻塞点来自 t8）。
- *
- * POSIX 的 `dup`/`dup3`/`F_DUPFD` 共享的是打开文件描述（因此偏移也是共享的），
- * 而不是"再复制一份偏移"。旧实现把 `offset` 直接放进 `File_desc`，于是每个 fd 一份偏移
- * （实测：父 fd 读到偏移 3，`dup` 出来的 fd 仍从 0 读；参见 t8）。
- *
- * 现在偏移住在这里，`File_desc.ofd` 是它的句柄：
- *   · `openat` 分配一个新 ofd；
- *   · `dup`/`dup3`/`F_DUPFD` 只复制句柄，于是自动共享；
- *   · 最后一个引用它的 fd 被 `close` 时回收（按 fd 表扫描引用，与通道同一套做法）；
- *   · `ofd == 0`（表满 / SCM_RIGHTS 传进来的 fd / 目录游标）退回 `File_desc.offset`
- *     这个私有偏移 —— 那是明确登记的 v1 降级路径，不是静默成功。 */
+/** @brief 普通文件的共享打开描述；fd 权利与 cloexec 不属于共享状态。
+ * @note 独立 open 分配新描述，dup/fork/SCM_RIGHTS 保留同一描述的引用。
+ *       ID 含代数，关闭最后一个 fd 或消息引用才回收；不降级为私有偏移。
+ * @see ADR-0029
+ */
 inline constexpr lib::u64 Max_ofds = 32;
+inline constexpr lib::u64 Ofd_capacity = Max_procs * Max_ofds;
 
 /** @brief `File_desc.kind` 的取值（相关整理参见 t13 的 G2）。0/1/2 也是真表项（`Console`）——
  *   由 `create_root` 铸造成 `Console`（见 `seed_stdio`）。
@@ -107,8 +101,8 @@ struct File_desc {
     bool         used    = false;  // F14
     lib::u8      kind    = Fd_kind_unused;   // 见上面的 Fd_kind_* 常量
     bool         cloexec = false;  // B3-1：`O_CLOEXEC`/`FD_CLOEXEC`（`dup3`/`fcntl`）
-    lib::u64     ofd     = 0;      // F3：打开文件描述编号（0 = 用下面的私有偏移）
-    lib::u64     offset  = 0;      // 私有偏移（目录游标 / 无 ofd 的降级路径）
+    lib::u64     ofd     = 0;      // 普通文件的全局描述 ID（含代数）；其他种类为 0
+    lib::u64     offset  = 0;      // 目录游标；普通文件不得用作 OFD 降级
     lib::u64     object  = 0;      // 对象标识（`fs` 条目偏移 / `ipc` 通道下标）
     lib::Slot_id cap{};            // **后端的能力**（C5：fd 是能力的视图）
 };
@@ -118,35 +112,24 @@ struct File_desc {
  * 于是"父进程关掉了 fd 1"这种状态会被如实继承（不是无脑补回来）。 */
 void seed_stdio(Pid pid) noexcept;
 
-/* ---- 打开文件描述的表（每个进程一张）---- */
+/* ---- 普通文件的共享打开描述（内核全局有界池）---- */
 
-/**
- * @brief 分配一个打开文件描述的槽位。
- * @param[in] pid 进程号。
- * @return 新槽位编号；表满时返回 0（因此 0 不是合法的描述编号）。
- * @post 新槽位的偏移从 0 开始。
- */
-[[nodiscard]] lib::u64 ofd_alloc(Pid pid) noexcept;
-/**
- * @brief 取一个打开文件描述的副本。
- * @param[in] pid 进程号。
- * @param[in] id  描述编号。
- * @return 成功返回副本；编号无效返回空 Optional。
- * @note 返回副本而不是引用：表是模块内部状态，按值传出才不会让调用方持有裸指针
- *       （参见 F10）。
- */
-[[nodiscard]] lib::Optional<Ofd> ofd_get(Pid pid, lib::u64 id) noexcept;
-/// @brief 写回一个打开文件描述（编号无效时静默忽略）。
-void ofd_set(Pid pid, lib::u64 id, Ofd v) noexcept;
-/*  把 from 的打开文件描述表整张抄给 to。
- *  子进程继承的 fd 里带着 ofd 编号；只抄 fd 不抄这张表的话，那些编号在子进程里
- *  指向未使用的槽位，于是子进程的偏移停在 0、永远不推进。更糟的是子进程之后
- *  分配 ofd 会发出同一个编号，让继承来的 fd 与新打开的文件共用一份偏移、互相踩。 */
-void ofd_copy_table(Pid from, Pid to) noexcept;
+/** @brief 分配一份打开描述的拥有引用；耗尽返回 0。安装到 fd 后需释放临时引用。 */
+[[nodiscard]] lib::u64 ofd_alloc() noexcept;
+/** @brief 读取共享偏移副本；无效或陈旧 ID 返回空，不授予文件操作权。 */
+[[nodiscard]] lib::Optional<Ofd> ofd_get(lib::u64 id) noexcept;
+/// @brief 写回有效描述的偏移；调用者须持有引用，当前在无让出的 syscall 内串行使用。
+void ofd_set(lib::u64 id, Ofd value) noexcept;
+/// @brief 为 fd 或排队消息保留引用；传入无效 ID 属于内部协议错误。
+void ofd_retain(lib::u64 id) noexcept;
+/// @brief 释放一份拥有引用，最后引用消失后描述可复用。
+void ofd_release(lib::u64 id) noexcept;
+/// @brief 在用描述数，供资源基线自检；不是引用总数。
+[[nodiscard]] lib::usize ofds_in_use() noexcept;
 
 /// @brief 取一个 fd 表项的副本；fd 越大或未使用则返回空 Optional。
 [[nodiscard]] lib::Optional<File_desc> fd_get(Pid pid, lib::u64 fd) noexcept;
-/// @brief 写回一个 fd 表项（fd 越界时静默忽略）。
+/// @brief 写回 fd 并维护其 OFD 引用：先保留新引用再释放旧引用；不转移入参引用。
 void fd_set(Pid pid, lib::u64 fd, File_desc d) noexcept;
 
 struct Snapshot {
@@ -216,7 +199,10 @@ cap::Space::Inherit_stat last_inherit_stat() noexcept;
  * （若继承错误地要求 `Transfer`，这里会是 0。） */
 [[nodiscard]] lib::usize last_inherit_count() noexcept;
 
-/** @brief 登记一个子进程（能力空间先空着，随后由 `inherit_caps` 填）。 */
+/** @brief 登记一个子进程（能力空间先空着，随后由 `inherit_caps` 填）。
+ * @post 成功才消费 as 与 trap_stack_pa；返回 No_pid 时两者仍归调用方，且不残留临时记录。
+ * @see ADR-0029
+ */
 [[nodiscard]] Pid create_child(Pid parent, vm::Address_space as, lib::u64 entry,
                                lib::u64 stack_top, lib::u64 frame_va,
                                lib::u64 trap_stack_pa) noexcept;

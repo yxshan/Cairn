@@ -171,6 +171,8 @@ static void run_selftests_io_proc() noexcept
     if (!verify_fs())                { lib::panic("read-only initramfs is broken (V11)"); }
     lib::puts("[m0] fs OK\n");
 
+    if (!verify_clone_lifecycle())   { lib::panic("clone resource ownership failed (N1)"); }
+    lib::kprintf("[m0] N1 lifecycle OK\n");
     if (!verify_user_mode())         { lib::panic("user-mode program did not run (V8)"); }
     lib::puts("[m0] user OK\n");
 

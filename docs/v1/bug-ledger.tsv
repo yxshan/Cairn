@@ -74,3 +74,7 @@ t10-fix-V4	low	t10-fix	docs/v1/注释整改-B.md:unknown	更正 B 报告对 .o �
 清单-4	medium	清单	unknown	其余独立缺陷（R2/R3 等，待主链验证后修）	closed	unknown	待完成清单.md:473；待完成清单.md:480
 清单-5	low	清单	unknown	t8 复审留下的四条非阻塞观察（已修）	closed	unknown	待完成清单.md:514
 清单-6	low	清单	unknown	t7 复审 t6 的四条非阻塞观察（归档，第二波处理）	open	unknown	待完成清单.md:614
+v15-ofd	high	v15-N1	src/proc/proc.cpp:unknown	fork/SCM_RIGHTS不共享普通文件偏移	closed	unknown	../v15/N1.md:9
+v15-clone	high	v15-N1	src/proc/proc.cpp:unknown	create_child失败消费调用方资源导致调用方重复清理	closed	unknown	../v15/N1.md:10
+v15-copy-access	high	v15-N1	src/proc/proc.cpp:unknown	复制execute-only用户页意外添加Read权限	closed	unknown	../v15/N1.md:11
+v15-recv-discard	medium	v15-N1	src/syscall/syscall_ipc.cpp:unknown	无控制缓冲接收遗留临时能力；消息引用需完整丢弃协议	closed	unknown	../v15/N1.md:12

@@ -24,6 +24,14 @@
 
 namespace kernel::ipc {
 
+void discard_attachment(Message& msg) noexcept
+{
+    if (msg.attachment.token != 0 && msg.attachment.discard != nullptr) {
+        msg.attachment.discard(msg.attachment.token);
+    }
+    msg.attachment = Attachment{};
+}
+
 namespace {
 
 using lib::u8;
@@ -170,6 +178,7 @@ lib::Result<Message, Err> recv_at(kernel::cap::Space& sp, lib::Slot_id ch) noexc
 
     // 先出队再铸造新槽位：顺序反过来的话，铸造失败会让消息永远留在队首。
     Message m = q.slot[q.head];
+    q.slot[q.head] = Message{}; // 消息的唯一附件引用随返回值移出队列
     q.head = static_cast<u8>((q.head + 1) % Queue_len);
     --q.count;
 
@@ -181,6 +190,7 @@ lib::Result<Message, Err> recv_at(kernel::cap::Space& sp, lib::Slot_id ch) noexc
         const auto fresh = sp.install_contents(m.cap_kind, m.cap_object, m.cap_rights,
                                                m.cap_generic);
         if (!fresh.has_value()) {
+            discard_attachment(m); // 已出队，槽位安装失败也必须释放消息资源
             return lib::Result<Message, Err>{ lib::unexpected(Err::Would_block) };
         }
         m.cap = fresh.value();
@@ -224,6 +234,7 @@ void release(usize channel) noexcept
     // 触发 `-Wframe-larger-than=4096`（M0-13 的 `cap::Space{}` 是同一类问题）。
     // 逐字段清零既避免了临时对象，也保证不会漏掉某个下标。
     auto& q = g_queues[channel];
+    for (auto& msg : q.slot) { discard_attachment(msg); msg = Message{}; }
     q.live = false;
     q.head = 0;  q.tail = 0;  q.count = 0;
     q.mode = 0;  q.rpos = 0;  q.wpos = 0;  q.used = 0;

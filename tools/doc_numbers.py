@@ -36,8 +36,8 @@ def sh(cmd: list[str]) -> str:
 
 
 def tracked(dirs: list[str]) -> list[str]:
-    """按目录取被跟踪的代码文件；按扩展名过滤（不用 git 的 glob，避免全局匹配）。"""
-    out = sh(["git", "ls-files", *dirs]).splitlines()
+    """按目录取已跟踪和未忽略的新代码文件；按扩展名过滤（不用 git 的 glob，避免全局匹配）。"""
+    out = sh(["git", "ls-files", "--cached", "--others", "--exclude-standard", *dirs]).splitlines()
     return [p for p in out if p.endswith(CODE_EXT)]
 
 

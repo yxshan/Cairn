@@ -62,12 +62,13 @@ template <class T, auto S>
     nd.offset  = init_offset;
 
     if (use_ofd) {
-        const lib::u64 od = proc::ofd_alloc(me);
+        const lib::u64 od = proc::ofd_alloc();
         if (od == 0) { (void)sp.release(minted.value().id()); return 0; }
         nd.ofd = od;
-        proc::ofd_set(me, od, proc::Ofd{ true, init_offset });
+        proc::ofd_set(od, proc::Ofd{ true, init_offset });
     }
     proc::fd_set(me, fd, nd);
+    if (nd.ofd != 0) { proc::ofd_release(nd.ofd); } // fd_set 已取得自己的引用
     return fd;
 }
 
@@ -816,11 +817,11 @@ lib::i64 wait4_scan(proc::Pid me, proc::Pid target, bool nohang, lib::u64 status
 [[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept;
 [[nodiscard]] lib::i64 fd_write(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept;
 [[nodiscard]] lib::i64 read_channel(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
-[[nodiscard]] lib::i64 read_file(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 read_file(proc::Pid me, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
 [[nodiscard]] lib::i64 write_channel(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
-[[nodiscard]] lib::i64 write_file(proc::Pid me, lib::u64 fd, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
+[[nodiscard]] lib::i64 write_file(proc::Pid me, const lib::Optional<proc::File_desc>& d, lib::u64 uva, lib::u64 len) noexcept;
 [[nodiscard]] lib::i64 write_console(lib::u64 uva, lib::u64 len) noexcept;
-void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d, const lib::Optional<proc::Ofd>& ofd, lib::u64 done) noexcept;
+void advance_offset(lib::u64 id, proc::Ofd value, lib::u64 done) noexcept;
 [[nodiscard]] lib::u16 ppoll_revents(proc::Pid me, lib::i32 raw_fd, lib::u16 want) noexcept;
 [[nodiscard]] lib::i64 do_read(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
 [[nodiscard]] lib::i64 do_write(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;

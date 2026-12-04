@@ -1,0 +1,3 @@
+[v15] lifecycle FAIL: reap releases parent capability
+PANIC: clone resource ownership failed (N1)
+FAIL: docs/v15/n1-raw/reap_cap

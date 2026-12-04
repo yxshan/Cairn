@@ -31,7 +31,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
         return 0;
     }
     if (d.value().kind == 2) { return read_channel(me, fd, d, uva, len); }
-    return read_file(me, fd, d, uva, len);
+    return read_file(me, d, uva, len);
 }
 
 
@@ -47,7 +47,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     // 只有"表里没有"时才回落到"1/2 = 控制台"这个 v1 默认。
     // （"fd 0/1/2 成为真表项"正是这一步；重定向 `> file` 依赖它。）
     if (table_used && d.value().kind == 2) { return write_channel(me, fd, d, uva, len); }
-    if (table_used && d.value().kind == proc::Fd_kind_file) { return write_file(me, fd, d, uva, len); }
+    if (table_used && d.value().kind == proc::Fd_kind_file) { return write_file(me, d, uva, len); }
     if (table_used && d.value().kind == proc::Fd_kind_console) { return write_console(uva, len); }
     // 不再"表里没有也往控制台写"。0/1/2 现在有真表项，所以 `close(1)` 之后
     // `write(1, …)` 必须回 `-EBADF`（Linux 语义），而不是悄悄写到串口 ——
@@ -102,7 +102,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
 }
 
 
-[[nodiscard]] lib::i64 read_file(proc::Pid me, lib::u64 fd,
+[[nodiscard]] lib::i64 read_file(proc::Pid me,
                                  const lib::Optional<proc::File_desc>& d,
                                  lib::u64 uva, lib::u64 len) noexcept
 {
@@ -114,10 +114,10 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     }
     // 偏移的真正宿主是打开文件描述（ofd）。`dup` 出来的 fd 与原来那个共享同一个
     // `ofd`，所以在任一边 `read`/`lseek` 都会移动另一个 fd 看到的偏移（POSIX）。
-    // `ofd == 0` 时退回 fd 的私有偏移：那是 SCM_RIGHTS 传进来的 fd，
-    // 或"ofd 表满"时的降级路径，两者都不共享偏移。
-    const auto ofd = proc::ofd_get(me, d.value().ofd);
-    const lib::u64 start = ofd.has_value() ? ofd.value().offset : d.value().offset;
+    // 普通文件必须有有效描述；失效时返回错误，不静默退回私有偏移。
+    const auto ofd = proc::ofd_get(d.value().ofd);
+    if (!ofd.has_value()) { return -9; }
+    const lib::u64 start = ofd.value().offset;
 
     // 读循环与写循环同构：中途失败但已经读到东西就是短读，按 POSIX 返回累计值；
     // 一次都没读到才把 `-EIO` 透出去。`r == 0` 是 EOF，读循环在这里正常结束。
@@ -132,7 +132,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
         done += r.value();
         if (r.value() < n) { break; }
     }
-    advance_offset(me, fd, d.value(), ofd, done);
+    advance_offset(d.value().ofd, ofd.value(), done);
     return static_cast<lib::i64>(done);
 }
 
@@ -180,7 +180,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
 }
 
 
-[[nodiscard]] lib::i64 write_file(proc::Pid me, lib::u64 fd,
+[[nodiscard]] lib::i64 write_file(proc::Pid me,
                                   const lib::Optional<proc::File_desc>& d,
                                   lib::u64 uva, lib::u64 len) noexcept
 {
@@ -199,8 +199,9 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     // 拿不到"有 Write 权利又指向归档条目"的 fd。保留作纵深防御，见已知限制清单。
     if (!fs::overlay_is(d.value().object)) { return -30; }         // -EROFS
 
-    const auto ofd = proc::ofd_get(me, d.value().ofd);
-    const lib::u64 start = ofd.has_value() ? ofd.value().offset : d.value().offset;
+    const auto ofd = proc::ofd_get(d.value().ofd);
+    if (!ofd.has_value()) { return -9; }
+    const lib::u64 start = ofd.value().offset;
 
     lib::u8 chunk[kChunk]{};
     lib::u64 done = 0;
@@ -220,7 +221,7 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
     }
     // 偏移只在真的写了东西时才推进，而且推进量与返回值一致 ——
     // 短写时如果按请求长度推进，下一次写就会跳过一段没写过的位置。
-    advance_offset(me, fd, d.value(), ofd, done);
+    advance_offset(d.value().ofd, ofd.value(), done);
     return static_cast<lib::i64>(done);
 }
 
@@ -239,19 +240,11 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
 }
 
 
-void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d,
-                    const lib::Optional<proc::Ofd>& ofd, lib::u64 done) noexcept
+void advance_offset(lib::u64 id, proc::Ofd value, lib::u64 done) noexcept
 {
     if (done == 0) { return; }
-    if (ofd.has_value()) {
-        auto o = ofd.value();
-        o.offset += done;
-        proc::ofd_set(me, d.ofd, o);
-        return;
-    }
-    auto nd = d;
-    nd.offset += done;
-    proc::fd_set(me, fd, nd);
+    value.offset += done;
+    proc::ofd_set(id, value);
 }
 
 
@@ -479,21 +472,16 @@ void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d,
     const auto off = static_cast<lib::i64>(a1);                                  // 有符号
     // `SEEK_CUR` 的基准与结果的落点都必须是共享的打开文件描述：
     // 用 fd 的私有偏移会让 `dup` 出来的另一个 fd 看不到这次移动。
-    const auto ofd = proc::ofd_get(me, d.value().ofd);
-    const lib::u64 cur = ofd.has_value() ? ofd.value().offset : d.value().offset;
+    const auto ofd = proc::ofd_get(d.value().ofd);
+    if (!ofd.has_value()) { return -9; }
+    const lib::u64 cur = ofd.value().offset;
     const lib::i64 base = lseek_base_of(a2, cur, size);
     if (base < 0) { return static_cast<lib::i64>(-22); }                     // -EINVAL
     const lib::i64 nv = base + off;
     if (nv < 0) { return static_cast<lib::i64>(-22); }
-    if (ofd.has_value()) {
-        auto o = ofd.value();
-        o.offset = static_cast<lib::u64>(nv);
-        proc::ofd_set(me, d.value().ofd, o);
-    } else {
-        auto nd = d.value();
-        nd.offset = static_cast<lib::u64>(nv);
-        proc::fd_set(me, a0, nd);
-    }
+    auto value = ofd.value();
+    value.offset = static_cast<lib::u64>(nv);
+    proc::ofd_set(d.value().ofd, value);
     return nv;
 }
 
@@ -556,17 +544,6 @@ void advance_offset(proc::Pid me, lib::u64 fd, const proc::File_desc& d,
     return false;
 }
 
-/* 本进程里还有别的 fd 共享同一个打开文件描述吗。 */
-[[nodiscard]] static bool ofd_in_use(proc::Pid me, lib::u64 fd, lib::u64 ofd) noexcept
-{
-    for (lib::u64 k = 0; k < proc::Max_fds; ++k) {
-        if (k == fd) { continue; }
-        const auto x = proc::fd_get(me, k);
-        if (x.has_value() && x.value().used && x.value().ofd == ofd) { return true; }
-    }
-    return false;
-}
-
 void close_fd(proc::Pid me, lib::u64 fd) noexcept
 {
     const auto d = proc::fd_get(me, fd);
@@ -578,11 +555,7 @@ void close_fd(proc::Pid me, lib::u64 fd) noexcept
         const lib::u64 ch = d.value().object;
         if (!channel_in_use(me, fd, ch)) { ipc::release(static_cast<lib::usize>(ch)); }
     }
-    // 打开文件描述：只在最后一个引用者消失时才回收。
-    // 早了会让 `dup` 出来的另一个 fd 失去共享偏移；晚了就是泄漏槽位。
-    if (d.value().ofd != 0 && !ofd_in_use(me, fd, d.value().ofd)) {
-        proc::ofd_set(me, d.value().ofd, proc::Ofd{});
-    }
+    // fd_set 释放这一份引用；其他进程和排队消息可继续持有共享描述。
     proc::fd_set(me, fd, proc::File_desc{});          // used = false
 }
 

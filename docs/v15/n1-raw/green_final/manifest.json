@@ -1,0 +1,39 @@
+{
+  "build": [
+    "make",
+    "--no-print-directory",
+    "FAST=1",
+    "all"
+  ],
+  "qemu": [
+    "qemu-system-riscv64",
+    "-machine",
+    "virt",
+    "-m",
+    "512M",
+    "-nographic",
+    "-bios",
+    "default",
+    "-kernel",
+    "build/kernel.bin",
+    "-drive",
+    "if=none,file=/Users/a1-6/Desktop/chat/docs/v15/n1-raw/green_final/disk.img,format=raw,id=hd0",
+    "-device",
+    "virtio-blk-device,drive=hd0",
+    "-global",
+    "virtio-mmio.force-legacy=false",
+    "-chardev",
+    "file,id=trace,path=build/trace.out",
+    "-device",
+    "virtio-serial-device",
+    "-device",
+    "virtconsole,chardev=trace"
+  ],
+  "sha256": {
+    "build/kernel.bin": "64e932c1954ee2e8dafaf7a0587639541ac6e2d547973a974c0bcaf759a244c6",
+    "build/initramfs.cpio": "5be44571363b69a943caeaf913d92371696e6642c81c40f04ccddc65baa31081",
+    "user/busybox": "8ab4863abdfdb5b997fc770ee57a8e03e2f5f957af82013c8275b4d5fe568481"
+  },
+  "commit": "4c29ebe882c0555fc5a59b82033431c27d866e99",
+  "diff_sha256": "41cf63126d4c5b55e99d3c165c4dbac8f01f68eb2250c3715b7c75700df4981a"
+}

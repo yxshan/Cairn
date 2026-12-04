@@ -226,6 +226,10 @@ namespace kernel::syscall {
     if (!copy.has_value()) { return static_cast<lib::i64>(-9); }
     msg.has_cap = true;
     msg.cap = copy.value();
+    if (pd.value().ofd != 0) {
+        proc::ofd_retain(pd.value().ofd);
+        msg.attachment = ipc::Attachment{ pd.value().ofd, &proc::ofd_release };
+    }
     return static_cast<lib::i64>(0);
 }
 
@@ -248,6 +252,17 @@ namespace kernel::syscall {
     return sendmsg_one_fd(me, rd_le32(ctl + 16), msg);
 }
 
+
+[[nodiscard]] static lib::i64 sendmsg_error(ipc::Err error) noexcept
+{
+    switch (error) {
+    case ipc::Err::Would_block: return static_cast<lib::i64>(-11);   // -EAGAIN：重试有意义
+    case ipc::Err::No_transfer: return static_cast<lib::i64>(-1);    // -EPERM：能力层拒绝
+    case ipc::Err::Bad_handle:  return static_cast<lib::i64>(-9);    // -EBADF：这个 fd 不能发
+    case ipc::Err::No_such_cap: return static_cast<lib::i64>(-9);    // -EBADF：附带的能力不存在
+    }
+    return static_cast<lib::i64>(-1);
+}
 
 [[nodiscard]] lib::i64 do_sendmsg(lib::u64 a0, lib::u64 a1) noexcept
 {
@@ -274,22 +289,9 @@ namespace kernel::syscall {
     // 时不消耗它，不还的话每失败一次就漏掉一个能力槽。
     // （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 5 条）
     if (msg.has_cap) { (void)proc::space_of(me).release(msg.cap); }
+    ipc::discard_attachment(msg);
 
-    /*
-     * 拒绝语义（参见 ADR-0025）：失败不能一律压成 -EAGAIN ——
-     * 那会让「这份能力本来就不许交出去」看起来像「队列满，稍后再试」，
-     * 用户态重试一万次结果也一样。这里按 ipc::Err 逐一映射。
-     *
-     * 拒绝之后源 fd 与源槽位必须原样：send_at 只在闸门通过【之后】才消耗源槽位，
-     * 而 sendmsg_one_fd 送出去的是 duplicate_slot 的副本，所以失败不动用户态那一份。
-     */
-    switch (r.error()) {
-    case ipc::Err::Would_block: return static_cast<lib::i64>(-11);   // -EAGAIN：重试有意义
-    case ipc::Err::No_transfer: return static_cast<lib::i64>(-1);    // -EPERM：能力层拒绝
-    case ipc::Err::Bad_handle:  return static_cast<lib::i64>(-9);    // -EBADF：这个 fd 不能发
-    case ipc::Err::No_such_cap: return static_cast<lib::i64>(-9);    // -EBADF：附带的能力不存在
-    }
-    return static_cast<lib::i64>(-1);
+    return sendmsg_error(r.error());
 }
 
 
@@ -388,9 +390,11 @@ namespace kernel::syscall {
 
     proc::File_desc nd{};
     nd.used = true;
-    nd.kind = (r.cap_kind == cap::Kind::File) ? 1 : 2;
+    nd.kind = (r.cap_kind == cap::Kind::File) ? proc::Fd_kind_file
+            : ((r.cap_kind == cap::Kind::Dir) ? proc::Fd_kind_dir : proc::Fd_kind_channel);
     nd.object = r.cap_object;
     nd.cap = r.cap;
+    nd.ofd = r.attachment.token;
     proc::fd_set(me, fd, nd);
 
     lib::u8 ctl[20]{};
@@ -429,15 +433,18 @@ namespace kernel::syscall {
         return static_cast<lib::i64>(-24);                          // -EMFILE
     }
 
-    const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
+    auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
     if (!r.has_value()) { return static_cast<lib::i64>(-11); }      // -EAGAIN
 
     // 负值是错误；非负值是实际写进接收向量的字节数（可能小于消息长度）。
     const lib::i64 w = recvmsg_write_iov(h.value(), r.value());
-    if (w < 0) { return w; }
-    const lib::i64 i = recvmsg_install_cap(me, r.value(), h.value().ctl_ptr);
-    if (i != 0) { return i; }
-    return w;
+    const lib::i64 installed = w < 0 ? w : recvmsg_install_cap(me, r.value(), h.value().ctl_ptr);
+    // fd_set 已取得自己的 OFD 引用；无控制缓冲或安装失败时还要释放临时能力。
+    if (r.value().has_cap && (installed < 0 || h.value().ctl_ptr == 0)) {
+        (void)proc::space_of(me).release(r.value().cap);
+    }
+    ipc::discard_attachment(r.value());
+    return installed < 0 ? installed : w;
 }
 
 

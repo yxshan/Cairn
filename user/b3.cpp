@@ -1269,7 +1269,7 @@ static void check_socketpair_no_leak_on_emfile() noexcept
 
 /* fork 要把打开文件描述的偏移继承过去。
  * 判据：父先读 2 字节（偏移到 2），fork；子再读 1 字节并把该字节作为退出码；
- * 父随后自己读 1 字节。两者必须是同一个字节。
+ * 父等待后再读下一字节，精确检查共享偏移到 4；不能因相邻字节相同而假绿。
  * 子进程的 ofd 表没被抄过去时，它退回私有偏移 0，读到的是第 0 个字节。 */
 static void check_fork_inherits_ofd_offset() noexcept
 {
@@ -1300,8 +1300,9 @@ static void check_fork_inherits_ofd_offset() noexcept
     u8 mine = 0;
     const i64 r2 = usr::sys3(usr::Nr_read, static_cast<u64>(fd),
                              reinterpret_cast<u64>(&mine), 1);
-    report("ofd: 子进程读到的字节 = 父随后读到的字节",
-           r2 == 1 && child_byte == static_cast<i64>(mine), child_byte);
+    const i64 shared = usr::sys3(usr::Nr_lseek, static_cast<u64>(fd), 0, 1);
+    report("ofd: 子读后父再读，共享偏移精确到 4",
+           r2 == 1 && child_byte == 'l' && mine == 'l' && shared == 4, shared);
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 

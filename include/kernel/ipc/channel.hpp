@@ -51,6 +51,14 @@ enum class Err : lib::u8 {
  *            `cap_kind`/`cap_object`/`cap_rights`/`cap_generic` 四个内容字段。
  *            带内容而不是带槽位号，因为槽位号只在发送方的能力空间里有意义。
  */
+/** @brief 消息携带的内核资源引用；成功发送后归队列，成功接收后归调用方。
+ * @note token 对 ipc 不透明，discard 由资源所有者提供；失败发送不消费附件。
+ */
+struct Attachment {
+    lib::u64 token = 0;
+    void (*discard)(lib::u64) noexcept = nullptr;
+};
+
 struct Message {
     lib::u64     w0      = 0;      // F14
     lib::u64     w1      = 0;
@@ -66,7 +74,11 @@ struct Message {
     lib::u64     cap_object  = 0;
     lib::u16     cap_rights  = 0;
     lib::u8      cap_generic = 0;
+    Attachment   attachment{};
 };
+
+/// @brief 丢弃并清空一份消息附件；不处理安装到能力空间的槽位。
+void discard_attachment(Message& msg) noexcept;
 
 /** @brief `Channel` 对象类型（带权利类型之一，参见 S3.7.2）。
  * 与 `Frame` 同样的形态：权利在类型里，构造入口在所属模块。 */

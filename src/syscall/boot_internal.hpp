@@ -44,6 +44,7 @@ void print_hex(const char* label, u64 v) noexcept;
 [[nodiscard]] bool verify_blk() noexcept;
 [[nodiscard]] bool verify_fs() noexcept;
 [[nodiscard]] bool verify_user_mode() noexcept;
+[[nodiscard]] bool verify_clone_lifecycle() noexcept;
 [[nodiscard]] bool verify_processes() noexcept;
 [[nodiscard]] bool verify_channel() noexcept;
 void burn(lib::u64 hundred_us) noexcept;

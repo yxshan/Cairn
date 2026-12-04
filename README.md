@@ -1,5 +1,7 @@
 # Cairn
 
+接手开发先读[项目契约](docs/项目契约.md)、[当前进度](docs/项目进度.md)和[接手指南](docs/接手指南.md)。当前仍是静态 BusyBox 非交互内核；单终端交互和文件跨重启保存是后继阶段目标。
+
 **Cairn** is a monolithic capability OS written from scratch — C++20, RISC-V64, S-mode only,
 running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 
@@ -16,15 +18,15 @@ running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 <!-- doc-numbers:begin -->
 <!-- 本块由 tools/doc_numbers.py --write 生成，--check 校验；不要手改。 -->
 - 判据（`user/b3.cpp` 的 `report(` 次数）：**256**
-- `Makefile` 的 `grep -q` 条数：**103**
-- 其中读 `build/run.log` 的行数：**102**
-- `gate-audit` 的门禁模式数（去重后）：**100**
-- `src/` 行数：**13544**
-- `include/` 行数：**5137**
-- `src/` + `include/` 行数（这是「源码」的默认口径）：**18681**
-- 再加 `user/`：**22754**
-- `test/` + `verify/` 行数：**9696**
-- 全部 `.cpp/.hpp/.h/.S` 行数：**33131**
+- `Makefile` 的 `grep -q` 条数：**106**
+- 其中读 `build/run.log` 的行数：**105**
+- `gate-audit` 的门禁模式数（去重后）：**103**
+- `src/` 行数：**13851**
+- `include/` 行数：**5135**
+- `src/` + `include/` 行数（这是「源码」的默认口径）：**18986**
+- 再加 `user/`：**23518**
+- `test/` + `verify/` 行数：**9836**
+- 全部 `.cpp/.hpp/.h/.S` 行数：**34035**
 - F11 基线行数：**35**
 - F4 基线行数：**49**
 - 基线数据行数（不含注释头）：**84**
@@ -99,10 +101,13 @@ macOS + Homebrew 的默认路径写在 `Makefile` 顶部；换平台改那几行
 
 | 文件 | 内容 |
 |---|---|
-| [`docs/OS制作标准.md`](docs/OS制作标准.md) | 带编号的接口标准（`S5.x` 等条款），契约的单一真相 |
-| [`docs/adr/`](docs/adr/) | 26 份架构决策记录，含被否决的方案与理由 |
+| [项目契约](docs/项目契约.md) | 系统定位、能力逻辑、关键属性、范围与保证 |
+| [项目进度](docs/项目进度.md) | 当前实现、证据缺口、下一项工作与代码入口 |
+| [接手指南](docs/接手指南.md) | 阅读顺序、开发、检查与交付 |
+| [`docs/OS制作标准.md`](docs/OS制作标准.md) | 保留 S/C/F 编号的工程与接口细则，受项目契约约束 |
+| [ADR 主题索引](docs/adr/README.md) | 已决设计、取代关系与变更依据 |
 | [`docs/v1/verify/V14.md`](docs/v1/verify/V14.md) | V14 验收记录：偏离、覆盖边界、关账声明 |
-| [`docs/v1/交接-V14进度.md`](docs/v1/交接-V14进度.md) | 交接文档：方法、踩过的坑、还开着什么 |
+| [历史分类索引](docs/history/README.md) | 旧计划、审计、整改、调研与原始证据；原路径保留 |
 | [`docs/abi/`](docs/abi/) | syscall 编号表（Linux 生成表 + 本 OS 扩展表分开维护） |
 
 ## 许可
