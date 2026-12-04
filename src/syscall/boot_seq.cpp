@@ -96,6 +96,21 @@ void burn(lib::u64 hundred_us) noexcept
  *
  * 顺序有含义：`boot.S` 里那个无栈的 trap 向量只能报错停机，必须在打开任何中断之前
  * 换成真的那个；三个钩子必须在任何自检之前注册好（自检本身会产生陷入）。 */
+static void channel_changed(lib::usize channel) noexcept
+{
+    sched::notify({sched::Wait_kind::Channel, channel});
+}
+
+static void process_changed(proc::Pid pid) noexcept
+{
+    if (proc::has_interrupting_signal(pid)) { sched::interrupt(proc::entity_of(pid)); }
+    const auto p = proc::get(pid);
+    if (p.has_value() && p.value().state == proc::State::Zombie) {
+        sched::notify({sched::Wait_kind::Process, pid});
+        sched::notify({sched::Wait_kind::Io, 0}); // 活端点扫描不再计入僵尸。
+    }
+}
+
 static void boot_install_kernel_hooks() noexcept
 {
     install_effects();
@@ -109,6 +124,13 @@ static void boot_install_kernel_hooks() noexcept
     if (!arch::register_fault_hook(&syscall::on_user_fault)) { lib::panic("fault hook busy"); }
     if (!sched::register_switch_hook(&syscall::switch_to_process)) { lib::panic("switch hook busy"); }
 
+    if (!sched::register_wait_hooks(&arch::read_time, &arch::wait_with_interrupts)) {
+        lib::panic("wait hooks busy");
+    }
+
+    if (!ipc::register_change_hook(&channel_changed) || !proc::register_event_hook(&process_changed)) {
+        lib::panic("event hooks busy");
+    }
     lib::puts("\n[m0] v1 kernel: boot ok\n");
     print_hex("sbi spec", static_cast<u64>(arch::sbi_call(0x10, 0).value));
 }
@@ -173,6 +195,7 @@ static void run_selftests_io_proc() noexcept
 
     if (!verify_clone_lifecycle())   { lib::panic("clone resource ownership failed (N1)"); }
     lib::kprintf("[m0] N1 lifecycle OK\n");
+    if (!verify_waits()) { lib::panic("wait protocol failed (N2)"); }
     if (!verify_user_mode())         { lib::panic("user-mode program did not run (V8)"); }
     lib::puts("[m0] user OK\n");
 

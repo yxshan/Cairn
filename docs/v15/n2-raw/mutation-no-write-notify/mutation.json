@@ -1,0 +1,9 @@
+{
+  "source": "src/ipc/channel.cpp",
+  "before": "    if (wrote != 0) { changed(channel); }",
+  "after": "    // mutation: omit byte-write notification",
+  "original_sha256": "bd72467b0a647b849033b88f7d431c10cf4c8c53962a4ffb976efecf4deff6c1",
+  "mutant_sha256": "7588fa3c79fea06def27de1150f751f9163e0b9d2bdb6ea088c7aca1ae9f0fab",
+  "runner_exit": 1,
+  "isolated_root": "/var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/cairn-n2-no-write-notify-fpop91tu"
+}

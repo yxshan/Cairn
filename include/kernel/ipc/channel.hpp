@@ -8,7 +8,7 @@
  *          附带能力的跨主体传递、环形缓冲的读写与回收。
  * @nonresp 不决定"谁能用这个通道"：授权靠能力（`Send`/`Recv` 两种权利），本模块只按
  *          权利放行。也不实现阻塞 —— 队列满或空一律立刻返回 `Would_block`，
- *          等待与唤醒留给 `lib` 的等待者抽象加调度。
+ *          等待与唤醒经通知钩子交给组合根与调度器。
  * @onfail  失败返回 `Err`（`Would_block` / `Bad_handle` / `No_transfer` /
  *          `No_such_cap`），由调用方翻译成 errno。本模块不 panic。
  *
@@ -26,6 +26,13 @@
 #include <kernel/lib/types.hpp>
 
 namespace kernel::ipc {
+
+/** @brief 状态变化仅通知；组合根据此唤醒，不允许回调重入通道操作。 */
+using Change_hook = void (*)(lib::usize);
+[[nodiscard]] bool register_change_hook(Change_hook hook) noexcept;
+struct Readiness { bool valid = false; bool readable = false; bool writable = false; };
+/** @brief 无副作用快照；授权必须由调用方先校验，不能据此创建句柄。 */
+[[nodiscard]] Readiness readiness(lib::usize channel) noexcept;
 
 inline constexpr lib::usize Max_channels = 16;   // 管道/套接字槽位（参见 P0-3）
 /**

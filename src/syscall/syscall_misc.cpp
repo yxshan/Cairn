@@ -11,27 +11,25 @@ namespace kernel::syscall {
 
 [[nodiscard]] lib::i64 do_nanosleep(lib::u64 a0, lib::u64 a1) noexcept
 {
-    // `busybox sleep 1` 曾以 exit 0 结束却根本没睡（`nanosleep` 回了 ENOSYS）。
-    // 这不是"范围外就可以不管"：`sleep` 被用作门禁或节拍时会静默假通过。
-    // v1 的实现是"让出 + 看 `time` CSR"（10 MHz）：它真的等到墙上时间过去，
-    // 而且 `sched::yield()` 让时钟中断与别的进程照常跑（不是忙等独占 hart）。
-    if (a0 == 0 || !vm::user_ok(a0, 16, false)) { return -14; }
-    lib::u8 ts[16]{};
-    arch::copy_from_user(ts, a0, sizeof(ts));
-    const lib::u64 sec  = rd_le64(ts + 0);
-    const lib::u64 nsec = rd_le64(ts + 8);
-    /* 上限 1 小时 + nsec 合法域检查：挡住"回绕成 584 年"的输入 */
-    if (nsec >= 1'000'000'000ull || sec > 3600ull) { return -22; }
-    const lib::u64 ticks = sec * 10'000'000ull + nsec / 100ull;     // 10 MHz 则 100 ns/tick
-    const lib::u64 until = arch::read_time() + ticks;
-    while (arch::read_time() < until) { sched::yield(); }
-    //  没睡满也回 0？——不：v1 不用信号打断睡眠，所以走到这里就是睡满了。
-    // `rem`（a1）只在被信号打断时才有意义，这里显式清零。
-    if (a1 != 0 && vm::user_ok(a1, 16, true)) {
-        const lib::u8 z[16]{};
-        arch::copy_to_user(a1, z, sizeof(z));
+    if (a0 == 0) { return -14; }
+    lib::u64 until = 0;
+    const auto error = wait_deadline(a0, until);
+    if (error != 0) { return error; }
+    if (a1 != 0 && !vm::user_ok(a1, 16, true)) { return -14; }
+    lib::i64 result = 0;
+    while (arch::read_time() < until) {
+        result = wait_event({sched::Wait_kind::Timer, 0}, sched::event_epoch(), until);
+        if (result <= 0) { break; }
     }
-    return static_cast<lib::i64>(0);
+    if (a1 != 0) {
+        const auto now = arch::read_time();
+        const auto remaining = until > now ? (until - now) * 100 : 0;
+        lib::u8 ts[16]{};
+        wr_le64(ts, remaining / 1'000'000'000ull);
+        wr_le64(ts + 8, remaining % 1'000'000'000ull);
+        arch::copy_to_user(a1, ts, sizeof(ts));
+    }
+    return result < 0 ? result : 0;
 }
 
 

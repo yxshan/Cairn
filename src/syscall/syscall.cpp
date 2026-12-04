@@ -733,37 +733,6 @@ namespace {
     return 0;
 }
 
-//  `ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)` 的 v1 最小实现。
-//
-// 只做一件被实测需要的事：报告每个 fd 当前的可读/可写状态（零超时的用法）。
-// busybox 在管道循环里用零超时的 `ppoll` 判"这几个 fd 现在能不能读"，
-// 而 B3-3 的 `echo x | while read l` 正落在那条路径上（实测它报 `ENOSYS nr=73`）。
-//
-// 已知偏离（如实登记，不假装支持）：不阻塞、超时被忽略。真正要睡就走
-// `nanosleep`；v1 没有等待队列，假装阻塞只会在别处变成挂死。
-/* 单个 pollfd 的 revents。抽出来是为了把 do_ppoll 的嵌套降下来，逻辑一字不改。
- * 控制台 / 文件 / 目录：v1 没有等待队列，如实报"随时可读可写"（不是猜：这三类在我们的
- * 实现里确实不会阻塞）。写端全关也算"可读"（`read` 立刻回 0 = EOF），顺带报 `POLLHUP`。 */
-
-[[nodiscard, gnu::noinline]] lib::i64 do_ppoll(lib::u64 ufds, lib::u64 nfds) noexcept
-{
-    if (nfds > 16) { return -22; }                                       // -EINVAL
-    const auto me = proc::current();
-    lib::u64 ready = 0;
-    for (lib::u64 i = 0; i < nfds; ++i) {
-        if (!vm::user_ok(ufds + i * 8, 8, true)) { return -14; }         // -EFAULT
-        lib::u8 pb[8]{};
-        arch::copy_from_user(pb, ufds + i * 8, sizeof(pb));
-        const auto raw_fd = static_cast<lib::i32>(rd_le32(pb));
-        const lib::u16 want = rd_le16(pb + 4);
-        const lib::u16 rev = ppoll_revents(me, raw_fd, want);
-        wr_le16(pb + 6, rev);
-        arch::copy_to_user(ufds + i * 8, pb, sizeof(pb));
-        if (rev != 0) { ++ready; }
-    }
-    return static_cast<lib::i64>(ready);
-}
-
 //  `brk`/`mmap`/`munmap` 必须改进程自己那份地址空间。
 //
 // 旧实现走 `vm::user_brk/user_mmap/user_munmap` —— 那三个入口改的是 `vm` 模块内部
@@ -1414,7 +1383,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
 
     case Nr_ppoll:
-        f.x[10] = static_cast<u64>(do_ppoll(a0, a1));
+        f.x[10] = static_cast<u64>(do_ppoll(a0, a1, a2, a3, a4));
         break;
 
     case Nr_dup: {

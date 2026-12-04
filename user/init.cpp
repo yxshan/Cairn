@@ -643,6 +643,25 @@ void run_n1_tests() noexcept
     usr::write_str("\n");
 }
 
+void run_n2_tests() noexcept
+{
+    const i64 kid = usr::sys0(usr::Nr_clone);
+    if (kid == 0) {
+        static char name[] = "n2";
+        static char* argv[2] = { name, nullptr };
+        (void)usr::sys4(usr::Nr_execve, reinterpret_cast<u64>("/bin/n2"),
+                        reinterpret_cast<u64>(argv), 0, 0);
+        (void)usr::sys1(usr::Nr_exit_group, 127);
+        for (;;) { }
+    }
+    u64 status = 0;
+    const i64 waited = kid > 0 ? usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                                          reinterpret_cast<u64>(&status), 0, 0) : -1;
+    usr::write_str("n2: child status=");
+    usr::write_num(waited == kid && kid > 0 ? status : 65535);
+    usr::write_str("\n");
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;   // init 自己不读参数（由 /bin/echo 读）
@@ -998,6 +1017,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     usr::write_num((status >> 8) & 0xFF);       // POSIX 的 wait 状态编码
     usr::write_str("\n");
 
+    run_n2_tests();
     run_n1_tests();
 
     // ---- V14/B3-1：系统调用的独立语义验收（`/bin/b3`；@see docs/v1/子代理-v14-B3-任务单.md）----

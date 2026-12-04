@@ -747,6 +747,10 @@ extern lib::u64 g_exit_code;
 
 
 /* ---- misc ---- */
+[[nodiscard]] lib::i64 wait_deadline(lib::u64 address, lib::u64& deadline) noexcept;
+[[nodiscard]] lib::i64 wait_event(sched::Wait_key key, lib::u64 epoch, lib::u64 deadline) noexcept;
+[[nodiscard]] lib::i64 do_ppoll(lib::u64 ufds, lib::u64 nfds, lib::u64 timeout,
+                               lib::u64 sigmask, lib::u64 sigsize) noexcept;
 [[nodiscard]] lib::i64 do_nanosleep(lib::u64 a0, lib::u64 a1) noexcept;
 [[nodiscard]] lib::i64 do_clock_gettime(lib::u64 a0, lib::u64 a1) noexcept;
 [[nodiscard]] lib::i64 do_uname(lib::u64 a0) noexcept;

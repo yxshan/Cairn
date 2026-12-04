@@ -32,8 +32,8 @@ t19-K2	unknown	t19	src/syscall/syscall.cpp:unknown	阻塞读被软化：慢生�
 t19-K3	unknown	t19	user/init.cpp:274-296	判据被软化：那条判据对上界不敏感，且它掩盖了 K2	closed	unknown	子代理-t19-独立验证.md:41；子代理-t20-修复说明.md:65
 t20-1	medium	t20	unknown	Max_args 的边界是「恰好 32 条会被拒」：合法 execve 拿到 -E2BIG	closed	unknown	子代理-t20-修复说明.md:231；子代理-t22-第三波实现说明.md:263
 t21-O1	low	t21	unknown	单条超长那条日志没有明说这次是哪一侧越界（单条太长还是条数太多）	closed	unknown	子代理-t21-独立验证.md:228；子代理-t22-第三波实现说明.md:263
-t21-O2	low	t21	unknown	30 秒墙钟仍是人为上界：生产者更慢时读者回 -EAGAIN 而不是继续等（可见的偏差）	wonfixed	unknown	子代理-t21-独立验证.md:232
-t22-1	unknown	t22	unknown	ppoll 不阻塞、超时被忽略（v1 没有等待队列）	wonfixed	unknown	子代理-t22-第三波实现说明.md:252
+t21-O2	low	t21	unknown	30 秒墙钟仍是人为上界：生产者更慢时读者回 -EAGAIN 而不是继续等（可见的偏差）	closed	unknown	子代理-t21-独立验证.md:232；../v15/N2.md:24
+t22-1	unknown	t22	unknown	ppoll 不阻塞、超时被忽略（v1 没有等待队列）	closed	unknown	子代理-t22-第三波实现说明.md:252；../v15/N2.md:24
 t22-2	unknown	t22	unknown	renameat2 只允许同名目录内改名（跨目录 -EXDEV、目录不搬名字）	wonfixed	unknown	子代理-t22-第三波实现说明.md:255
 t22-3	unknown	t22	unknown	unlinkat 只支持 flags == 0，AT_REMOVEDIR 回 -EINVAL 并打日志	wonfixed	unknown	子代理-t22-第三波实现说明.md:257
 t22-4	unknown	t22	unknown	chdir 不做 . / .. 语义（按字面规范化，只去尾斜杠）	wonfixed	unknown	子代理-t22-第三波实现说明.md:258
@@ -78,3 +78,4 @@ v15-ofd	high	v15-N1	src/proc/proc.cpp:unknown	fork/SCM_RIGHTS不共享普通文�
 v15-clone	high	v15-N1	src/proc/proc.cpp:unknown	create_child失败消费调用方资源导致调用方重复清理	closed	unknown	../v15/N1.md:10
 v15-copy-access	high	v15-N1	src/proc/proc.cpp:unknown	复制execute-only用户页意外添加Read权限	closed	unknown	../v15/N1.md:11
 v15-recv-discard	medium	v15-N1	src/syscall/syscall_ipc.cpp:unknown	无控制缓冲接收遗留临时能力；消息引用需完整丢弃协议	closed	unknown	../v15/N1.md:12
+v15-poll-readiness	medium	v15-N2	src/syscall/syscall_fd.cpp:unknown	空管道仍有活写端且无数据，零超时ppoll误报可读	closed	unknown	../v15/N2.md:34

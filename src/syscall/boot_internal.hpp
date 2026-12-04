@@ -14,6 +14,7 @@
 
 #include <kernel/lib/types.hpp>
 #include <kernel/vm/addr.hpp>
+#include <kernel/vm/phys.hpp>
 
 namespace kernel::syscall {
 
@@ -32,6 +33,7 @@ struct User_run {
 //  跑一个用户程序（`/init`、`/bin/echo` 这些路径）。实现在 `boot_selftest_proc.cpp`。
 [[nodiscard]] User_run run_user_image(const char* path, const char* name) noexcept;
 
+[[nodiscard]] bool verify_waits() noexcept;
 void install_effects() noexcept;
 void print_hex(const char* label, u64 v) noexcept;
 [[nodiscard]] bool verify_higher_half() noexcept;

@@ -368,7 +368,10 @@ void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
     if (!task.has_value()) { return out; }
     proc::bind(task.value(), pid);
 
+    arch::arm_timer_interrupt(100'000); // 10 ms：用户态与 idle 的等待时钟。
     out.ok = sched::run_all();
+    out.ok = out.ok && sched::wait_stats().active == 0;
+    arch::disable_timer_interrupt();
 
     vm::uninstall_user_space();
     const auto fin = proc::get(pid);

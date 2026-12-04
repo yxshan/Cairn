@@ -55,27 +55,30 @@ lib::u64 read_time() noexcept
 }
 
 /**
- * @brief 打开时钟中断：写第一个比较点，并放行 S 态定时器中断。
- *
- * @param[in] period_ticks 周期（time 计数）；同时被记下来供 rearm_timer 使用。
- *
- * @pre 只能在这个 hart 上调用一次（重复调用只会把周期改掉）。
- * @post 每过 period_ticks 个计数，S 态定时器中断就会被放行一次；
- *       中断到达后由 trap 分发调用 rearm_timer 推后下一个比较点。
- * @warning 这里打开的是全局中断（sstatus.SIE）：调用之后随时可能进中断处理，
- *          必须确认此刻的中断上下文已经就绪。
- * @note 顺序有讲究：先写比较点、再放行中断。反过来的话，放行的瞬间比较点还是
- *       旧值（可能已经过期或为 0），第一个 tick 会在还没到周期时就立刻触发。
+ * @brief 重装周期比较点并允许 STIE，保持调用方的全局 SIE。
+ * @param[in] period_ticks 同一 time 计数单位的周期。
+ * @pre 内核批次在 SIE=0 调用；enable_timer_interrupt 另行允许全局中断。
+ * @post 下次 IRQ 从 time + period 开始，组合根可在 idle 放行中断。
  */
-void enable_timer_interrupt(lib::u64 period_ticks) noexcept
+void arm_timer_interrupt(lib::u64 period_ticks) noexcept
 {
     timer_state().period = period_ticks;
     //  stimecmp 是绝对时间比较值，所以这里取"现在 + 一个周期"，
     // 而不是写一个相对量。
     write_stimecmp(read_time() + period_ticks);
-    /* 两层使能都要开：sie.STIE 是"这一类中断"，sstatus.SIE 是全局总开关。 */
+    // 只允许时钟类型；全局允许由 enable 或 idle 的调用者管理。
     asm volatile("csrs sie, %0" ::"r"(Sie_stie) : "memory");
+}
+
+void enable_timer_interrupt(lib::u64 period_ticks) noexcept
+{
+    arm_timer_interrupt(period_ticks);
     asm volatile("csrs sstatus, %0" ::"r"(Sstatus_sie) : "memory");
+}
+
+void wait_with_interrupts() noexcept
+{
+    asm volatile("csrs sstatus, %0; wfi; csrc sstatus, %0" ::"r"(Sstatus_sie) : "memory");
 }
 
 /**

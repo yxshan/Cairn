@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""N1 的聚焦反馈入口，使用真实构建和 syscall 程序。
+"""N1/N2 的聚焦反馈入口，使用真实构建和 syscall 程序。
 
-@resp 构建镜像，从 Makefile 取得 QEMU 参数，以私有测试盘运行并检查 N1 结果。
+@resp 构建镜像，从 Makefile 取得 QEMU 参数，以私有测试盘运行并检查所选阶段结果。
 @nonresp 不替代完整 make test，不改写默认测试盘或历史证据。
-@onfail 构建失败、超时、内核异常或任一 N1 判据失败均退出非零。
+@onfail 构建失败、超时、内核异常或任一所选阶段判据失败均退出非零。
 """
 import argparse
 import hashlib
@@ -21,10 +21,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
     parser.add_argument("--fast", action="store_true")
+    parser.add_argument("--stage", choices=["n1", "n2"], default="n1")
+    parser.add_argument("--timeout", type=float, default=180)
     args = parser.parse_args()
+    stage = args.stage
+    if args.timeout <= 0:
+        parser.error("timeout must be positive")
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
         parser.error("label must contain only letters, digits, _ or -")
-    raw = ROOT / "docs/v15/n1-raw" / args.label
+    raw = ROOT / f"docs/v15/{stage}-raw" / args.label
     raw.mkdir(parents=True, exist_ok=True)
     make = ["make", "--no-print-directory", f"FAST={int(args.fast)}"]
     with (raw / "build.log").open("w") as out:
@@ -60,10 +65,10 @@ def main():
     with logfile.open("w") as out:
         process = subprocess.Popen(command, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 180
+            deadline = time.monotonic() + args.timeout
             while time.monotonic() < deadline:
                 log = logfile.read_text(errors="replace")
-                if "n1: child status=" in log or "PANIC" in log or process.poll() is not None:
+                if f"{stage}: child status=" in log or "PANIC" in log or process.poll() is not None:
                     break
                 time.sleep(0.1)
         finally:
@@ -75,10 +80,12 @@ def main():
                 process.wait()
     log = logfile.read_text(errors="replace")
     for line in log.splitlines():
-        if "n1:" in line or "lifecycle FAIL" in line or "PANIC" in line:
+        if f"{stage}:" in line or "N2 waits:" in line or "lifecycle FAIL" in line or "PANIC" in line:
             print(line)
-    ok = bool(re.search(r"n1: DONE checks=[1-9][0-9]* fails=0\r?$", log, re.M))
-    ok = ok and bool(re.search(r"^n1: child status=0\r?$", log, re.M)) and "PANIC" not in log
+    ok = bool(re.search(rf"{stage}: DONE checks=[1-9][0-9]* fails=0\r?$", log, re.M))
+    ok = ok and bool(re.search(rf"^{stage}: child status=0\r?$", log, re.M)) and "PANIC" not in log
+    if stage == "n2":
+        ok = ok and bool(re.search(r"N2 waits: .*active=0 timer-switches=[1-4]\r?$", log, re.M))
     print(f"{'PASS' if ok else 'FAIL'}: {raw.relative_to(ROOT)}")
     return 0 if ok else 1
 

@@ -25,7 +25,7 @@ namespace kernel::tcb {
 using Id = lib::u32;
 inline constexpr Id No_id = 0;
 
-enum class State : lib::u8 { Unused = 0, Ready, Running, Dead };
+enum class State : lib::u8 { Unused = 0, Ready, Running, Blocked, Dead };
 
 using Entry     = void (*)();
 using Exit_hook = void (*)();
@@ -36,6 +36,10 @@ using Exit_hook = void (*)();
 
 /** @brief 标记为已死（蹦床在入口函数返回后调用）。 */
 void mark_dead(Id id) noexcept;
+
+/** @brief 仅当前 Running 可睡眠；仅 Blocked 可唤醒，不复活 Dead。 */
+[[nodiscard]] bool block_current() noexcept;
+void make_ready(Id id) noexcept;
 
 /** @brief 每个执行体一格用户数据（`proc` 用它存 pid）。
  * `tcb` 不知道那是什么 —— 依赖方向仍然是 `proc`/`sched` 指向 `tcb`。 */

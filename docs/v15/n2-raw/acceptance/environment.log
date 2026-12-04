@@ -1,0 +1,20 @@
+$ /opt/homebrew/opt/llvm/bin/clang++ --version
+Homebrew clang version 22.1.6
+Target: arm64-apple-darwin23.1.0
+Thread model: posix
+InstalledDir: /opt/homebrew/Cellar/llvm/22.1.6/bin
+Configuration file: /opt/homebrew/Cellar/llvm/22.1.6/etc/clang/arm64-apple-darwin23.cfg
+
+
+$ riscv64-elf-ld --version
+GNU ld (GNU Binutils) 2.46.0.20260210
+Copyright (C) 2026 Free Software Foundation, Inc.
+This program is free software; you may redistribute it under the terms of
+the GNU General Public License version 3 or (at your option) a later version.
+This program has absolutely no warranty.
+
+
+$ qemu-system-riscv64 --version
+QEMU emulator version 11.0.0
+Copyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers
+

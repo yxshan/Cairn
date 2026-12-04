@@ -4,7 +4,7 @@
 
 ## 1. 基线与保留决定
 
-实际 HEAD 是 `3f1a16f`。N2 的新增实现与证据位于工作树。其源文件摘要与当时工作树的 `docs/v15/n2-raw/acceptance/worktree-manifest.json` 的 176 个条目一致。本次使用仓库已有验收，未运行新的内核验证。N1 的共享偏移、双侧所有权和失败路径，N2 的 Blocked、通知与取消，按各自报告所列配置和覆盖范围继续复用。旧阶段的试验、设计草案和运行证据继续原位归档。[N1](../v15/N1.md) · N2（调研时的工作树记录 `docs/v15/N2.md`） · [历史索引](../history/README.md)
+实际 HEAD 是 `3f1a16f`。N2 的新增实现与证据位于工作树。其源文件摘要与[工作树 manifest](../v15/n2-raw/acceptance/worktree-manifest.json) 的 176 个条目一致。本次使用仓库已有验收，未运行新的内核验证。N1 的共享偏移、双侧所有权和失败路径，N2 的 Blocked、通知与取消，按各自报告所列配置和覆盖范围继续复用。旧阶段的试验、设计草案和运行证据继续原位归档。[N1](../v15/N1.md) · [N2](../v15/N2.md) · [历史索引](../history/README.md)
 
 当前没有支撑更换宏内核形态、C++ 工程模型、参考平台、能力实现、调度框架、virtio 驱动或整个文件系统的证据。明确采用的后续变化是接入终端、扩展 fs 对象边界、定义设备完成、增加持久卷与受限启动。开发时先做局部适配，较大变更须有已定位的问题、候选收益、回退和复验方案。
 
@@ -14,7 +14,7 @@
 |---|---|
 | `seed_stdio` 填入 0/1/2 真 fd。终端读直接 EOF，写使用 Console 分支，poll 的 Console 就绪为兼容值。 | 推荐用已有 `CharDevice` 的读写概念建立一个终端对象。控制属性与前台归属的授权单独裁决，普通继承的读写能力和受控前台交接分别验证。[proc](../../src/proc/proc.cpp) · [fd syscall](../../src/syscall/syscall_fd.cpp) · [制作标准 S3.7](../OS制作标准.md) |
 | 当前 TCGETS 写合成属性，TCSETS 校验缓冲后返回成功。查询前台返回调用者 PID，设置前台是占位。 | 只支持实际保存和生效的设置。RISC-V Linux 的旧 `termios` UAPI 与本地 60 字节 stub 存在布局差异，按固定 BusyBox 调用和用户缓冲哨兵确定边界。[ioctl](../../src/syscall/syscall_misc.cpp) · [Linux v6.18 asm-generic termbits](https://raw.githubusercontent.com/torvalds/linux/v6.18/include/uapi/asm-generic/termbits.h) |
-| dtb 记录了 QEMU virt 的 NS16550a 与 IRQ。现有 console 为 SBI 输出，N2 已具有周期定时器与等待钩子。 | 在参考机比对 UART RX IRQ 与有界 MMIO 定时采集。定时采集若满足预先约定的输入突发、时延与公平性，可以先交付。IRQ 或中断上下文只做有界采集、状态更新与通知，固件调用按 SBI 接口约束安排。[平台实测](../abi/offline-facts.md) · [SBI Interface](../../include/kernel/arch/sbi.hpp) · N2 ADR-0030（调研时未提交） |
+| dtb 记录了 QEMU virt 的 NS16550a 与 IRQ。现有 console 为 SBI 输出，N2 已具有周期定时器与等待钩子。 | 在参考机比对 UART RX IRQ 与有界 MMIO 定时采集。定时采集若满足预先约定的输入突发、时延与公平性，可以先交付。IRQ 或中断上下文只做有界采集、状态更新与通知，固件调用按 SBI 接口约束安排。[平台实测](../abi/offline-facts.md) · [SBI Interface](../../include/kernel/arch/sbi.hpp) · [ADR-0030](../adr/0030-等待唤醒与取消协议.md) |
 | 用户批次当前不打开持续抢占。信号在 syscall 收尾投递。计时中断已有处理路径。 | 纯计算任务没有 syscall 交付点，且可能长期占据 CPU。推荐以 U 态中断返回时检查前台中断为局部候选，先验证寄存器、地址空间、退出及组身份，避免影响内核临界区，再决定是否需要限制性交互调度。阻塞成员仍通过 N2 取消。[调度](../../src/sched/sched.cpp) · [trap](../../src/arch/riscv64/trap.cpp) · [syscall](../../src/syscall/syscall.cpp) |
 | 固定 BusyBox 有进程组相关符号迹象。上游 ash 有父子两侧协调进程组及前台的路径。 | 固定镜像上的反汇编与上游源码只能缩小取证范围，首个 N3 探针应采集真实交互调用。若启动子进程在 exec 前也发出前台设置，只在受权 shell 发起的启动阶段按目标组限制委托，或由 shell 侧收敛调用，核对控制 fd 的 CLOEXEC、组代数以及不执行 exec 的内建子进程的委托失效。另以真实轨迹检查行编辑是否临时改变 ICANON/ECHO/ISIG。[BusyBox 1.36.1 ash](https://github.com/mirror/busybox/blob/1_36_1/shell/ash.c#L5019-L5033) · [BusyBox lineedit](https://github.com/mirror/busybox/blob/1_36_1/libbb/lineedit.c#L2323-L2383) |
 

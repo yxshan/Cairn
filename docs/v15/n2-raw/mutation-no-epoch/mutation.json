@@ -1,0 +1,9 @@
+{
+  "source": "src/sched/wait.cpp",
+  "before": "    if (observed != s.epoch) { return Wait_result::Event; }",
+  "after": "    (void)observed; // mutation: omit event-window check",
+  "original_sha256": "283aea655fd3584e9dceaecd9ee8d66c08e64ec63255f399fcab789a9114417f",
+  "mutant_sha256": "8042ad0afd14f99af01c69e1b8010536b5122c1bb23487f2792a0f6ae628125e",
+  "runner_exit": 1,
+  "isolated_root": "/var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/cairn-n2-no-epoch-60vaq_0k"
+}

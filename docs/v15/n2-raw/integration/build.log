@@ -1,0 +1,10 @@
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_ARCHIVE_MTIME=1600000000 -MMD -MP -c src/syscall/boot_selftest_wait.cpp -o build/syscall/boot_selftest_wait.cpp.o
+In file included from src/syscall/boot_selftest_wait.cpp:1:
+src/syscall/boot_internal.hpp:23:11: error: no member named 'Phys_addr' in namespace 'kernel::vm'
+   23 | using vm::Phys_addr;
+      |       ~~~~^
+src/syscall/boot_internal.hpp:43:53: error: unknown type name 'Phys_addr'
+   43 | [[nodiscard]] constexpr usize reserved_frames_up_to(Phys_addr end) noexcept;
+      |                                                     ^
+2 errors generated.
+make: *** [build/syscall/boot_selftest_wait.cpp.o] Error 1

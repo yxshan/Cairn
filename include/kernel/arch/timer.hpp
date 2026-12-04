@@ -41,6 +41,12 @@ namespace kernel::arch {
  */
 void enable_timer_interrupt(lib::u64 period_ticks) noexcept;
 
+/** @brief 仅重装定时器并允许 STIE，保持全局 SIE；内核批次在 SIE=0 时调用。 */
+void arm_timer_interrupt(lib::u64 period_ticks) noexcept;
+
+/** @brief idle 专用：前置 SIE=0；临时放行中断并 WFI，返回时再次关闭 SIE。 */
+void wait_with_interrupts() noexcept;
+
 /**
  * @brief 关掉时钟中断（清 `sie.STIE` 与 `sstatus.SIE`）。
  * @post 不再产生时钟中断；已经置位的待处理中断不受影响。

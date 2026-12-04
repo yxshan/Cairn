@@ -56,6 +56,14 @@ void on_entity_exit() noexcept;
     return g_idle;
 }
 
+bool has_ready() noexcept
+{
+    for (usize i = 0; i < g_count; ++i) {
+        if (is_ready(g_ents[i])) { return true; }
+    }
+    return false;
+}
+
 void switch_away_if_possible() noexcept
 {
     const tcb::Id next = pick_next();
@@ -96,6 +104,7 @@ lib::usize reclaim_dead() noexcept
         const tcb::Id id = g_ents[i];
         /* 只碰已经死掉的：当前执行体当然不能动；idle 也不动（它是常驻的）。 */
         if (id != me && id != g_idle && tcb::state_of(id) == tcb::State::Dead) {
+            forget_wait(id);
             tcb::destroy(id);
             // 用末尾元素填补空位（压实）。顺序只影响公平性，不影响正确性。
             g_ents[i] = g_ents[g_count - 1];
@@ -110,6 +119,8 @@ lib::usize reclaim_dead() noexcept
     }
     return freed;
 }
+
+tcb::Id idle_id() noexcept { return g_idle; }
 
 lib::usize entities_in_use() noexcept { return g_count; }
 lib::usize entities_peak() noexcept { return g_peak; }
@@ -140,6 +151,7 @@ lib::Optional<tcb::Id> spawn(tcb::Entry fn, const char* name) noexcept
 void exit_current() noexcept
 {
     // 先标记死亡再切走：顺序反了会让下一个选中的仍是自己。
+    forget_wait(tcb::current());
     tcb::mark_dead(tcb::current());
     switch_away_if_possible();
     /* 切不走也不返回 —— 返回就回到了已死执行体的上下文 */
@@ -150,17 +162,15 @@ void yield() noexcept { switch_away_if_possible(); }
 
 bool run_all() noexcept
 {
-    // 逐个切过去，直到没有别的就绪实体可切。
-    for (;;) {
-        const tcb::Id next = pick_next();
-        if (next == tcb::current() || next == tcb::No_id) { break; }
-        tcb::switch_to(next);
+    while (!all_finished()) {
+        switch_away_if_possible();
+        if (!all_finished() && !has_ready()) { idle_wait(); }
     }
 
     //  先取结论，再回收 —— 回收会把状态重置成 `Unused`，
     // 到那时已经无法判断「是不是都跑完了」。
     const bool done = all_finished();
-    for (usize i = 0; i < g_count; ++i) { tcb::destroy(g_ents[i]); }
+    for (usize i = 0; i < g_count; ++i) { forget_wait(g_ents[i]); tcb::destroy(g_ents[i]); }
     g_count = 0;
     g_cursor = 0;
     return done;
@@ -170,6 +180,7 @@ bool run_all() noexcept
 void on_tick() noexcept
 {
     ++g_ticks;
+    expire_waits();
     if (g_preempt) { switch_away_if_possible(); }
 }
 

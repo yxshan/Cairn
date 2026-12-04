@@ -12,9 +12,6 @@ namespace kernel::syscall {
 /* 这三个规模常量原本在 syscall.cpp 的匿名命名空间里，使用者（fd 组）搬过来之后跟着走。
  * 放在文件开头是因为下面的函数会用到它们；mover 只管函数、不管常量。 */
 constexpr u64 kChunk = 512;
-inline constexpr lib::u64 kChannel_read_wait_secs = 30;
-inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 10'000'000ull;
-
 [[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -60,45 +57,26 @@ inline constexpr lib::u64 kChannel_read_wait_ticks = kChannel_read_wait_secs * 1
                                     const lib::Optional<proc::File_desc>& d,
                                     lib::u64 uva, lib::u64 len) noexcept
 {
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
+                                       static_cast<lib::u16>(ipc::Channel::R::Recv), 0)) {
+        return -9;
+    }
     lib::u8 buf[kChunk]{};
-        if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::Channel,
-                                           static_cast<lib::u16>(ipc::Channel::R::Recv),
-                                           0)) {
-            return -9;
+    const lib::u64 n = (len < kChunk) ? len : kChunk;
+    for (;;) {
+        const auto epoch = sched::event_epoch();
+        const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
+                                      static_cast<lib::usize>(n));
+        if (!r.has_value()) { return -5; }
+        if (r.value() != 0) {
+            arch::copy_to_user(uva, buf, r.value());
+            return static_cast<lib::i64>(r.value());
         }
-        const lib::u64 n = (len < kChunk) ? len : kChunk;
-        // 空且仍有活着的写端时等到有数据；写端全没了才是 EOF（POSIX）。
-        //
-        // 曾经这里是"最多让出 20'000 次，到上界就按 EOF 返回 0"，慢生产者的输出因此被
-        // 静默丢掉（实测 `X=$(busybox sleep 1; echo abc)` 打出 `S4=[]`；系统调用层里写者
-        // 延后 40'000 次让出就收不到数据）。0 是 EOF 的意思，用它表示"还没等到"
-        // 就是把谎话说成流结束。
-        //
-        // 所以上界换成墙钟（30 秒），超时打一条日志并回 `-EAGAIN`（明确错误，不再回 0）。
-        // 判据顺序不变：先探一次读，再判"写端已关"就立刻回 0（僵尸写端不算活写端，
-        // 见 `channel_has_writer`），既不挂住也不误判。
-        const lib::u64 deadline = arch::read_time() + kChannel_read_wait_ticks;
-        for (;;) {
-            const auto r = ipc::pipe_read(static_cast<lib::usize>(d.value().object), buf,
-                                          static_cast<lib::usize>(n));
-            if (!r.has_value()) { return -5; }
-            if (r.value() > 0) {
-                arch::copy_to_user(uva, buf, r.value());
-                return static_cast<lib::i64>(r.value());
-            }
-            // 顺序要紧：先判写端是否已关，再判超时。反过来的话，写端刚关的那一瞬间
-            // 会被当成超时而回 EAGAIN，读循环就永远收不到 EOF。
-            if (!channel_has_writer(me, fd, d.value().object)) { return 0; }   // 真 EOF
-            if (arch::read_time() >= deadline) {
-                lib::kprintf("[m0] read: 通道读等待超时（写端仍活着、%u 秒无数据）⇒ -EAGAIN，"
-                             "不当作 EOF（fd=%u ch=%u）\n",
-                             static_cast<unsigned long>(kChannel_read_wait_secs),
-                             static_cast<unsigned long>(fd),
-                             static_cast<unsigned long>(d.value().object));
-                return -11;                                                    // -EAGAIN
-            }
-            sched::yield();
-        }
+        if (!channel_has_writer(me, fd, d.value().object)) { return 0; }
+        const auto result = wait_event({sched::Wait_kind::Channel, d.value().object},
+                                        epoch, sched::No_deadline);
+        if (result < 0) { return result; }
+    }
 }
 
 
@@ -248,26 +226,54 @@ void advance_offset(lib::u64 id, proc::Ofd value, lib::u64 done) noexcept
 }
 
 
-[[nodiscard]] lib::u16 ppoll_revents(proc::Pid me, lib::i32 raw_fd, lib::u16 want) noexcept
+namespace {
+lib::u16 channel_events(proc::Pid me, lib::u64 fd, proc::File_desc d, lib::u16 want) noexcept
 {
-    constexpr lib::u16 kPollin = 0x1, kPollout = 0x4, kPollhup = 0x10;
-    if (raw_fd < 0) { return 0; }
-    const auto d = proc::fd_get(me, static_cast<lib::u64>(raw_fd));
-    if (!d.has_value() || !d.value().used || d.value().kind != proc::Fd_kind_channel) {
-        //  want 为 0 时这个掩码自然也是 0，与原来的 `else if (want != 0)` 等价。
-        return static_cast<lib::u16>(want & (kPollin | kPollout));
-    }
+    const auto ready = ipc::readiness(static_cast<lib::usize>(d.object));
+    if (!ready.valid) { return 0x20; } // POLLNVAL
+    auto& space = proc::space_of(me);
+    const bool recv = space.usable_raw(d.cap, cap::Kind::Channel,
+                                       static_cast<lib::u16>(ipc::Channel::R::Recv), 0);
+    const bool send = space.usable_raw(d.cap, cap::Kind::Channel,
+                                       static_cast<lib::u16>(ipc::Channel::R::Send), 0);
+    if (!recv && !send) { return 0x20; }
     lib::u16 rev = 0;
-    if ((want & kPollin) != 0) {
-        rev |= kPollin;
-        if (!channel_has_writer(me, static_cast<lib::u64>(raw_fd), d.value().object)) {
-            rev |= kPollhup;
-        }
+    if (recv) {
+        const bool eof = !channel_has_writer(me, fd, d.object);
+        if (eof) { rev |= 0x10; } // HUP 与 events 无关
+        if ((want & 1) != 0 && (ready.readable || eof)) { rev |= 1; }
     }
-    if ((want & kPollout) != 0) { rev |= kPollout; }
+    if (send && !channel_has_reader(me, fd, d.object)) { rev |= 8; } // ERR
+    else if (send && (want & 4) != 0 && ready.writable) { rev |= 4; }
     return rev;
 }
 
+lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
+{
+    const bool dir = d.kind == proc::Fd_kind_dir;
+    if (!dir && d.kind != proc::Fd_kind_file) { return 0x20; }
+    const auto kind = dir ? cap::Kind::Dir : cap::Kind::File;
+    const auto read = dir ? static_cast<lib::u16>(fs::Dir_obj::R::Read)
+                          : static_cast<lib::u16>(fs::File_obj::R::Read);
+    lib::u16 rev = 0;
+    auto& space = proc::space_of(me);
+    if ((want & 1) != 0 && space.usable_raw(d.cap, kind, read, 0)) { rev |= 1; }
+    if (!dir && (want & 4) != 0 && space.usable_raw(d.cap, kind,
+                          static_cast<lib::u16>(fs::File_obj::R::Write), 0)) { rev |= 4; }
+    return rev;
+}
+} // namespace
+
+[[nodiscard]] lib::u16 ppoll_revents(proc::Pid me, lib::i32 raw_fd, lib::u16 want) noexcept
+{
+    if (raw_fd < 0) { return 0; }
+    const auto fd = static_cast<lib::u64>(raw_fd);
+    const auto d = proc::fd_get(me, fd);
+    if (!d.has_value() || !d.value().used) { return 0x20; }
+    if (d.value().kind == proc::Fd_kind_channel) { return channel_events(me, fd, d.value(), want); }
+    if (d.value().kind == proc::Fd_kind_console) { return static_cast<lib::u16>(want & 5); }
+    return file_events(me, d.value(), want);
+}
 
 [[nodiscard]] lib::i64 do_read(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
 {
@@ -557,6 +563,9 @@ void close_fd(proc::Pid me, lib::u64 fd) noexcept
     }
     // fd_set 释放这一份引用；其他进程和排队消息可继续持有共享描述。
     proc::fd_set(me, fd, proc::File_desc{});          // used = false
+    if (d.value().kind == proc::Fd_kind_channel) {
+        sched::notify({sched::Wait_kind::Channel, d.value().object});
+    }
 }
 
 

@@ -79,6 +79,36 @@ constinit usize  g_hint = 0;
 
 } // namespace
 
+namespace {
+Change_hook& change_hook() noexcept { static Change_hook hook = nullptr; return hook; }
+void changed(lib::usize channel) noexcept
+{
+    if (change_hook() != nullptr) { change_hook()(channel); }
+}
+void enqueue(Queue& q, Message msg, lib::usize channel) noexcept
+{
+    q.slot[q.tail] = msg;
+    q.tail = static_cast<u8>((q.tail + 1) % Queue_len);
+    ++q.count;
+    changed(channel);
+}
+} // namespace
+
+bool register_change_hook(Change_hook hook) noexcept
+{
+    if (hook == nullptr || change_hook() != nullptr) { return false; }
+    change_hook() = hook;
+    return true;
+}
+
+Readiness readiness(lib::usize channel) noexcept
+{
+    if (channel >= Max_channels || !g_queues[channel].live) { return {}; }
+    const auto& q = g_queues[channel];
+    return q.mode == 1 ? Readiness{true, q.used != 0, q.used < Pipe_bytes}
+                       : Readiness{true, q.count != 0, q.count < Queue_len};
+}
+
 lib::Optional<Endpoints> create(kernel::cap::Space& sp) noexcept
 {
     // 从提示位起绕一圈找空槽位：找不到就是全表在用，由上层翻译成「共享资源耗尽」。
@@ -159,9 +189,7 @@ lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Mes
         (void)sp.release(msg.cap);
     }
 
-    q.slot[q.tail] = out;
-    q.tail = static_cast<u8>((q.tail + 1) % Queue_len);
-    ++q.count;
+    enqueue(q, out, idx.value());
     return lib::Result<lib::Unit, Err>{ lib::Unit{} };
 }
 
@@ -181,6 +209,7 @@ lib::Result<Message, Err> recv_at(kernel::cap::Space& sp, lib::Slot_id ch) noexc
     q.slot[q.head] = Message{}; // 消息的唯一附件引用随返回值移出队列
     q.head = static_cast<u8>((q.head + 1) % Queue_len);
     --q.count;
+    changed(idx.value());
 
     //  接收方这边按内容铸造一个新槽位 —— 这样跨进程传递才成立
     // （发送方的槽位号在接收方的空间里没有意义）。
@@ -238,6 +267,7 @@ void release(usize channel) noexcept
     q.live = false;
     q.head = 0;  q.tail = 0;  q.count = 0;
     q.mode = 0;  q.rpos = 0;  q.wpos = 0;  q.used = 0;
+    changed(channel);
 }
 
 void release_all() noexcept
@@ -288,6 +318,7 @@ lib::Result<lib::usize, Err> pipe_write(lib::usize channel, const void* src, lib
         ++q.used;
         ++wrote;
     }
+    if (wrote != 0) { changed(channel); }
     return lib::Result<lib::usize, Err>{ wrote };      // 环满时短写（POSIX 允许）
 }
 
@@ -307,6 +338,7 @@ lib::Result<lib::usize, Err> pipe_read(lib::usize channel, void* dst, lib::usize
         --q.used;
         ++got;
     }
+    if (got != 0) { changed(channel); }
     return lib::Result<lib::usize, Err>{ got };        // 空时返回 0，不报错
 }
 

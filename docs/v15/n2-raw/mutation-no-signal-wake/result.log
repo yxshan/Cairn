@@ -1,0 +1,25 @@
+[m0] N2 waits: parks=66 events=1 timeouts=1 interrupts=64 active=0 timer-switches=2
+n2: pipe fixture = 0 OK
+n2: empty pipe zero poll = 0 OK
+n2: poll timeout result = 0 OK
+n2: poll timeout elapsed = 52516000 OK
+n2: slow fixture = 0 OK
+n2: slow read data = 75 OK
+n2: slow child exit = 0 OK
+n2: slow fixture = 0 OK
+n2: close wakes EOF = 256 OK
+n2: slow child exit = 0 OK
+n2: slow fixture = 0 OK
+n2: notification before deadline = 1 OK
+n2: slow poll data = 1 OK
+n2: slow read data = 75 OK
+n2: slow child exit = 0 OK
+n2: slow fixture = 0 OK
+n2: notification before deadline = 1 OK
+n2: close wakes poll = 1 OK
+n2: close wakes EOF = 256 OK
+n2: slow child exit = 0 OK
+n2: signal fixture = 1 OK
+n2: signal child ready = 3 OK
+n2: signal authorized = 0 OK
+FAIL: docs/v15/n2-raw/no-signal-wake

@@ -169,6 +169,20 @@ void mark_dead(Id id) noexcept
     if (t != nullptr) { t->state = State::Dead; }
 }
 
+bool block_current() noexcept
+{
+    auto* t = find(g_current);
+    if (t == nullptr || t->state != State::Running) { return false; }
+    t->state = State::Blocked;
+    return true;
+}
+
+void make_ready(Id id) noexcept
+{
+    auto* t = find(id);
+    if (t != nullptr && t->state == State::Blocked) { t->state = State::Ready; }
+}
+
 Id current() noexcept { return g_current; }
 
 State state_of(Id id) noexcept

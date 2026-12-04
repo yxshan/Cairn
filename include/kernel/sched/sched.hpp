@@ -26,6 +26,8 @@ inline constexpr lib::usize Max_entities = 16;   // 8（含 idle）装不下 `a|
 /** @brief 把当前上下文登记为 idle（引导流程本身就是一个执行体）。
  * 必须在任何 `spawn` 之前调用一次：没有 current 就没有"从哪里保存"可言。 */
 void init() noexcept;
+/** @brief 常驻 idle 身份；不得登记对象等待。 */
+[[nodiscard]] tcb::Id idle_id() noexcept;
 
 /**
  * @brief 新建一个执行体（就绪态）。
@@ -81,6 +83,35 @@ void yield() noexcept;
  */
 using Switch_hook = void (*)(tcb::Id next);
 [[nodiscard]] bool register_switch_hook(Switch_hook fn) noexcept;
+
+/** @brief 单 hart 等待协议（参见 ADR-0030）；下列操作要求 SIE=0，无内部锁。
+ * 调用者先读 event_epoch，再检查条件，再 wait；醒来必须重查条件及权限。
+ * key 不授权访问；调用者保有对象引用直到返回。等待不持有用户指针。
+ */
+enum class Wait_kind : lib::u8 { Channel, Io, Process, Timer };
+struct Wait_key { Wait_kind kind = Wait_kind::Timer; lib::u64 object = 0; };
+enum class Wait_result : lib::u8 { Event, Timeout, Interrupted, Unavailable };
+inline constexpr lib::u64 No_deadline = ~0ull;
+using Clock_hook = lib::u64 (*)();
+using Idle_hook = void (*)();
+/** @brief 一次性注入同源单调时钟与 idle 等中断；不消费调用方资源。 */
+[[nodiscard]] bool register_wait_hooks(Clock_hook clock, Idle_hook idle) noexcept;
+[[nodiscard]] lib::u64 event_epoch() noexcept;
+/** @brief 一执行体最多一份等待；无钩子、idle 或记录满返回 Unavailable。 */
+[[nodiscard]] Wait_result wait(Wait_key key, lib::u64 observed, lib::u64 deadline) noexcept;
+/** @brief Channel 事件也广播给 Io 订阅者；通知前必须完成对象状态更新。 */
+void notify(Wait_key key) noexcept;
+void interrupt(tcb::Id id) noexcept;
+/** @brief 退出/回收移除记录；不唤醒已死执行体。 */
+void forget_wait(tcb::Id id) noexcept;
+/** @brief 时钟路径及 idle 路径；由调度器内部调用，不改变抢占开关。 */
+void expire_waits() noexcept;
+void idle_wait() noexcept;
+struct Wait_stats {
+    lib::u64 parks = 0, events = 0, timeouts = 0, interrupts = 0;
+    lib::usize active = 0;
+};
+[[nodiscard]] Wait_stats wait_stats() noexcept;
 
 /* 时钟钩子（参见 V5）。 */
 void on_tick() noexcept;

@@ -1,0 +1,9 @@
+{
+  "source": "src/syscall/boot_seq.cpp",
+  "before": "    if (proc::has_interrupting_signal(pid)) { sched::interrupt(proc::entity_of(pid)); }",
+  "after": "    // mutation: omit signal wake",
+  "original_sha256": "290db4096bf0c9408a8b314461f898eb05e821275b0bee15f0fbb03118e48461",
+  "mutant_sha256": "2d8856ecdffc5a96cd1d0e568bfe855d46b8e40ffda4bc5075e24a82bdb7deca",
+  "runner_exit": 1,
+  "isolated_root": "/var/folders/7d/j9_0mm4n6c75qf_3k3tm16tc0000gn/T/cairn-n2-no-signal-wake-nqilo9s2"
+}

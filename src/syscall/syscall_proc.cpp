@@ -250,11 +250,13 @@ lib::i64 wait4_reap_one(proc::Pid z, lib::u64 status_va) noexcept
 lib::i64 wait4_scan(proc::Pid me, proc::Pid target, bool nohang, lib::u64 status_va) noexcept
 {
     for (;;) {
+        const auto epoch = sched::event_epoch();
         const auto z = proc::find_zombie_child(me, target);
         if (z.has_value()) { return wait4_reap_one(z.value(), status_va); }
         if (!proc::has_children(me)) { return static_cast<lib::i64>(-10); }  // -ECHILD
         if (nohang) { return 0; }                // F4：WNOHANG 不阻塞，无事回 0
-        sched::yield();                         // v1 的"阻塞"：让出，稍后再看
+        const auto result = wait_event({sched::Wait_kind::Process, 0}, epoch, sched::No_deadline);
+        if (result < 0) { return result; }
     }
 }
 

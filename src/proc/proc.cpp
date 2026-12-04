@@ -35,6 +35,7 @@ struct Proc {
     Snapshot  snap{};             // 含 vm::Address_space
     cap::Space caps{};            // 每个进程一张能力表
     File_desc fds[Max_fds]{};     // 0/1/2 可以是真表项（重定向）；其余按需分配
+    tcb::Id entity = tcb::No_id;
     bool      used = false;
 };
 
@@ -55,6 +56,8 @@ cap::Space::Inherit_stat g_last_inherit_stat{};   // 最近一次继承复制了
     return p.used ? &p : nullptr;
 }
 
+Event_hook& event_hook() noexcept { static Event_hook hook = nullptr; return hook; }
+
 } // namespace
 
 Pid current() noexcept
@@ -63,7 +66,19 @@ Pid current() noexcept
     return static_cast<Pid>(tcb::user_data(tcb::current()));
 }
 
-void bind(tcb::Id entity, Pid pid) noexcept { tcb::set_user_data(entity, pid); }
+void bind(tcb::Id entity, Pid pid) noexcept
+{
+    auto* p = at(pid);
+    if (p == nullptr) { return; }
+    p->entity = entity;
+    tcb::set_user_data(entity, pid);
+}
+
+tcb::Id entity_of(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    return p == nullptr ? tcb::No_id : p->entity;
+}
 
 lib::Optional<Snapshot> get(Pid pid) noexcept
 {
@@ -87,6 +102,7 @@ Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u6
         if (g_procs[i].used) { continue; }
 
         g_procs[i].used = true;
+        g_procs[i].entity = tcb::No_id;
         // 有种子能力空间就整份拷过来（引导起的第一个进程走这条路）。
         if (seed != nullptr) { g_procs[i].caps = *seed; }
 
@@ -349,11 +365,34 @@ lib::u32 blocked_of(Pid pid) noexcept
     return p == nullptr ? 0 : p->snap.sig.blocked;
 }
 
+bool register_event_hook(Event_hook hook) noexcept
+{
+    if (hook == nullptr || event_hook() != nullptr) { return false; }
+    event_hook() = hook;
+    return true;
+}
+
+bool has_interrupting_signal(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    if (p == nullptr || p->snap.state != State::Live) { return false; }
+    const auto ready = p->snap.sig.pending & ~p->snap.sig.blocked;
+    for (lib::u32 sig = 1; sig < Nsig; ++sig) {
+        if ((ready & (1u << sig)) == 0) { continue; }
+        const auto handler = p->snap.sig.handler[sig];
+        if (handler != Sig_ign && (handler != Sig_dfl || sig_default_terminates(sig))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool raise_signal(Pid pid, lib::u32 sig) noexcept
 {
     auto* p = at(pid);
     if (p == nullptr || sig == 0 || sig >= Nsig) { return false; }
     p->snap.sig.pending |= (1u << sig);
+    if (event_hook() != nullptr) { event_hook()(pid); }
     return true;
 }
 
@@ -398,6 +437,7 @@ void mark_signalled(Pid pid, lib::u32 sig) noexcept
     p->snap.state = State::Zombie;
     p->snap.killed_by = sig;
     p->snap.exit_code = 0;
+    if (event_hook() != nullptr) { event_hook()(pid); }
 }
 
 lib::u64 exit_status_of(Pid pid) noexcept
@@ -579,6 +619,7 @@ void mark_zombie(Pid pid, u64 code) noexcept
     if (p == nullptr) { return; }
     p->snap.state = State::Zombie;
     p->snap.exit_code = code;
+    if (event_hook() != nullptr) { event_hook()(pid); }
 }
 
 lib::Optional<Pid> find_zombie_child(Pid parent, Pid wanted) noexcept

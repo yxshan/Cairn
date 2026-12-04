@@ -164,6 +164,8 @@ struct Snapshot {
  * @note 绑定写在 `tcb` 的用户数据格里：`tcb` 不知道那是 pid（依赖方向见文件头）。
  */
 void bind(tcb::Id entity, Pid pid) noexcept;
+/** @brief 当前绑定的执行体；未绑定或无记录返回 No_id。 */
+[[nodiscard]] tcb::Id entity_of(Pid pid) noexcept;
 
 /**
  * @brief 取一个进程的快照（按值）。
@@ -266,6 +268,11 @@ void mark_signalled(Pid pid, lib::u32 sig) noexcept;
 
 /** @brief 取出一个待决且未被阻塞的信号（编号小的先）；没有则返回 0。
  * 取出即投递 —— 同时清掉待决位。 */
+/** @brief 不消费待决位；忽略信号和屏蔽信号不会中断等待。 */
+[[nodiscard]] bool has_interrupting_signal(Pid pid) noexcept;
+using Event_hook = void (*)(Pid);
+/** @brief 一次注册；置待决位或退出后通知，不授予权利，不消费信号。 */
+[[nodiscard]] bool register_event_hook(Event_hook hook) noexcept;
 [[nodiscard]] lib::u32 take_pending(Pid pid) noexcept;
 
 /** @brief 该信号的处理方式（用户地址 / `Sig_dfl` / `Sig_ign`）与内核侧 `sa_flags`。
