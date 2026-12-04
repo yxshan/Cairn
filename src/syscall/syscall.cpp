@@ -491,6 +491,17 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     out.unlink = may_on(dir_cap, fs::Dir_obj::R::Unlink);
     out.rn_src = may_on(dir_cap, fs::Dir_obj::R::RenameSource);
     out.rn_tgt = may_on(dir_cap, fs::Dir_obj::R::RenameTarget);
+    /* POSIX 里"在目录里建一项、删一项、给它改名"要求对该目录同时有写权限与搜索权限。
+     * 我们的 `Dir::Lookup` 就是搜索：能在这层按名字找到一项。缺它则写类权利一律为假。
+     * 放在这里而不是各调用点，是为了让 mkdirat / unlinkat / renameat2 天然一致 ——
+     * 以前它们只查各自那一项，谁忘了查 Lookup 就谁漏；newfstatat 与 utimensat 是各自查的。 */
+    if (!out.lookup) {
+        out.write  = false;
+        out.create = false;
+        out.unlink = false;
+        out.rn_src = false;
+        out.rn_tgt = false;
+    }
     return true;
 }
 namespace {

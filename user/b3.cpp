@@ -1437,6 +1437,59 @@ static void check_align_overflow() noexcept
     report("alignov: 正常 mprotect 一页 = 0", g == 0, g);
 }
 
+/* POSIX：在目录里建/删/改名，要求对该目录同时有写权限与搜索（Lookup）权限。
+ * 这几格守的是"口径统一"：以前 mkdirat 只查 Create、unlinkat 只查 Unlink，
+ * 缺 Lookup 也能过；现在要求由 resolve_path 统一施加。 */
+static void check_lookup_required_for_write() noexcept
+{
+    const i64 mk = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/lv1"), 0o755);
+    report("lookupw: 建目录 /lv1 = 0", mk == 0, mk);
+
+    const i64 f = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("/lv1/f"), 0x40 | 1, 0o644);   // O_CREAT|O_WRONLY
+    report("lookupw: 建 /lv1/f 得到 fd", f >= 3, f);
+    if (f >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(f)); }
+
+    const i64 d1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/lv1"), 0x10000, 0);       // O_DIRECTORY
+    report("lookupw: 打开 /lv1 得到目录 fd", d1 >= 3, d1);
+    const i64 m0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(d1));
+    report("lookupw: 读回目录掩码非负", m0 >= 0, m0);
+    const i64 r1 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(d1),
+                             (static_cast<u64>(m0) & kGenericMask) | 0x04u);    // 只留 Create
+    report("lookupw: 收窄到只留 Create = 0", r1 == 0, r1);
+    const i64 mk2 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(d1),
+                              reinterpret_cast<u64>("x"), 0o755);
+    report("lookupw: 缺 Lookup 时 mkdirat = -EACCES(-13)", mk2 == -13, mk2);
+
+    const i64 d2 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/lv1"), 0x10000, 0);
+    const i64 m1 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(d2));
+    const i64 r2 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(d2),
+                             (static_cast<u64>(m1) & kGenericMask) | 0x08u);    // 只留 Unlink
+    report("lookupw: 收窄到只留 Unlink = 0", r2 == 0, r2);
+    const i64 un = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(d2),
+                             reinterpret_cast<u64>("f"), 0);
+    report("lookupw: 缺 Lookup 时 unlinkat = -EACCES(-13)", un == -13, un);
+
+    const i64 d3 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/lv1"), 0x10000, 0);
+    const i64 m2 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(d3));
+    const i64 r3 = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(d3),
+                             (static_cast<u64>(m2) & kGenericMask) | 0x05u);    // Lookup|Create
+    report("lookupw: 收窄到 Lookup|Create = 0", r3 == 0, r3);
+    const i64 mk3 = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(d3),
+                              reinterpret_cast<u64>("y"), 0o755);
+    report("lookupw: 有 Lookup 时 mkdirat = 0（正对照）", mk3 == 0, mk3);
+
+    /* 收尾：这三格开的目录 fd 必须还回去。
+     * 不还的话它们会把后面的判据推到 -EMFILE，红的一片都不是它们自己的错。 */
+    if (d1 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(d1)); }
+    if (d2 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(d2)); }
+    if (d3 >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(d3)); }
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1812,6 +1865,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_recvmsg_fd_full_no_loss();
     check_ipc_byte_count();
     check_align_overflow();
+    check_lookup_required_for_write();
     check_recvmsg_iov_len();
     check_socketpair_no_leak_on_emfile();
     check_fork_inherits_ofd_offset();
