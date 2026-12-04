@@ -291,19 +291,31 @@ namespace kernel::syscall {
 }
 
 
+/* 把消息写进用户给的第一段接收向量，返回实际写入的字节数（负值是错误）。
+ *
+ * 只写 min(消息有效长度, 那段向量的长度)：无视接收向量长度会写坏缓冲后面的数据，
+ * 缓冲更短时还会因为校验 16 字节而误报错误。多出来的字节按流式语义丢弃 ——
+ * 返回的是实际写进去的数量，调用方据此知道拿到多少。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 2 条） */
 [[nodiscard]] lib::i64 recvmsg_write_iov(const Recvmsg_out& o, const ipc::Message& r) noexcept
 {
-    if (o.iov_cnt > 0 && o.iov_ptr != 0 && vm::user_ok(o.iov_ptr, 16, false)) {
-        lib::u8 iov[16]{};
-        arch::copy_from_user(iov, o.iov_ptr, sizeof(iov));
-        lib::u8 tmp[16]{};
-        wr_le64(tmp + 0, r.w0);
-        wr_le64(tmp + 8, r.w1);
-        // `iov[0].base` 也要校验：不校验就等于让用户指定"内核往哪儿写 16 字节"。
-        if (!vm::user_ok(rd_le64(iov + 0), 16, true)) { return static_cast<lib::i64>(-14); }
-        arch::copy_to_user(rd_le64(iov + 0), tmp, 16);
+    if (!(o.iov_cnt > 0 && o.iov_ptr != 0 && vm::user_ok(o.iov_ptr, 16, false))) {
+        return static_cast<lib::i64>(0);
     }
-    return static_cast<lib::i64>(0);
+    lib::u8 iov[16]{};
+    arch::copy_from_user(iov, o.iov_ptr, sizeof(iov));
+    const lib::u64 base = rd_le64(iov + 0);
+    const lib::u64 room = rd_le64(iov + 8);
+    const lib::u64 n = (r.len < room) ? r.len : room;
+    lib::u8 tmp[16]{};
+    wr_le64(tmp + 0, r.w0);
+    wr_le64(tmp + 8, r.w1);
+    // 只校验真正要写的那 n 个字节：校验 16 字节会让"短缓冲 + 后面不可写"误报 -14。
+    if (n > 0) {
+        if (!vm::user_ok(base, n, true)) { return static_cast<lib::i64>(-14); }
+        arch::copy_to_user(base, tmp, n);
+    }
+    return static_cast<lib::i64>(n);
 }
 
 
@@ -360,11 +372,12 @@ namespace kernel::syscall {
     const auto h = recvmsg_read_hdr(a1);
     if (!h.has_value()) { return static_cast<lib::i64>(-14); }
 
+    // 负值是错误；非负值是实际写进接收向量的字节数（可能小于消息长度）。
     const lib::i64 w = recvmsg_write_iov(h.value(), r.value());
-    if (w != 0) { return w; }
+    if (w < 0) { return w; }
     const lib::i64 i = recvmsg_install_cap(me, r.value(), h.value().ctl_ptr);
     if (i != 0) { return i; }
-    return static_cast<lib::i64>(r.value().len);
+    return w;
 }
 
 

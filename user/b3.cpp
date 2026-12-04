@@ -445,6 +445,61 @@ static void check_recvmsg_rights() noexcept
 /* SCM_RIGHTS 的 Transfer 闸门（参见 ADR-0025）：把能力交给其他主体需要 Transfer。
  * 三格：带 Transfer 能发 / 收窄掉 Transfer 必须回 -EPERM / 被拒之后源 fd 仍然可用。
  * socketpair 的写端负责发；被发送的能力是管道读端（Channel 的默认通用位含 Transfer）。 */
+/* 一格：发 msg_len 字节的消息，用 room 字节的接收缓冲收回来，检查返回值与尾部哨兵。
+ * 哨兵是缓冲之后铺的 4 个 0x5A：越界写会把它改掉。 */
+struct Iov_case { i64 got; bool guard_ok; };
+
+[[nodiscard]] static Iov_case ipc_iov_case(const u32* sv, u64 msg_len, u64 room) noexcept
+{
+    char payload[16];
+    for (u64 i = 0; i < 16; ++i) { payload[i] = static_cast<char>(0x41 + i); }
+    Iovec iov{ reinterpret_cast<u64>(payload), msg_len };
+    Msghdr sh{};
+    sh.iov = reinterpret_cast<u64>(&iov);
+    sh.iovlen = 1;
+    (void)usr::sys3(usr::Nr_sendmsg, sv[0], reinterpret_cast<u64>(&sh), 0);
+
+    u8 buf[24];
+    for (u64 i = 0; i < sizeof(buf); ++i) { buf[i] = 0x5A; }
+    Iovec riov{ reinterpret_cast<u64>(buf), room };
+    Msghdr rh{};
+    rh.iov = reinterpret_cast<u64>(&riov);
+    rh.iovlen = 1;
+    const i64 got = usr::sys3(usr::Nr_recvmsg, sv[1], reinterpret_cast<u64>(&rh), 0);
+    bool guard = true;
+    for (u64 i = room; i < sizeof(buf); ++i) { guard = guard && buf[i] == 0x5A; }
+    return Iov_case{ got, guard };
+}
+
+/* `recvmsg` 必须遵守接收向量的长度：只写 min(消息长度, 那段向量的长度)，
+ * 返回值是实际写入量。四格：0 / 1 / 8 / 16 字节缓冲，每格都查尾部哨兵未被改写。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 2 条） */
+static void check_recvmsg_iov_len() noexcept
+{
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) {
+        report("iov: socketpair 成功", false, -1);
+        return;
+    }
+    const Iov_case a = ipc_iov_case(sv, 16, 0);
+    report("iov: 0 字节缓冲收 16 字节消息 = 0", a.got == 0, a.got);
+    report("iov: 0 字节缓冲时哨兵未动", a.guard_ok, a.guard_ok ? 0 : -1);
+
+    const Iov_case b = ipc_iov_case(sv, 16, 1);
+    report("iov: 1 字节缓冲收 16 字节消息 = 1", b.got == 1, b.got);
+    report("iov: 1 字节缓冲时尾部哨兵未动", b.guard_ok, b.guard_ok ? 0 : -1);
+
+    const Iov_case c = ipc_iov_case(sv, 16, 8);
+    report("iov: 8 字节缓冲收 16 字节消息 = 8", c.got == 8, c.got);
+    report("iov: 8 字节缓冲时尾部哨兵未动", c.guard_ok, c.guard_ok ? 0 : -1);
+
+    const Iov_case d = ipc_iov_case(sv, 16, 16);
+    report("iov: 16 字节缓冲收满 = 16", d.got == 16, d.got);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+}
+
 /* 一格：发 len 字节、再收一次，把两边的返回值原样带出来（用于报告实测值）。 */
 struct Ipc_round { i64 sent; i64 got; };
 
@@ -1216,6 +1271,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_generic_narrowing_keeps_ops();
     check_scm_rights_transfer();
     check_ipc_byte_count();
+    check_recvmsg_iov_len();
     check_scm_console_fd_rejected();
     check_openat_notdir();
     check_unlinkat_removedir();
