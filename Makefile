@@ -131,7 +131,7 @@ RUNSECS  := 180
 # 而我以为构建是好的，对着陈旧二进制追了半天幽灵。
 .DEFAULT_GOAL := all
 
-.PHONY: all run test test-l1 test-l2 checks gates gates-lex gates-l1 gates-l1-baseline gates-ledger gates-trace gate-audit trace-dump trace-stream dump clean
+.PHONY: all run test test-l1 test-l2 checks gates gates-lex gates-l1 gates-l1-baseline gates-ledger gates-trace gate-audit doc-numbers trace-dump trace-stream dump clean
 
 all: $(BIN)
 
@@ -552,6 +552,12 @@ gates-l1-baseline:
 
 # 门禁体检（L1）：对 test-l2 的全部 grep 门禁做绿 / 红双向体检。
 # 脚本受版本控制（tools/gate_audit.py），日志默认取 build/run.log —— 可随时复跑。
+# 文档数字自检：README 与验收记录里由 tools/doc_numbers.py 生成的块，必须与计算值一致。
+# 为什么不并进 gates：并入会让"六段"变成七段，而"六段"这个说法本身写在多处文档里；
+# 它是一条需要人记得跑的检查，这一点在 README 与验收记录里都写明了。
+doc-numbers:
+	python3 tools/doc_numbers.py --check
+
 gate-audit:
 	@python3 tools/gate_audit.py $(BUILD)/run.log
 

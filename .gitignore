@@ -22,3 +22,7 @@ check-plugin-updates.js
 deepseek-import-manifest.json
 delete-imported-sessions.py
 dup-analysis.json
+
+# 外部工具产物（不是项目的一部分）
+codex-test-sessions-backup-*.tar.gz
+cleanup-codex-test-sessions.py
