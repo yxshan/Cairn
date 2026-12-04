@@ -48,6 +48,15 @@ inline constexpr usize Frame_count = RAM_SIZE / PAGE_SIZE;   // 由 RAM_SIZE 推
     return (addr + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 }
 
+/// @brief `align_up_page` 能接受的最大值；超过它 `addr + PAGE_SIZE - 1` 会回绕。
+/// @note 为什么需要它：`align_up_page` 内部先加一页减一，接近上界时结果回绕成 0，
+///       于是"算出来的长度是 0"与"长度本来就小"分不开。所有把用户给的长度
+///       直接丢给对齐的地方，都要先用这个上界挡一次。
+[[nodiscard]] constexpr lib::u64 max_alignable_len() noexcept
+{
+    return ~lib::u64{ 0 } - (PAGE_SIZE - 1);
+}
+
 /// @brief 该物理地址是否落在 RAM 窗口内（区间是左闭右开）。
 [[nodiscard]] constexpr bool in_ram(Phys_addr pa) noexcept
 {

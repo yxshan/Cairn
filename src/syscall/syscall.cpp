@@ -811,6 +811,8 @@ namespace {
     if ((prot & 2) != 0 && (prot & 1) == 0) { return -22; }
     auto snap = proc::get(proc::current());
     if (!snap.has_value()) { return -3; }
+    /* 长度对齐同样会回绕（`len` 接近上界时加一页减一绕成 0），于是一次空操作被当成做完了。 */
+    if (len > vm::max_alignable_len()) { return -22; }                       // -EINVAL
     const auto plen = (len + vm::PAGE_SIZE - 1) & ~(vm::PAGE_SIZE - 1);
     const auto r = vm::protect(snap.value().as, addr, plen,
                                vm::Map_flags{ (prot & 1) != 0, (prot & 2) != 0,

@@ -172,6 +172,12 @@ lib::Result<lib::u64, Map_err> mmap_anon(Address_space& as, lib::u64 len) noexce
     if (len == 0) {
         return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Misaligned) };
     }
+    /* 对齐之前先挡溢出：`align_up_page(len)` 在 `len` 接近上界时回绕成 0，
+     * 于是 `end == base`，下面两道检查都放行 —— 一页没映射却返回成功地址。
+     * 只判 `end < base` 挡不住这种情况，因为回绕发生在对齐里、不在加法里。 */
+    if (len > max_alignable_len()) {
+        return lib::Result<lib::u64, Map_err>{ lib::unexpected(Map_err::Out_of_window) };
+    }
     const lib::u64 base = align_up_page(as.mmap_top == 0 ? USER_MMAP_BASE : as.mmap_top);
     const lib::u64 end  = base + align_up_page(len);
     //  end < base 是回绕：base 已经接近 u64 上界时 base + len 会绕回来，
@@ -215,6 +221,11 @@ lib::Result<lib::Unit, Map_err> munmap_anon(Address_space& as, lib::u64 va, lib:
 {
     if (len == 0) {
         return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Misaligned) };
+    }
+    /* 这里有两处回绕：`va + len` 自己会绕，`align_up_page` 也会。
+     * 先挡加法，再用同一个上界挡对齐。 */
+    if (va > ~lib::u64{ 0 } - len || va + len > max_alignable_len()) {
+        return lib::Result<lib::Unit, Map_err>{ lib::unexpected(Map_err::Out_of_window) };
     }
     const lib::u64 beg = align_down_page(va);
     const lib::u64 end = align_up_page(va + len);

@@ -1399,6 +1399,44 @@ static void check_utimens_paths() noexcept
     }
 }
 
+/* 对齐溢出：`align_up_page` 内部是"加一页减一"，长度接近上界时回绕成 0。
+ * 三条入口（mmap / munmap / mprotect）都必须先把这种长度挡掉，
+ * 否则一页没映射却回成功，或者一次空操作被当成做完了。 */
+static void check_align_overflow() noexcept
+{
+    const u64 kPage = 4096;
+    const u64 huge  = ~static_cast<u64>(0);
+    const u64 edge  = huge - (kPage - 1);        // 恰好等于 max_alignable_len
+    const u64 over  = huge - (kPage - 2);        // 比上界大 1，进守卫
+
+    const i64 base0 = usr::sys2(usr::Nr_mmap, 0, kPage);
+    report("alignov: 基线 mmap 一页", base0 > 0, base0);
+
+    const i64 a = usr::sys2(usr::Nr_mmap, 0, huge);
+    report("alignov: mmap(len=~0) = -ENOMEM(-12)", a == -12, a);
+
+    const i64 b = usr::sys2(usr::Nr_mmap, 0, over);
+    report("alignov: mmap(len=上界+1) = -ENOMEM(-12)", b == -12, b);
+
+    const i64 c = usr::sys2(usr::Nr_mmap, 0, edge);
+    report("alignov: mmap(len=上界) = -ENOMEM(-12)", c == -12, c);
+
+    const i64 base1 = usr::sys2(usr::Nr_mmap, 0, kPage);
+    report("alignov: 三次失败后游标未推进", base1 == base0 + static_cast<i64>(kPage), base1);
+
+    const i64 d = usr::sys2(usr::Nr_munmap, static_cast<u64>(base0), huge);
+    report("alignov: munmap(len=~0) = -EINVAL(-22)", d == -22, d);
+
+    const i64 e = usr::sys2(usr::Nr_munmap, huge - 8, kPage);
+    report("alignov: munmap(va+len 回绕) = -EINVAL(-22)", e == -22, e);
+
+    const i64 f = usr::sys3(usr::Nr_mprotect, static_cast<u64>(base0), huge, 3);
+    report("alignov: mprotect(len=~0) = -EINVAL(-22)", f == -22, f);
+
+    const i64 g = usr::sys3(usr::Nr_mprotect, static_cast<u64>(base0), kPage, 3);
+    report("alignov: 正常 mprotect 一页 = 0", g == 0, g);
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1773,6 +1811,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_recvmsg_badptr_no_loss();
     check_recvmsg_fd_full_no_loss();
     check_ipc_byte_count();
+    check_align_overflow();
     check_recvmsg_iov_len();
     check_socketpair_no_leak_on_emfile();
     check_fork_inherits_ofd_offset();
