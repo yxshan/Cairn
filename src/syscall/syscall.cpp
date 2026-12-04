@@ -564,7 +564,8 @@ namespace {
 [[nodiscard, gnu::noinline]] lib::i64 do_chdir(lib::u64 uptr) noexcept
 {
     char rel[fs::Cpio_max_name]{};
-    if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }      // -EFAULT
+    const lib::i64 cstr_err = read_user_cstr_checked(uptr, rel, sizeof(rel));
+    if (cstr_err != 0) { return cstr_err; }      // -EFAULT
     const auto me = proc::current();
 
     char cbuf[fs::Cpio_max_name]{};
@@ -592,7 +593,8 @@ namespace {
 [[nodiscard, gnu::noinline]] lib::i64 do_mkdirat(lib::u64 dirfd, lib::u64 uptr, lib::u64 mode) noexcept
 {
     char rel[fs::Cpio_max_name]{};
-    if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }
+    const lib::i64 cstr_err = read_user_cstr_checked(uptr, rel, sizeof(rel));
+    if (cstr_err != 0) { return cstr_err; }
     Path_res pr{};
     if (!resolve_path(proc::current(), dirfd, rel, pr)) { return pr.err; }
 
@@ -648,7 +650,8 @@ namespace {
 [[nodiscard, gnu::noinline]] lib::i64 do_unlinkat(lib::u64 dirfd, lib::u64 uptr, lib::u64 flags) noexcept
 {
     char rel[fs::Cpio_max_name]{};
-    if (!read_user_cstr_checked(uptr, rel, sizeof(rel))) { return -14; }
+    const lib::i64 cstr_err = read_user_cstr_checked(uptr, rel, sizeof(rel));
+    if (cstr_err != 0) { return cstr_err; }
     /* `AT_REMOVEDIR` 走 rmdir 语义；其余 flag 仍然不支持（保留原来的 EINVAL）。
      * 这两个方向不能混：`unlink` 一个目录是 EISDIR，`rmdir` 一个非目录是 ENOTDIR。
      * 混起来 busybox 的 `rmdir` / `rm` 会拿到误导性的 errno（参见 V14 验收记录第五节第 2 条的修订）。 */
@@ -692,10 +695,10 @@ namespace {
 {
     char rold[fs::Cpio_max_name]{};
     char rnew[fs::Cpio_max_name]{};
-    if (!read_user_cstr_checked(oldp, rold, sizeof(rold)) ||
-        !read_user_cstr_checked(newp, rnew, sizeof(rnew))) {
-        return -14;
-    }
+    const lib::i64 e_old = read_user_cstr_checked(oldp, rold, sizeof(rold));
+    if (e_old != 0) { return e_old; }
+    const lib::i64 e_new = read_user_cstr_checked(newp, rnew, sizeof(rnew));
+    if (e_new != 0) { return e_new; }
     if (flags != 0) {
         lib::kprintf("[m0] renameat2: flags=0x%x 未支持 ⇒ -EINVAL(-22)\n",
                      static_cast<unsigned long>(flags));
@@ -1183,9 +1186,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     switch (nr) {
     case Nr_execve: {
         char path[fs::Cpio_max_name]{};
-        if (!read_user_cstr_checked(a0, path, sizeof(path))) {
-            f.x[10] = static_cast<u64>(-14); break;                          // -EFAULT
-        }
+        const lib::i64 path_err = read_user_cstr_checked(a0, path, sizeof(path));
+        if (path_err != 0) { f.x[10] = static_cast<u64>(path_err); break; }
 
         const auto e = fs::open(path);
         if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }        // -ENOENT

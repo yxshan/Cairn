@@ -229,27 +229,30 @@ inline void fill_stat(lib::u8* st, lib::u64 ino, lib::u32 mode, lib::u64 nlink,
     return true;
 }
 
-[[nodiscard]] inline bool read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap,
-                                          bool* too_long = nullptr) noexcept
+/*  把一个用户态 C 字符串读进内核缓冲。
+ * @param[in]  cap 内核缓冲的容量（含结尾 NUL；最多放 cap-1 个字符）。
+ * @return 0 成功；-36 超长（放不下）；-14 某字节不可读。
+ *
+ * @note 为什么返回 errno 而不是 bool：以前它回 bool、超长只写进一个可选出参，
+ *       而【所有调用方都不传那个出参】—— 于是超长路径被静默截断后当成合法路径用，
+ *       最坏情况是 `execve` 执行了另一个文件。超长的 errno 与不可读不同，必须分开。
+ */
+[[nodiscard]] inline lib::i64 read_user_cstr_checked(lib::u64 uva, char* out, lib::usize cap) noexcept
 {
-    if (too_long != nullptr) { *too_long = false; }
     lib::usize n = 0;
     lib::u64 page = ~lib::u64{ 0 };
-    bool terminated = false;
     while (n + 1 < cap) {
         lib::u8 c = 0;
-        if (!user_byte_at(uva + n, page, c)) { out[n] = 0; return false; }
-        if (c == 0) { terminated = true; break; }
+        if (!user_byte_at(uva + n, page, c)) { out[n] = 0; return -14; }
+        if (c == 0) { out[n] = 0; return 0; }
         out[n] = static_cast<char>(c);
         ++n;
     }
-    if (!terminated && too_long != nullptr) {
-        lib::u8 c = 0;
-        if (!user_byte_at(uva + n, page, c)) { out[n] = 0; return false; }
-        *too_long = (c != 0);
-    }
+    //  填满 cap-1 个字符之后仍有非 NUL 字节，说明放不下。恰好 cap-1 个字符加 NUL 是合法的。
+    lib::u8 c = 0;
+    if (!user_byte_at(uva + n, page, c)) { out[n] = 0; return -14; }
     out[n] = 0;
-    return true;
+    return (c == 0) ? 0 : -36;
 }
 
 [[nodiscard]] inline bool str_eq(const char* a, const char* b) noexcept
@@ -570,11 +573,9 @@ enum class Arg_read : lib::u8 {
     const lib::u64 str_va = rd_le64(p);
     if (str_va == 0) { return Arg_read::Stop; }                 // NULL 结束
 
-    bool long_str = false;
-    if (!read_user_cstr_checked(str_va, store[i], Arg_max_len, &long_str)) {
-        return Arg_read::Bad;
-    }
-    if (long_str) { return Arg_read::Too_big; }
+    const lib::i64 cs = read_user_cstr_checked(str_va, store[i], Arg_max_len);
+    if (cs == -36) { return Arg_read::Too_big; }
+    if (cs != 0) { return Arg_read::Bad; }
 
     lib::u64 n = 0;
     while (n + 1 < Arg_max_len && store[i][n] != 0) { ++n; }

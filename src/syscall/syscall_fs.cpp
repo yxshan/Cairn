@@ -37,7 +37,8 @@ constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
     req.o_cloexec   = (a2 & 0x8'0000ull) != 0;
 
     char rel[fs::Cpio_max_name]{};
-    if (!read_user_cstr_checked(a1, rel, sizeof(rel))) { return -14; }
+    const lib::i64 cstr_err = read_user_cstr_checked(a1, rel, sizeof(rel));
+    if (cstr_err != 0) { return cstr_err; }
 
     const auto me = proc::current();
     const auto w = openat_where(me, a0, rel);
@@ -309,7 +310,8 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     if ((flags & ~(kAt_symlink_nofollow | kAt_no_automount)) != 0) { return -22; }  // -EINVAL
 
     char rel[fs::Cpio_max_name]{};
-    if (!read_user_cstr_checked(upath, rel, sizeof(rel))) { return -14; }    // -EFAULT
+    const lib::i64 cstr_err = read_user_cstr_checked(upath, rel, sizeof(rel));
+    if (cstr_err != 0) { return cstr_err; }    // -EFAULT
 
     /*  走 openat 同一套解析：`AT_FDCWD`、绝对路径、cwd、目录 fd 都在
      *  resolve_path 里，授权按【起点能力】判定。以前这里拿裸字符串查文件系统，
@@ -465,7 +467,8 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
         e = utimens_entry_from_fd(me, a0);
     } else {
         char rel[fs::Cpio_max_name]{};
-        if (!read_user_cstr_checked(a1, rel, sizeof(rel))) { return -14; }
+        const lib::i64 cstr_err = read_user_cstr_checked(a1, rel, sizeof(rel));
+        if (cstr_err != 0) { return cstr_err; }
         e = utimens_entry_from_path(me, a0, rel);
     }
     if (e.err != 0) { return e.err; }

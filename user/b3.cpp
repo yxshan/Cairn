@@ -1305,6 +1305,51 @@ static void check_fork_inherits_ofd_offset() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
 }
 
+/* 造一个长度为 len 的绝对路径（一个斜杠加 len-1 个小写 a），并在末尾补 NUL。
+ * buf 至少要有 len+1 字节。 */
+static void fill_long_path(char* buf, u64 len) noexcept
+{
+    buf[0] = '/';
+    for (u64 i = 1; i < len; ++i) { buf[i] = 'a'; }
+    buf[len] = 0;
+}
+
+/* 超长路径必须回 -ENAMETOOLONG(-36)，不能被截断后当成另一个路径。
+ * 以前那个读字符串的助手只回 bool、超长只写进一个没人传的可选出参，于是超长路径
+ * 被静默截断；最坏情况是 execve 执行了另一个文件。 */
+static void check_path_toolong() noexcept
+{
+    // 内核的路径缓冲上限是 256 字节（含结尾 NUL）：255 个字符放得下，256 个放不下。
+    constexpr u64 kNameCap = 256;
+    char too_long[kNameCap + 2] = {};
+    char at_limit[kNameCap + 2] = {};
+    fill_long_path(too_long, kNameCap + 1);      // 257 个字符：放不下
+    fill_long_path(at_limit, kNameCap - 1);      // 255 个字符：恰好放得下
+
+    const i64 o = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>(too_long), 0, 0);
+    report("longpath: openat 超长 = -ENAMETOOLONG(-36)", o == -36, o);
+
+    const i64 c = usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>(too_long));
+    report("longpath: chdir 超长 = -36", c == -36, c);
+
+    const i64 m = usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>(too_long), 0);
+    report("longpath: mkdirat 超长 = -36", m == -36, m);
+
+    const i64 u = usr::sys3(usr::Nr_unlinkat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>(too_long), 0);
+    report("longpath: unlinkat 超长 = -36", u == -36, u);
+
+    const i64 e = usr::sys4(usr::Nr_execve, reinterpret_cast<u64>(too_long), 0, 0, 0);
+    report("longpath: execve 超长 = -36", e == -36, e);
+
+    // 边界对照：255 个字符放得下，所以不能是 -36（路径不存在，回 -ENOENT）。
+    const i64 b = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>(at_limit), 0, 0);
+    report("longpath: 恰好 255 字符不被当超长", b != -36, b);
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1661,6 +1706,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     }
 // 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
     check_cap_rights();
+    check_path_toolong();
     check_open_access_mode();
     check_cap_rights_channel();
     check_readonly_read();
