@@ -141,6 +141,16 @@ struct Path_res {
     lib::i64   err     = 0;      // 非 0 表示失败，值是负 errno
 };
 
+/*  解析一对「起点 + 路径」：`AT_FDCWD`、绝对路径、当前工作目录、目录 fd 都在这里处理，
+ *  并按【起点能力】判定父目录上的各项权利。
+ * @param[out] out 解析结果；失败时 `out.err` 是负 errno。
+ * @return 成功为真。
+ * @note 定义在 `syscall.cpp`，声明放这里是为了让各子系统共用同一套解析。
+ *       各写一套的结果是口径分裂：`newfstatat` 曾经绕过它，等于不持有任何目录能力
+ *       也能按绝对路径拿到任意文件的元数据（参见 ADR-0027）。
+ */
+[[nodiscard]] bool resolve_path(proc::Pid me, lib::u64 dirfd, const char* rel, Path_res& out) noexcept;
+
 struct Openat_req {                     // 解析后的请求
     bool wr = false, want_creat = false, want_excl = false, want_trunc = false,
          want_append = false, want_dir = false, o_cloexec = false;
@@ -759,7 +769,8 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept;
 [[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w, const Openat_req& req) noexcept;
 [[nodiscard]] lib::i64 openat_existing(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, bool target_is_dir, const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept;
 [[nodiscard]] lib::i64 openat_create(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, lib::u64 mode) noexcept;
-[[nodiscard]] lib::i64 do_newfstatat(lib::u64 a1, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_newfstatat(lib::u64 dirfd, lib::u64 upath, lib::u64 ustat,
+                                     lib::u64 flags) noexcept;
 [[nodiscard]] lib::i64 do_getcwd(lib::u64 a0, lib::u64 a1) noexcept;
 [[nodiscard]] lib::i64 do_getdents64(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
 [[nodiscard]] lib::Optional<Dent_where> dent_where_of(proc::Pid me, lib::u64 fd) noexcept;

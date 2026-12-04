@@ -433,6 +433,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
  * @pre  `rel` 已经在调用方那边从用户内存拷进内核（本函数不再读用户内存）。
  * @post 成功时 `out.full` 是规范化的绝对路径，`out.base` 是最后一段。
  */
+} // namespace
+
 [[nodiscard, gnu::noinline]] bool resolve_path(proc::Pid me, lib::u64 dirfd,
                                                const char* rel, Path_res& out) noexcept
 {
@@ -489,6 +491,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     out.rn_tgt = may_on(dir_cap, fs::Dir_obj::R::RenameTarget);
     return true;
 }
+namespace {
 
 /**
  * @brief 铸造一个能力并把它装进一个最小可用的 fd（下标从 3 起）。
@@ -1338,7 +1341,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         break;
     }
     case Nr_newfstatat: {
-        f.x[10] = static_cast<u64>(do_newfstatat(a1, a2)); break;
+        f.x[10] = static_cast<u64>(do_newfstatat(a0, a1, a2, a3)); break;
     }
     case Nr_close: {
         f.x[10] = static_cast<u64>(do_close(a0)); break;

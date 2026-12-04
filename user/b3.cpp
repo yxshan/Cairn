@@ -659,6 +659,66 @@ static void check_dir_read_right() noexcept
  * {Lookup, Read}，两者分工不同）。两格：只留 Lookup 能穿过去打开子文件；只留 Read
  * （缺 Lookup）必须被拒。守的是 openat_perm_of 里那道 p_lookup 闸门 —— 变异矩阵里
  * 把 p_lookup 改成恒真，全套判据都没有变红，这两格就是补那个缺口的。 */
+/* newfstatat 必须走和 openat 同一套路径解析：认 dirfd、认 cwd、查目录能力。
+ * 三格正对照盯"能按名字找到"，两格负对照盯"没有 Lookup 就必须拒"。 */
+static void check_fstatat_paths() noexcept
+{
+    unsigned char st[128] = {};
+    const i64 a = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("/hello.txt"),
+                            reinterpret_cast<u64>(st), 0);
+    report("fstatat: AT_FDCWD + 绝对路径 = 0", a == 0, a);
+    //  st_mode 是 32 位小端：字节 16 是低 8 位（0x81A4 的 0xA4），
+    //  文件类型位在字节 17 的高四位（0x81 的 0x8）。
+    report("fstatat: 权限段是普通文件", (st[17] & 0xF0u) == 0x80u, st[17]);
+
+    const i64 d = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("/"), 0x10000, 0);
+    report("fstatat: 打开根目录 fd", d >= 3, d);
+    if (d >= 3) {
+        const i64 b = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(d),
+                                reinterpret_cast<u64>("hello.txt"),
+                                reinterpret_cast<u64>(st), 0);
+        report("fstatat: 目录 fd + 相对路径 = 0", b == 0, b);
+    }
+
+    // cwd：切到 /bin 之后用相对名，必须 stat 到 /bin/echo（以前会从根去找 /echo）。
+    const i64 cd = usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/bin"));
+    report("fstatat: chdir /bin = 0", cd == 0, cd);
+    const i64 c = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("echo"),
+                            reinterpret_cast<u64>(st), 0);
+    report("fstatat: chdir 后相对路径 = 0", c == 0, c);
+    (void)usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/"));
+
+    const i64 e = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("/no/such/file"),
+                            reinterpret_cast<u64>(st), 0);
+    report("fstatat: 不存在 = -ENOENT(-2)", e == -2, e);
+
+    const i64 f = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("/hello.txt"), 0, 0);
+    report("fstatat: statbuf 为空 = -EFAULT(-14)", f == -14, f);
+
+    const i64 g = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(-100),
+                            reinterpret_cast<u64>("/hello.txt"),
+                            reinterpret_cast<u64>(st), 0x1000);
+    report("fstatat: 未支持的 flags = -EINVAL(-22)", g == -22, g);
+
+    // 没有 Lookup 的目录能力不得 stat 它的子文件。
+    if (d >= 3) {
+        const i64 m = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(d));
+        const u64 keep = static_cast<u64>(m) & kGenericMask;
+        const i64 r = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(d), keep | 0x02u);
+        report("fstatat: 收窄到只留 Read = 0", r == 0, r);
+        const i64 h = usr::sys4(usr::Nr_newfstatat, static_cast<u64>(d),
+                                reinterpret_cast<u64>("hello.txt"),
+                                reinterpret_cast<u64>(st), 0);
+        report("fstatat: 缺 Lookup = -EACCES(-13)", h == -13, h);
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(d));
+    }
+}
+
 static void check_dir_lookup_traversal() noexcept
 {
     const i64 d1 = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
@@ -1530,6 +1590,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_cap_rights_dir();
     check_dir_read_right();
     check_dir_lookup_traversal();
+    check_fstatat_paths();
     check_generic_narrowing_keeps_ops();
     check_scm_rights_transfer();
     check_scm_ctrl_page_edge();

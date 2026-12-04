@@ -267,34 +267,60 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
 }
 
 
-[[nodiscard]] lib::i64 do_newfstatat(lib::u64 a1, lib::u64 a2) noexcept
+/*  填 `newfstatat` 的 `struct stat`：目录只填 mode 与 nlink，
+ *  文件另填 ino / size / mtime。
+ * @param[out] st    128 字节的内核侧缓冲。
+ * @param[in]  full  规范化后的绝对路径。
+ * @return 目标存在为真；不存在为假（调用方回 -ENOENT）。
+ * @note 时间戳从条目来：`utimensat` 写进去的值必须在这里读得回来，
+ *       否则那条系统调用就是假成功（写到 0 与 1970 是同一种病）。
+ */
+[[nodiscard]] static bool fstatat_fill(lib::u8* st, const char* full) noexcept
 {
-    //  newfstatat(dirfd, path, statbuf, flags) —— v1 只填 mode/size/ino，
-    // 其余留 0（`struct stat` 布局按 asm-generic）。
-    char path[fs::Cpio_max_name]{};
-    if (!read_user_cstr_checked(a1, path, sizeof(path)) || a2 == 0) {
-        return -14;                           // -EFAULT
-    }
-    if (!vm::user_ok(a2, 128, true)) { return -14; }
-
-    const bool dir = fs::is_dir(path);
-    if (!dir && !fs::open(path).has_value()) {
-        return -2;                           // -ENOENT
-    }
-    lib::u8 st[128]{};
-    wr_le32(st + 16, dir ? 0x41EDu : 0x81A4u);                           // 040755 / 0100644
-    wr_le32(st + 20, 1);                                                 // st_nlink
+    const bool dir = fs::is_dir(full);
     if (!dir) {
-        const auto e = fs::open(path);
-        wr_le64(st + 8, e.value());                                      // st_ino
+        const auto e = fs::open(full);
+        if (!e.has_value()) { return false; }
+        wr_le64(st + 8, e.value());                                          // st_ino
         const auto sz = fs::size_of(e.value());
-        wr_le64(st + 48, sz.has_value() ? sz.value() : 0);               // st_size
-        //  时间戳同样从条目来：`utimensat` 写进去的值必须在这里读得回来，
-        // 否则那条系统调用就是假成功（写到 0 与 1970 是同一种病）。
+        wr_le64(st + 48, sz.has_value() ? sz.value() : 0);                   // st_size
         const lib::u64 mt = fs::mtime_of(e.value());
         for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, mt); }
     }
-    arch::copy_to_user(a2, st, sizeof(st));
+    wr_le32(st + 16, dir ? 0x41EDu : 0x81A4u);                               // 040755 / 0100644
+    wr_le32(st + 20, 1);                                                     // st_nlink
+    return true;
+}
+
+[[nodiscard]] lib::i64 do_newfstatat(lib::u64 dirfd, lib::u64 upath, lib::u64 ustat,
+                                     lib::u64 flags) noexcept
+{
+    //  newfstatat(dirfd, path, statbuf, flags) —— v1 只填 mode/size/ino 与时间。
+    const auto me = proc::current();
+    if (ustat == 0 || !vm::user_ok(ustat, 128, true)) { return -14; }        // -EFAULT
+
+    /*  flags 只接受在本内核里必然成立的位：默认的 0、
+     *  `AT_SYMLINK_NOFOLLOW`（没有符号链接，"不跟随"与默认等价）、
+     *  `AT_NO_AUTOMOUNT`（没有挂载，同样等价）。
+     *  其余位一律 -EINVAL，不静默忽略；例如 `AT_EMPTY_PATH` 的真实语义是
+     *  "stat dirfd 自己"，忽略它就会去 stat 一个空路径。 */
+    constexpr lib::u64 kAt_symlink_nofollow = 0x100;
+    constexpr lib::u64 kAt_no_automount = 0x800;
+    if ((flags & ~(kAt_symlink_nofollow | kAt_no_automount)) != 0) { return -22; }  // -EINVAL
+
+    char rel[fs::Cpio_max_name]{};
+    if (!read_user_cstr_checked(upath, rel, sizeof(rel))) { return -14; }    // -EFAULT
+
+    /*  走 openat 同一套解析：`AT_FDCWD`、绝对路径、cwd、目录 fd 都在
+     *  resolve_path 里，授权按【起点能力】判定。以前这里拿裸字符串查文件系统，
+     *  既不认 dirfd 也不查能力（参见 ADR-0027）。 */
+    Path_res pr{};
+    if (!resolve_path(me, dirfd, rel, pr)) { return pr.err; }
+    if (!pr.lookup) { return -13; }                                         // -EACCES
+
+    lib::u8 st[128]{};
+    if (!fstatat_fill(st, pr.full)) { return -2; }                           // -ENOENT
+    arch::copy_to_user(ustat, st, sizeof(st));
     return static_cast<lib::i64>(0);
 }
 
