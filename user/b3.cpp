@@ -445,6 +445,56 @@ static void check_recvmsg_rights() noexcept
 /* SCM_RIGHTS 的 Transfer 闸门（参见 ADR-0025）：把能力交给其他主体需要 Transfer。
  * 三格：带 Transfer 能发 / 收窄掉 Transfer 必须回 -EPERM / 被拒之后源 fd 仍然可用。
  * socketpair 的写端负责发；被发送的能力是管道读端（Channel 的默认通用位含 Transfer）。 */
+/* 一格：发 len 字节、再收一次，把两边的返回值原样带出来（用于报告实测值）。 */
+struct Ipc_round { i64 sent; i64 got; };
+
+[[nodiscard]] static Ipc_round ipc_round(const u32* sv, const char* p, u64 len) noexcept
+{
+    Iovec iov{ reinterpret_cast<u64>(p), len };
+    Msghdr sh{};
+    sh.iov = reinterpret_cast<u64>(&iov);
+    sh.iovlen = 1;
+    const i64 sent = usr::sys3(usr::Nr_sendmsg, sv[0], reinterpret_cast<u64>(&sh), 0);
+    char out[16] = { 0 };
+    Iovec riov{ reinterpret_cast<u64>(out), sizeof(out) };
+    Msghdr rh{};
+    rh.iov = reinterpret_cast<u64>(&riov);
+    rh.iovlen = 1;
+    const i64 got = usr::sys3(usr::Nr_recvmsg, sv[1], reinterpret_cast<u64>(&rh), 0);
+    return Ipc_round{ sent, got };
+}
+
+/* `sendmsg`/`recvmsg` 成功时返回【传输的字节数】，不是消息内容。
+ * 三格载荷：1 字节、8 个零字节、首字节为 0x80 的 16 字节 —— 后两格正好覆盖
+ * 「内容为 0 时返回 0」与「首字节高位为 1 时被当成负错误码」这两个旧缺陷。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 7 条） */
+static void check_ipc_byte_count() noexcept
+{
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) {
+        report("ipc: socketpair 成功", false, -1);
+        return;
+    }
+    const char one[1] = { 'A' };
+    const Ipc_round a = ipc_round(sv, one, 1);
+    report("ipc: 发 1 字节返回 1", a.sent == 1, a.sent);
+    report("ipc: 收 1 字节返回 1", a.got == 1, a.got);
+
+    const char zeros[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    const Ipc_round b = ipc_round(sv, zeros, 8);
+    report("ipc: 发 8 个零字节返回 8", b.sent == 8, b.sent);
+    report("ipc: 收 8 个零字节返回 8", b.got == 8, b.got);
+
+    const char high[16] = { static_cast<char>(0x80), 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0 };
+    const Ipc_round c = ipc_round(sv, high, 16);
+    report("ipc: 首字节高位为 1 时发 16 字节返回 16", c.sent == 16, c.sent);
+    report("ipc: 首字节高位为 1 时收 16 字节返回 16", c.got == 16, c.got);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+}
+
 static void check_scm_rights_transfer() noexcept
 {
     u32 sv[2] = { 0, 0 };
@@ -1165,6 +1215,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_dir_lookup_traversal();
     check_generic_narrowing_keeps_ops();
     check_scm_rights_transfer();
+    check_ipc_byte_count();
     check_scm_console_fd_rejected();
     check_openat_notdir();
     check_unlinkat_removedir();

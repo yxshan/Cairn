@@ -201,6 +201,7 @@ namespace kernel::syscall {
         arch::copy_from_user(tmp, base, n);
         msg.w0 = rd_le64(tmp);
         if (n > 8) { msg.w1 = rd_le64(tmp + 8); }
+        msg.len = n;
     }
     return static_cast<lib::i64>(0);
 }
@@ -257,7 +258,7 @@ namespace kernel::syscall {
     if (c != 0) { return c; }
 
     const auto r = ipc::send_at(proc::space_of(me), d.value().cap, msg);
-    if (r.has_value()) { return static_cast<lib::i64>(msg.w0); }
+    if (r.has_value()) { return static_cast<lib::i64>(msg.len); }
 
     /*
      * 拒绝语义（参见 ADR-0025）：失败不能一律压成 -EAGAIN ——
@@ -363,7 +364,7 @@ namespace kernel::syscall {
     if (w != 0) { return w; }
     const lib::i64 i = recvmsg_install_cap(me, r.value(), h.value().ctl_ptr);
     if (i != 0) { return i; }
-    return static_cast<lib::i64>(r.value().w0);
+    return static_cast<lib::i64>(r.value().len);
 }
 
 
