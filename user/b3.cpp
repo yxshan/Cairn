@@ -1240,7 +1240,9 @@ static void check_socketpair_no_leak_on_emfile() noexcept
         if (f < 3) { break; }
         held[n++] = f;
     }
-    report("sockpair: 能把 fd 表填到没空位", n >= 25, static_cast<i64>(n));
+    //  这里只要求"自己至少开到 3 个"：整条判据要的不是"很多空位"，而是
+    // "腾到恰好剩一个空位"这个状态；跑到这一格时 fd 表可能已被前面的判据占了大部分。
+    report("sockpair: 能开到开不出新 fd（以便腾出两个空位）", n >= 3, static_cast<i64>(n));
     if (n < 3) { return; }
 
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(held[--n]));   // 只留一个空位
