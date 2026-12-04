@@ -38,6 +38,7 @@ void print_hex(const char* label, u64 v) noexcept;
 [[nodiscard]] bool verify_pte_asm_agreement() noexcept;
 [[nodiscard]] bool verify_vm_core() noexcept;
 [[nodiscard]] bool verify_lib() noexcept;
+[[nodiscard]] bool verify_elf_type() noexcept;
 [[nodiscard]] constexpr usize reserved_frames_up_to(Phys_addr end) noexcept;
 [[nodiscard]] bool verify_direct_map_full() noexcept;
 [[nodiscard]] bool verify_blk() noexcept;

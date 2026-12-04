@@ -64,6 +64,8 @@ constexpr lib::Result<Elf_header, Elf_err> parse_elf_header_impl(lib::Span<const
     if (rd_u16(img, 0x12) != Em_riscv) {
         return lib::Result<Elf_header, Elf_err>{ lib::unexpected(Elf_err::Bad_machine) };
     }
+    // e_type 必须是 ET_EXEC(2)：v1 无动态链接与重定位，别的类型装起来也跑不对。
+    if (rd_u16(img, 0x10) != 2) { return lib::Result<Elf_header, Elf_err>{ lib::unexpected(Elf_err::Bad_type) }; }
 
     Elf_header h{};
     h.entry     = rd_u64(img, 0x18);

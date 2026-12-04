@@ -33,6 +33,7 @@ enum class Elf_err : lib::u8 {
     Not_elf64,        // 不是 64 位
     Not_little,       // 不是小端
     Bad_machine,      // 不是 EM_RISCV(243)
+    Bad_type,         // e_type 不是 ET_EXEC（v1 没有动态链接与重定位）
     Bad_phdr,         // 程序头表越界 / e_phentsize 不对
     No_load,          // 一个 PT_LOAD 都没有
     Out_of_window,    // 段的 vaddr 落在用户窗口之外

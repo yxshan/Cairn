@@ -78,6 +78,29 @@ using lib::usize;
 // @see ADR-0010
 // @see ADR-0012
 // 第一次被代码检验。
+/* ELF 类型必须被检查：v1 只认静态 ET_EXEC。这里用合成头验证
+ * 「ET_EXEC 解析成功、ET_DYN 与 ET_REL 被拒」。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 9 条） */
+[[nodiscard]] bool verify_elf_type() noexcept
+{
+    lib::u8 img[64 + 56]{};
+    img[0] = 0x7F; img[1] = 'E'; img[2] = 'L'; img[3] = 'F';
+    img[4] = 2;                          // ELFCLASS64
+    img[5] = 1;                          // ELFDATA2LSB
+    img[0x10] = 2; img[0x11] = 0;        // e_type = ET_EXEC
+    img[0x12] = 243; img[0x13] = 0;      // e_machine = EM_RISCV
+    img[0x18] = 0; img[0x19] = 0; img[0x1A] = 1;   // e_entry = 0x10000
+    img[0x20] = 64;                      // e_phoff = 64
+    img[0x36] = 56;                      // e_phentsize
+    img[0x38] = 1;                       // e_phnum
+
+    if (!vm::parse_elf_header({ img, sizeof(img) }).has_value()) { return false; }
+    img[0x10] = 3;                       // e_type = ET_DYN
+    if (vm::parse_elf_header({ img, sizeof(img) }).has_value()) { return false; }
+    img[0x10] = 1;                       // e_type = ET_REL
+    return !vm::parse_elf_header({ img, sizeof(img) }).has_value();
+}
+
 [[nodiscard]] bool verify_cap() noexcept
 {
     auto& sp = cap::boot_space();

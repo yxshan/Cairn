@@ -132,6 +132,7 @@ static void run_selftests_platform() noexcept
     if (!verify_phys())              { lib::panic("frame allocator produced a wrong result (V2)"); }
     lib::puts("[m0] phys frames OK\n");
 
+    if (!verify_elf_type())          { lib::panic("ELF e_type not checked (only ET_EXEC is loadable)"); }
     if (!verify_cap())               { lib::panic("capability table produced a wrong result (V3)"); }
     lib::puts("[m0] cap table OK\n");
 
