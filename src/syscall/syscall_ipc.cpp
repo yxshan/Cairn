@@ -229,7 +229,10 @@ namespace kernel::syscall {
     if (h.ctl_len < 20 || h.ctl_ptr == 0 || !vm::user_ok(h.ctl_ptr, 20, false)) {
         return static_cast<lib::i64>(0);
     }
-    lib::u8 ctl[32]{};
+    //  校验多少就只拷多少：cmsghdr 16 字节加一个 fd 4 字节，正好 20。
+    // 以前校验 20 却拷 32 —— 控制块贴在映射页末尾时，内核会跨到未映射页缺页。
+    // （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 1 条）
+    lib::u8 ctl[20]{};
     arch::copy_from_user(ctl, h.ctl_ptr, sizeof(ctl));
     if (rd_le64(ctl + 0) < 20 || rd_le32(ctl + 8) != 1 /*SOL_SOCKET*/ ||
         rd_le32(ctl + 12) != 1 /*SCM_RIGHTS*/) {
@@ -259,6 +262,11 @@ namespace kernel::syscall {
 
     const auto r = ipc::send_at(proc::space_of(me), d.value().cap, msg);
     if (r.has_value()) { return static_cast<lib::i64>(msg.len); }
+
+    //  失败时把临时副本还回去：send_at 在闸门拒绝（队列满、缺 Transfer、句柄坏）
+    // 时不消耗它，不还的话每失败一次就漏掉一个能力槽。
+    // （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 5 条）
+    if (msg.has_cap) { (void)proc::space_of(me).release(msg.cap); }
 
     /*
      * 拒绝语义（参见 ADR-0025）：失败不能一律压成 -EAGAIN ——
@@ -297,6 +305,43 @@ namespace kernel::syscall {
  * 缓冲更短时还会因为校验 16 字节而误报错误。多出来的字节按流式语义丢弃 ——
  * 返回的是实际写进去的数量，调用方据此知道拿到多少。
  * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 2 条） */
+/* recvmsg 的【出队前】校验：所有可能在出队之后失败的用户输出，先在这里验掉。
+ *
+ * 为什么必须在校验前移：recv_at 一出队就没有回滚路径（v1 没有把消息放回队列的
+ * API）。出队之后才发现指针坏、或者 fd 表满装不下能力，消息就已经丢了。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 6 条） */
+[[nodiscard]] lib::i64 recvmsg_precheck(const Recvmsg_out& o) noexcept
+{
+    //  载荷最多 16 字节（sendmsg 那边按 min(len,16) 取），所以只验这么多。
+    if (o.iov_cnt > 0 && o.iov_ptr != 0) {
+        if (!vm::user_ok(o.iov_ptr, 16, false)) { return static_cast<lib::i64>(-14); }
+        lib::u8 iov[16]{};
+        arch::copy_from_user(iov, o.iov_ptr, sizeof(iov));
+        const lib::u64 base = rd_le64(iov + 0);
+        const lib::u64 room = rd_le64(iov + 8);
+        const lib::u64 n = (room < 16) ? room : 16;
+        if (n > 0 && !vm::user_ok(base, n, true)) { return static_cast<lib::i64>(-14); }
+    }
+    //  只有给了控制缓冲才可能装能力；装的时候要往回写 20 字节。
+    if (o.ctl_ptr != 0 && !vm::user_ok(o.ctl_ptr, 20, true)) {
+        return static_cast<lib::i64>(-14);
+    }
+    return static_cast<lib::i64>(0);
+}
+
+
+/* fd 表里还有没有空位（3 之后）。给 recvmsg 的出队前检查用：
+ * 消息可能带一个能力过来，装它要一个空 fd；表满就在出队前拒，消息不会丢。 */
+[[nodiscard]] bool fd_slot_available(proc::Pid me) noexcept
+{
+    for (lib::u64 k = 3; k < proc::Max_fds; ++k) {
+        const auto x = proc::fd_get(me, k);
+        if (x.has_value() && !x.value().used) { return true; }
+    }
+    return false;
+}
+
+
 [[nodiscard]] lib::i64 recvmsg_write_iov(const Recvmsg_out& o, const ipc::Message& r) noexcept
 {
     if (!(o.iov_cnt > 0 && o.iov_ptr != 0 && vm::user_ok(o.iov_ptr, 16, false))) {
@@ -306,7 +351,9 @@ namespace kernel::syscall {
     arch::copy_from_user(iov, o.iov_ptr, sizeof(iov));
     const lib::u64 base = rd_le64(iov + 0);
     const lib::u64 room = rd_le64(iov + 8);
-    const lib::u64 n = (r.len < room) ? r.len : room;
+    //  载荷上限是 16 字节（w0/w1 各一个 u64），超出就往回夹，别读穿 tmp。
+    const lib::u64 keep = (r.len < 16) ? r.len : 16;
+    const lib::u64 n = (keep < room) ? keep : room;
     lib::u8 tmp[16]{};
     wr_le64(tmp + 0, r.w0);
     wr_le64(tmp + 8, r.w1);
@@ -366,11 +413,17 @@ namespace kernel::syscall {
                                        0)) {
         return static_cast<lib::i64>(-9);                                  // -EBADF
     }
-    const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
-    if (!r.has_value()) { return static_cast<lib::i64>(-11); }      // -EAGAIN
-
+    //  出队之前先把用户输出验掉，并确认有地方装能力：recv_at 一出队就收不回来。
     const auto h = recvmsg_read_hdr(a1);
     if (!h.has_value()) { return static_cast<lib::i64>(-14); }
+    const lib::i64 pc = recvmsg_precheck(h.value());
+    if (pc != 0) { return pc; }
+    if (h.value().ctl_ptr != 0 && !fd_slot_available(me)) {
+        return static_cast<lib::i64>(-24);                          // -EMFILE
+    }
+
+    const auto r = ipc::recv_at(proc::space_of(me), d.value().cap);
+    if (!r.has_value()) { return static_cast<lib::i64>(-11); }      // -EAGAIN
 
     // 负值是错误；非负值是实际写进接收向量的字节数（可能小于消息长度）。
     const lib::i64 w = recvmsg_write_iov(h.value(), r.value());

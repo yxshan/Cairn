@@ -690,6 +690,268 @@ static void check_dir_lookup_traversal() noexcept
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(d2));
 }
 
+/* 一格：用给定的控制块发一条 2 字节消息再收回来，把两边的返回值与收到的 fd 带出来。
+ * 控制块由调用方按 20 字节 cmsghdr 布局填好（cmsg_len / SOL_SOCKET / SCM_RIGHTS / fd）。 */
+struct Ctrl_case { i64 sent; i64 got; u32 fd; };
+
+[[nodiscard]] static Ctrl_case ipc_ctrl_case(u64 ctl_va, u64 ctl_len) noexcept
+{
+    Ctrl_case r{ -1, -1, 0 };
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) { return r; }
+    char payload[2] = { 'e', 'd' };
+    Iovec iov{ reinterpret_cast<u64>(payload), 2 };
+    Msghdr mh{};
+    mh.iov = reinterpret_cast<u64>(&iov);
+    mh.iovlen = 1;
+    mh.control = ctl_va;
+    mh.controllen = ctl_len;
+    r.sent = usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]),
+                       reinterpret_cast<u64>(&mh), 0);
+    u8 rctl[24] = { 0 };
+    char rbuf[8] = { 0 };
+    Iovec riov{ reinterpret_cast<u64>(rbuf), sizeof(rbuf) };
+    Msghdr rh{};
+    rh.iov = reinterpret_cast<u64>(&riov);
+    rh.iovlen = 1;
+    rh.control = reinterpret_cast<u64>(rctl);
+    rh.controllen = sizeof(rctl);
+    r.got = usr::sys3(usr::Nr_recvmsg, static_cast<u64>(sv[0]),
+                      reinterpret_cast<u64>(&rh), 0);
+    r.fd = rd32(rctl + 16);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+    if (r.fd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(r.fd)); }
+    return r;
+}
+
+
+/* 缺陷 1：sendmsg 的控制块校验多少就只拷多少。
+ * 把控制块放在映射页的最后 20 字节（再往后一字节就是未映射）：以前校验 20 却拷 32，
+ * 内核会跨到未映射页缺页 panic。现在只拷 20，所以必须正常发出、fd 必须收得到。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 1 条） */
+static void check_scm_ctrl_page_edge() noexcept
+{
+    const i64 map = usr::sys2(usr::Nr_mmap, 0, 4096);
+    report("ctl: mmap 一页", map > 0, map);
+    if (map <= 0) { return; }
+    u8* const ctl = reinterpret_cast<u8*>(static_cast<u64>(map) + 4096 - 20);
+    u64* const w64 = reinterpret_cast<u64*>(ctl);
+    u32* const w32 = reinterpret_cast<u32*>(ctl);
+    u32 pay[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pay), 0) != 0) {
+        report("ctl: pipe2 成功", false, -1);
+        return;
+    }
+    w64[0] = 20;                      // cmsg_len
+    w32[2] = 1;                       // SOL_SOCKET
+    w32[3] = 1;                       // SCM_RIGHTS
+    w32[4] = pay[0];                  // 要交出去的 fd
+    const Ctrl_case a = ipc_ctrl_case(reinterpret_cast<u64>(ctl), 20);
+    report("ctl: 页尾 20 字节控制块能发出去", a.sent >= 0, a.sent);
+    report("ctl: 对端收到 2 字节", a.got == 2, a.got);
+    report("ctl: 对端收到的 fd 可用", a.fd >= 3, static_cast<i64>(a.fd));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[1]));
+}
+
+
+/* 一格：灌满队列后连续失败 times 次（每次都会复制一份能力），排空队列，再发一次带
+ * 能力的消息。若失败不归还副本，能力槽会被漏光，最后一次发送会失败。 */
+[[nodiscard]] static i64 ipc_leak_probe(u64 times) noexcept
+{
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) { return -1; }
+    u32 pay[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pay), 0) != 0) { return -1; }
+    u8 ctl[24] = { 0 };
+    u64* const p0 = reinterpret_cast<u64*>(ctl);
+    u32* const p1 = reinterpret_cast<u32*>(ctl);
+    p0[0] = 20; p1[2] = 1; p1[3] = 1; p1[4] = pay[0];
+    char payload[2] = { 'x', 'y' };
+    Iovec iov{ reinterpret_cast<u64>(payload), 2 };
+    Msghdr mh{};
+    mh.iov = reinterpret_cast<u64>(&iov);
+    mh.iovlen = 1;
+
+    //  先把队列灌满（不带能力地发，直到写不进去）。
+    i64 full = 0;
+    for (u64 i = 0; i < 64 && full >= 0; ++i) {
+        full = usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]), reinterpret_cast<u64>(&mh), 0);
+    }
+    //  再连打 times 次带能力的失败发送。
+    mh.control = reinterpret_cast<u64>(ctl);
+    mh.controllen = sizeof(ctl);
+    for (u64 i = 0; i < times; ++i) {
+        (void)usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]), reinterpret_cast<u64>(&mh), 0);
+    }
+    //  排空队列。
+    char sink[16] = { 0 };
+    Iovec riov{ reinterpret_cast<u64>(sink), sizeof(sink) };
+    Msghdr rh{};
+    rh.iov = reinterpret_cast<u64>(&riov);
+    rh.iovlen = 1;
+    for (u64 i = 0; i < 64; ++i) {
+        if (usr::sys3(usr::Nr_recvmsg, static_cast<u64>(sv[0]), reinterpret_cast<u64>(&rh), 0) < 0) {
+            break;
+        }
+    }
+    //  最后：带能力的发送必须仍然成功。
+    const i64 again = usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]),
+                                reinterpret_cast<u64>(&mh), 0);
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[1]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+    return again;
+}
+
+
+/* 缺陷 2：sendmsg 失败不得泄漏临时能力副本。
+ * 能力槽上限是 256，一个进程最多 32 个 fd，所以失败 300 次足以把槽漏光。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 5 条） */
+static void check_scm_fail_no_cap_leak() noexcept
+{
+    const i64 again = ipc_leak_probe(300);
+    report("leak: 失败 300 次后仍能带能力发送", again >= 0, again);
+}
+
+
+/* 一格：发一条消息；控制缓冲由调用方给（0 表示不带能力）。 */
+[[nodiscard]] static i64 ipc_send_msg(u64 sock, const char* p, u64 len,
+                                      u64 ctl_va, u64 ctl_len) noexcept
+{
+    Iovec iov{ reinterpret_cast<u64>(p), len };
+    Msghdr mh{};
+    mh.iov = reinterpret_cast<u64>(&iov);
+    mh.iovlen = 1;
+    mh.control = ctl_va;
+    mh.controllen = ctl_len;
+    return usr::sys3(usr::Nr_sendmsg, sock, reinterpret_cast<u64>(&mh), 0);
+}
+
+
+/* 一格：收一条消息；接收向量与控制缓冲的【地址】由调用方给，好故意传坏地址。
+ * iov_va 是那个 Iovec 结构本身的地址，buf_va 是数据缓冲的地址。 */
+[[nodiscard]] static i64 ipc_recv_msg(u64 sock, u64 iov_va, u64 buf_va, u64 room,
+                                      u64 ctl_va, u64 ctl_len) noexcept
+{
+    Iovec iov{ buf_va, room };
+    Msghdr mh{};
+    //  iov_va 传 0 表示"用这个局部的 Iovec"；传别的值表示"就用那个地址"（好传坏地址）。
+    mh.iov = (iov_va != 0) ? iov_va : reinterpret_cast<u64>(&iov);
+    mh.iovlen = 1;
+    mh.control = ctl_va;
+    mh.controllen = ctl_len;
+    return usr::sys3(usr::Nr_recvmsg, sock, reinterpret_cast<u64>(&mh), 0);
+}
+
+
+/* 缺陷 3 的 (a)(b)：坏接收向量指针、坏控制缓冲指针，都不能把消息丢掉。
+ * 以前是先出队再校验，指针一坏消息就没了。现在校验在出队之前。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 6 条） */
+static void check_recvmsg_badptr_no_loss() noexcept
+{
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) {
+        report("nostore: socketpair 成功", false, -1);
+        return;
+    }
+    char payload[2] = { 'n', 'l' };
+    char buf[8] = { 0 };
+    const u64 buf_va = reinterpret_cast<u64>(&buf);
+    const u64 good_iov = 0;      // 0 表示让助手用它自己的 Iovec（正常路径）
+
+    //  (a) 坏接收向量指针。
+    (void)ipc_send_msg(static_cast<u64>(sv[1]), payload, 2, 0, 0);
+    const i64 bad_iov = ipc_recv_msg(static_cast<u64>(sv[0]), 0x1000, buf_va, sizeof(buf), 0, 0);
+    report("nostore: 坏接收向量指针 = -EFAULT(-14)", bad_iov == -14, bad_iov);
+    const i64 ok1 = ipc_recv_msg(static_cast<u64>(sv[0]), good_iov, buf_va, sizeof(buf), 0, 0);
+    report("nostore: 坏指针之后消息仍在", ok1 == 2, ok1);
+
+    //  (b) 带能力的消息 + 坏控制缓冲指针。
+    u32 pay[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pay), 0) != 0) {
+        report("nostore: pipe2 成功", false, -1);
+        return;
+    }
+    u8 ctl[24] = { 0 };
+    u64* const p0 = reinterpret_cast<u64*>(ctl);
+    u32* const p1 = reinterpret_cast<u32*>(ctl);
+    p0[0] = 20; p1[2] = 1; p1[3] = 1; p1[4] = pay[0];
+    (void)ipc_send_msg(static_cast<u64>(sv[1]), payload, 2,
+                       reinterpret_cast<u64>(ctl), sizeof(ctl));
+    const i64 bad_ctl = ipc_recv_msg(static_cast<u64>(sv[0]), 0x1000, buf_va,
+                                     sizeof(buf), 0x1000, sizeof(ctl));
+    report("nostore: 坏控制缓冲指针 = -EFAULT(-14)", bad_ctl == -14, bad_ctl);
+    u8 rctl[24] = { 0 };
+    const i64 ok2 = ipc_recv_msg(static_cast<u64>(sv[0]), good_iov, buf_va, sizeof(buf),
+                                 reinterpret_cast<u64>(rctl), sizeof(rctl));
+    report("nostore: 坏控制指针之后消息仍在", ok2 == 2, ok2);
+    const u32 got_fd = rd32(rctl + 16);
+    report("nostore: 能力也还在", got_fd >= 3, static_cast<i64>(got_fd));
+    if (got_fd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(got_fd)); }
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[1]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+}
+
+
+/* 缺陷 3 的 (c)：fd 表满时收一条【带能力】的消息，必须在出队前就失败。
+ * 判据不比对返回值（改前改后都是 -24），要比的是"腾出 fd 之后消息还在不在"。
+ * （参见 docs/v1/代码审计-待修复问题-2026-12-04.md 第 6 条） */
+static void check_recvmsg_fd_full_no_loss() noexcept
+{
+    u32 sv[2] = { 0, 0 };
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, reinterpret_cast<u64>(sv)) != 0) {
+        report("nofd: socketpair 成功", false, -1);
+        return;
+    }
+    u32 pay[2] = { 0, 0 };
+    if (usr::sys2(usr::Nr_pipe2, reinterpret_cast<u64>(pay), 0) != 0) {
+        report("nofd: pipe2 成功", false, -1);
+        return;
+    }
+    u8 ctl[24] = { 0 };
+    u64* const p0 = reinterpret_cast<u64*>(ctl);
+    u32* const p1 = reinterpret_cast<u32*>(ctl);
+    p0[0] = 20; p1[2] = 1; p1[3] = 1; p1[4] = pay[0];
+
+    //  把 fd 表灌满：最后一个失败的 openat 回 -EMFILE，前一个成功的是最后拿到的 fd。
+    i64 last_ok = 0;
+    i64 last = 0;
+    for (u64 i = 0; i < 40; ++i) {
+        const i64 f = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        if (f < 0) { last = f; break; }
+        last_ok = f;
+    }
+    report("nofd: fd 表能灌满 = -EMFILE(-24)", last == -24, last);
+
+    char payload[2] = { 'f', 'd' };
+    (void)ipc_send_msg(static_cast<u64>(sv[1]), payload, 2,
+                       reinterpret_cast<u64>(ctl), sizeof(ctl));
+    char buf[8] = { 0 };
+    u8 rctl[24] = { 0 };
+    const i64 full_r = ipc_recv_msg(static_cast<u64>(sv[0]), 0, reinterpret_cast<u64>(&buf),
+                                    sizeof(buf), reinterpret_cast<u64>(rctl), sizeof(rctl));
+    report("nofd: fd 表满时收 = -EMFILE(-24)", full_r == -24, full_r);
+
+    //  腾出一个 fd，再收一次：消息必须还在。
+    if (last_ok >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(last_ok)); }
+    const i64 ok = ipc_recv_msg(static_cast<u64>(sv[0]), 0, reinterpret_cast<u64>(&buf),
+                                sizeof(buf), reinterpret_cast<u64>(rctl), sizeof(rctl));
+    report("nofd: 腾出 fd 之后消息仍在", ok == 2, ok);
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(pay[1]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+}
+
+
 /* SCM_RIGHTS 传不出去的那种 fd（参见 ADR-0025）：控制台没有能力对象，没有东西可复制。
  * 这条守的是"拿 console 去发"必须回 -EBADF，而不是静默把空能力发出去。
  * 注意：同一函数里另一条失败（复制槽位失败）在 Max_fds=32 与 Slot_count=256 之下
@@ -1270,6 +1532,10 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_dir_lookup_traversal();
     check_generic_narrowing_keeps_ops();
     check_scm_rights_transfer();
+    check_scm_ctrl_page_edge();
+    check_scm_fail_no_cap_leak();
+    check_recvmsg_badptr_no_loss();
+    check_recvmsg_fd_full_no_loss();
     check_ipc_byte_count();
     check_recvmsg_iov_len();
     check_scm_console_fd_rejected();

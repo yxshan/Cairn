@@ -119,6 +119,9 @@ lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Mes
         return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::Would_block) };
     }
 
+    //  管道通道不接受消息，而且必须在消耗附带能力【之前】判：否则消息被拒、
+    // 能力却已经被 release 掉了。
+    if (q.mode == 1) { return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::Bad_handle) }; }
     Message out = msg;
     if (msg.has_cap) {
         //  跨主体传递的闸门：把能力交给其他主体需要 Transfer 权利
@@ -148,9 +151,6 @@ lib::Result<lib::Unit, Err> send_at(kernel::cap::Space& sp, lib::Slot_id ch, Mes
         (void)sp.release(msg.cap);
     }
 
-    //  管道通道不接受消息：两种模式共用结构，但语义不能混 ——
-    // 往管道里塞一条消息会让字节流的顺序失去意义。
-    if (q.mode == 1) { return lib::Result<lib::Unit, Err>{ lib::unexpected(Err::Bad_handle) }; }
     q.slot[q.tail] = out;
     q.tail = static_cast<u8>((q.tail + 1) % Queue_len);
     ++q.count;
