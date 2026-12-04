@@ -1350,6 +1350,55 @@ static void check_path_toolong() noexcept
     report("longpath: 恰好 255 字符不被当超长", b != -36, b);
 }
 
+/* `utimensat` 的路径解析必须与 `openat` 同一套（参见 ADR-0027）：绝对路径 `/ut/f` 与
+ * `chdir /ut` 之后的相对路径都要能改；归档条目仍只读；目录能力缺 Write 时回 EACCES。 */
+static void check_utimens_paths() noexcept
+{
+    i64 ts[4] = { 0, 0, 1600000000, 0 };          // atime 秒 / 纳秒、mtime 秒 / 纳秒
+    (void)usr::sys3(usr::Nr_mkdirat, static_cast<u64>(-100),
+                    reinterpret_cast<u64>("/ut"), 0);
+    const i64 fd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                             reinterpret_cast<u64>("/ut/f"),
+                             static_cast<u64>(0x40 | 0x2 | 0x200), 0);   // O_CREAT|O_RDWR|O_TRUNC
+    report("utimens: 造出 /ut/f", fd >= 3, fd);
+    if (fd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd)); }
+
+    const i64 abs_p = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
+                                reinterpret_cast<u64>("/ut/f"),
+                                reinterpret_cast<u64>(ts), 0);
+    report("utimens: 绝对路径 /ut/f 能改 = 0", abs_p == 0, abs_p);
+
+    const i64 cd = usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/ut"));
+    report("utimens: chdir /ut = 0", cd == 0, cd);
+    const i64 rel_p = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
+                                reinterpret_cast<u64>("f"),
+                                reinterpret_cast<u64>(ts), 0);
+    report("utimens: chdir 后的相对名 f 能改 = 0", rel_p == 0, rel_p);
+    (void)usr::sys1(usr::Nr_chdir, reinterpret_cast<u64>("/"));
+
+    const i64 arch = usr::sys4(usr::Nr_utimensat, static_cast<u64>(-100),
+                               reinterpret_cast<u64>("/bin/echo"),
+                               reinterpret_cast<u64>(ts), 0);
+    report("utimens: 归档条目 = -EROFS(-30)", arch == -30, arch);
+
+    // 目录能力只留 Lookup（去掉 Write）后，用 fd 当 dirfd 改时间戳必须被拒。
+    const i64 dfd = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                              reinterpret_cast<u64>("/ut"),
+                              static_cast<u64>(0x1'0000), 0);          // O_DIRECTORY
+    report("utimens: 打开 /ut 拿 dirfd", dfd >= 3, dfd);
+    if (dfd >= 3) {
+        const i64 m0 = usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(dfd));
+        const u64 only_lookup = (static_cast<u64>(m0) & kGenericMask) | 0x01u;
+        const i64 nr = usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(dfd), only_lookup);
+        report("utimens: 收窄到只剩 Lookup = 0", nr == 0, nr);
+        const i64 no_w = usr::sys4(usr::Nr_utimensat, static_cast<u64>(dfd),
+                                   reinterpret_cast<u64>("f"),
+                                   reinterpret_cast<u64>(ts), 0);
+        report("utimens: 缺 Write 时改时间戳 = -EACCES(-13)", no_w == -13, no_w);
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(dfd));
+    }
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1707,6 +1756,7 @@ extern "C" void _start(long argc, char** argv) noexcept
 // 最后按 g_fail 决定退出码：只要有一条判据失败就非 0 —— `make test` 的 grep 与退出码都会红。
     check_cap_rights();
     check_path_toolong();
+    check_utimens_paths();
     check_open_access_mode();
     check_cap_rights_channel();
     check_readonly_read();

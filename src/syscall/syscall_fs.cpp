@@ -512,40 +512,21 @@ Utimens_entry utimens_entry_from_fd(proc::Pid me, lib::u64 fd) noexcept
 Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* rel) noexcept
 {
     Utimens_entry r{ 0, 0 };
-    const auto snap = proc::get(me);
-    char base_dir[fs::Cpio_max_name]{};
-    lib::Slot_id dir_cap{};
-    if (dirfd == static_cast<u64>(-100) || rel[0] == '/') {
-        base_dir[0] = '/'; base_dir[1] = 0;
-        if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-    } else {
-        const auto d = proc::fd_get(me, dirfd);
-        if (!d.has_value() || !d.value().used) { r.err = -9; return r; }
-        if (d.value().kind != proc::Fd_kind_dir) { r.err = -20; return r; }
-        dir_cap = d.value().cap;
-        if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) { r.err = -9; return r; }
-    }
-    char full[fs::Cpio_max_name]{};
-    if (!path_join(base_dir, rel, full, sizeof(full))) { r.err = -36; return r; }
-    char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
-    if (!path_split(full, parent, sizeof(parent), base, sizeof(base))) { r.err = -36; return r; }
-    if (!fs::is_dir(parent)) { r.err = -2; return r; }                    // -ENOENT
-    if (!str_eq(parent, base_dir)) {
-        if (!str_eq(parent, "/")) { r.err = -13; return r; }
-        if (snap.has_value()) { dir_cap = snap.value().root_dir_cap; }
-    }
-    /* 改的是既有对象的元数据，所以要 `Dir::Write`（缺它回 EACCES）。 */
-    if (!proc::space_of(me).usable_raw(dir_cap, cap::Kind::Dir,
-                                       static_cast<lib::u16>(fs::Dir_obj::R::Write),
-                                       0)) {
-        r.err = -13; return r;                                            // -EACCES
-    }
-    const auto ovp = fs::overlay_open(full);
+    /*  走 openat 同一套解析：`AT_FDCWD`、绝对路径、cwd、目录 fd 都在 resolve_path 里，
+     *  授权按【起点能力】判定（参见 ADR-0027）。
+     *  以前的实现自己拼路径，并按深浅清零：只要父目录不是起点就回 EACCES ——
+     *  于是这里的绝对路径 `/sub/f`、以及 `chdir` 之后的相对路径一律失败，
+     *  而 `AT_FDCWD` 那一支根本没有看 cwd。 */
+    Path_res pr{};
+    if (!resolve_path(me, dirfd, rel, pr)) { r.err = pr.err; return r; }
+    /*  改的是既有对象的元数据：要父目录的 `Lookup`（找得到它）与 `Write`（改得动它）。 */
+    if (!pr.lookup || !pr.write) { r.err = -13; return r; }                // -EACCES
+    const auto ovp = fs::overlay_open(pr.full);
     if (ovp.has_value()) {
         r.entry = ovp.value();
     } else {
-        const auto e = fs::open(full);
-        if (!e.has_value()) { r.err = -2; return r; }                     // -ENOENT
+        const auto e = fs::open(pr.full);
+        if (!e.has_value()) { r.err = -2; return r; }                      // -ENOENT
         r.entry = e.value();
     }
     return r;
