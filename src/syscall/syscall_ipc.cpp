@@ -89,13 +89,20 @@ namespace kernel::syscall {
         return static_cast<lib::i64>(-14);                              // -EFAULT
     }
 
+    //  顺序同 pipe2：先找空 fd，再建通道。反过来的话，fd 表满时那条刚造好的
+    // 通道没有任何 fd 指着它，永远回收不掉（close 是唯一的回收路径），
+    // 于是失败一次就永久吃掉一个通道槽位。
+    const Two_fds fds = find_two_free_fds(me);
+    if (!fds.ok()) {
+        lib::kprintf("[m0] socketpair: 本进程 fd 表没有两个空位（Max_fds=%u）⇒ -EMFILE(-24)\n",
+                     static_cast<unsigned long>(proc::Max_fds));
+        return static_cast<lib::i64>(-24);
+    }
+
     const auto ends = ipc::create_socketpair(proc::space_of(me));
     if (!ends.has_value()) {
         return static_cast<lib::i64>(channel_full_errno("socketpair"));
     }
-
-    const Two_fds fds = find_two_free_fds(me);
-    if (!fds.ok()) { return static_cast<lib::i64>(-24); }
     const lib::u64 fd_a = fds.a;
     const lib::u64 fd_b = fds.b;
     const lib::u64 ch = ipc::channel_of_slot(proc::space_of(me), ends.value().a.id());

@@ -1254,6 +1254,45 @@ static void check_reap_releases_cap() noexcept
     }
 }
 
+/* fd 表没有两个空位时，socketpair 必须在【建通道之前】失败。
+ * 判据：填满 fd 表、只留一个空位，连续 30 次 socketpair 都必须回 -24；
+ * 之后再腾一个空位，一次 socketpair 必须成功。
+ * 通道表只有 16 个槽位，所以只要每次失败漏一个通道，30 次之后必然造不出来。 */
+static void check_socketpair_no_leak_on_emfile() noexcept
+{
+    i64 held[32] = {};
+    int n = 0;
+    for (int i = 0; i < 32; ++i) {
+        const i64 f = usr::sys4(usr::Nr_openat, static_cast<u64>(-100),
+                                reinterpret_cast<u64>("/hello.txt"), 0, 0);
+        if (f < 3) { break; }
+        held[n++] = f;
+    }
+    report("sockpair: 能把 fd 表填到没空位", n >= 25, static_cast<i64>(n));
+    if (n < 3) { return; }
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(held[--n]));   // 只留一个空位
+
+    int fails = 0;
+    for (int i = 0; i < 30; ++i) {
+        u32 sv[2] = { 0, 0 };
+        const i64 r = usr::sys4(usr::Nr_socketpair, 0, 0, 0, reinterpret_cast<u64>(sv));
+        if (r != -24) { break; }
+        ++fails;
+    }
+    report("sockpair: 只留一个空位时 30 次都回 -EMFILE", fails == 30, static_cast<i64>(fails));
+
+    (void)usr::sys1(usr::Nr_close, static_cast<u64>(held[--n]));   // 再腾一个
+    u32 sv[2] = { 0, 0 };
+    const i64 ok = usr::sys4(usr::Nr_socketpair, 0, 0, 0, reinterpret_cast<u64>(sv));
+    report("sockpair: 腾出两个空位后仍能造（没漏通道）", ok == 0, ok);
+    if (ok == 0) {
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[0]));
+        (void)usr::sys1(usr::Nr_close, static_cast<u64>(sv[1]));
+    }
+    for (int i = 0; i < n; ++i) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(held[i])); }
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1628,6 +1667,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_ipc_byte_count();
     check_recvmsg_iov_len();
     check_reap_releases_cap();
+    check_socketpair_no_leak_on_emfile();
     check_scm_console_fd_rejected();
     check_openat_notdir();
     check_unlinkat_removedir();
