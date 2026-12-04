@@ -609,7 +609,17 @@ void reap(Pid pid) noexcept
     auto* p = at(pid);
     // 只收僵尸：收一个还活着的进程等于把它的内存从脚下抽走。
     if (p == nullptr || p->snap.state != State::Zombie) { return; }
+
+    //  与 abandon 同一套收尾：先把父进程与那份能力的编号取出来，再释放记录
+    //（释放会清空快照，之后再也找不到这两个值）。
+    //  正常回收路径也必须还这个槽。不还的话，每 fork 出一个子进程再 wait 掉，
+    // 父进程就少一个能力槽；攒够槽位上限之后父进程再也建不了子进程。
+    const Pid parent = p->snap.parent;
+    const lib::Slot_id pc = p->snap.parent_cap;
     release_process(*p);
+
+    auto* par = at(parent);
+    if (par != nullptr && pc.index < cap::Slot_count) { (void)par->caps.release(pc); }
 }
 
 void abandon(Pid pid) noexcept

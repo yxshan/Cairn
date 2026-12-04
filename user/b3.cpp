@@ -1226,6 +1226,34 @@ static void check_write_beyond_root() noexcept
     report("deep: 归档里创建 = -EROFS(-30)", ro == -30, ro);
 }
 
+/* 回收子进程必须归还父进程空间里那份「对子进程的权限」。
+ * 判据：连续 fork 并 wait 掉超过能力槽上限（256）那么多次之后，父进程仍能建子进程。
+ * 不归还的话每次回收就少一个槽，最先撑不住的是第 256 次前后。 */
+static void check_reap_releases_cap() noexcept
+{
+    const int kRounds = 300;
+    int ok_rounds = 0;
+    for (int i = 0; i < kRounds; ++i) {
+        const i64 kid = usr::sys0(usr::Nr_clone);
+        if (kid == 0) { (void)usr::sys1(usr::Nr_exit, 0); for (;;) { } }
+        if (kid < 0) { break; }
+        u64 st = 0;
+        const i64 w = usr::sys4(usr::Nr_wait4, static_cast<u64>(kid),
+                                reinterpret_cast<u64>(&st), 0, 0);
+        if (w < 0) { break; }
+        ++ok_rounds;
+    }
+    report("reap: 连续 fork+wait 300 轮都成功", ok_rounds == kRounds, static_cast<i64>(ok_rounds));
+
+    const i64 again = usr::sys0(usr::Nr_clone);
+    if (again == 0) { (void)usr::sys1(usr::Nr_exit, 0); for (;;) { } }
+    report("reap: 300 轮之后仍能 fork", again > 0, again);
+    if (again > 0) {
+        u64 st = 0;
+        (void)usr::sys4(usr::Nr_wait4, static_cast<u64>(again), reinterpret_cast<u64>(&st), 0, 0);
+    }
+}
+
 extern "C" void _start(long argc, char** argv) noexcept
 {
     (void)argc; (void)argv;
@@ -1599,6 +1627,7 @@ extern "C" void _start(long argc, char** argv) noexcept
     check_recvmsg_fd_full_no_loss();
     check_ipc_byte_count();
     check_recvmsg_iov_len();
+    check_reap_releases_cap();
     check_scm_console_fd_rejected();
     check_openat_notdir();
     check_unlinkat_removedir();
