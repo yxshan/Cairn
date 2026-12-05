@@ -14,23 +14,6 @@ namespace kernel::syscall {
  * 放在文件开头是因为下面的函数会用到它们；mover 只管函数、不管常量。 */
 constexpr u64 kChunk = 512;
 namespace {
-bool console_permits(proc::Pid me, const proc::File_desc& fd, dev::Console::R right) noexcept
-{
-    return fd.object == dev::Console_object && proc::space_of(me).usable_raw(
-        fd.cap, cap::Kind::CharDevice, static_cast<lib::u16>(right), 0);
-}
-
-u64 take_console_bytes(lib::u8* bytes, u64 limit) noexcept
-{
-    u64 done = 0;
-    for (; done < limit; ++done) {
-        const auto byte = dev::console_take_byte();
-        if (!byte.has_value()) { break; }
-        bytes[done] = byte.value();
-    }
-    return done;
-}
-
 lib::i64 read_console(proc::Pid me, const proc::File_desc& fd, u64 uva, u64 len) noexcept
 {
     if (!console_permits(me, fd, dev::Console::R::Read)) { return -9; }
@@ -39,10 +22,10 @@ lib::i64 read_console(proc::Pid me, const proc::File_desc& fd, u64 uva, u64 len)
     const u64 limit = len < kChunk ? len : kChunk;
     for (;;) {
         const auto epoch = sched::event_epoch();
-        const auto done = take_console_bytes(bytes, limit);
-        if (done != 0) {
-            arch::copy_to_user(uva, bytes, done);
-            return static_cast<lib::i64>(done);
+        const auto done = dev::console_read({bytes, limit});
+        if (done.has_value()) {
+            arch::copy_to_user(uva, bytes, done.value());
+            return static_cast<lib::i64>(done.value());
         }
         const auto wait = wait_event({sched::Wait_kind::Console, dev::Console_object},
                                      epoch, sched::No_deadline);

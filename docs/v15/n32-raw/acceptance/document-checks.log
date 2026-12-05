@@ -1,0 +1,29 @@
+Clean default QEMU boots and restart counter, gates and binary checks passed.
+184 source inputs verified. Default build differs only in the unused interactive harness. EOF mutation changes only console.cpp.
+10 Markdown files, 263 local links, all targets exist.
+V14 historical report path and line count preserved.
+  ✓ README.md: 标记块与计算值一致
+  ✓ docs/v1/verify/V14.md: 标记块与计算值一致
+OK：/Users/a1-6/Desktop/chat/docs/abi/riscv64-syscalls.tsv 与生成结果一致（仅忽略「生成日期」行）
+  -- G-A/G-B：49 个编号 / 49 个 case / 32 个名字 --
+     ✓ 四条全过（编号↔case 双向、编号不重复、已实现编号的名字与 Nr_ 后缀一致）
+     提示：代码审计-待修复问题-2026-12-04.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：复核-句柄权利衰减.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：检查系统-L1L4.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：检查系统-L3L2.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：检查系统-最终验证.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：调研-管道端能力.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：重构调研.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+  -- L4：结构化 bug 台账 docs/v1/bug-ledger.tsv --
+     行数 80；被引用报告 28/42；零 finding 报告 14
+     closed    59 条
+     open      11 条
+     wonfixed  10 条
+     blocker    3 条
+     high      12 条
+     medium    16 条
+     low       29 条
+     unknown   20 条
+     修复提交为 unknown 的 77 条（报告里没写提交号就如实写 unknown，不猜）
+
+  ✓ L4 台账通过：形状合法、出处可追溯、编号对得上、42 份报告全覆盖

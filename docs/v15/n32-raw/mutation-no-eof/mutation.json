@@ -1,0 +1,7 @@
+{
+  "file": "src/dev/console.cpp",
+  "before": "        rx.line_ready = true;\n        return;",
+  "after": "        rx.line_ready = false;\n        return;",
+  "exit_code": 1,
+  "runner_stdout": "N3.2: missing b'n32-read-eof\\r\\n' from byte 5120\n"
+}

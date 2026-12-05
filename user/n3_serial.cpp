@@ -41,6 +41,32 @@ i64 read_byte(int fd) noexcept
     return rc == 1 ? byte : rc;
 }
 
+i64 terminal_ioctl(u64 fd, u64 request, unsigned char* buffer) noexcept
+{
+    return usr::sys3(usr::Nr_ioctl, fd, request, reinterpret_cast<u64>(buffer));
+}
+
+void check_terminal_settings(u64 alias) noexcept
+{
+    constexpr u64 Tcsets = 0x5402;
+    unsigned char term[37]{};
+    term[36] = 0xa5;
+    require(terminal_ioctl(0, usr::TCGETS, term) == 0 && term[36] == 0xa5,
+            "termios writes exactly 36 bytes");
+    require(term[12] == 0 && term[21] == 4 && term[23] == 1, "raw settings and VEOF");
+    term[19] = 8;
+    require(terminal_ioctl(1, Tcsets, term) == -1, "write-only fd cannot configure input");
+    require(terminal_ioctl(alias, Tcsets, term) == -1, "narrowed fd cannot configure input");
+    require(terminal_ioctl(0, Tcsets, term) == 0, "apply input settings with read authority");
+    term[19] = 0;
+    require(terminal_ioctl(0, usr::TCGETS, term) == 0 && term[19] == 8, "terminal state persists");
+    term[19] = 0x7f;
+    term[22] = 1;
+    require(terminal_ioctl(0, Tcsets, term) == -95, "unsupported VTIME rejected");
+    require(terminal_ioctl(0, usr::TCGETS, term) == 0 && term[19] == 8 && term[22] == 0,
+            "unsupported setting did not change state");
+}
+
 void check_authority() noexcept
 {
     const auto alias = usr::sys1(usr::Nr_dup, 0);
@@ -55,6 +81,7 @@ void check_authority() noexcept
     require(read_byte(1) == -9, "stdout read rejected");
     require(usr::sys3(usr::Nr_write, 0, reinterpret_cast<u64>("!"), 1) == -9,
             "stdin write rejected");
+    check_terminal_settings(static_cast<u64>(alias));
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(alias));
 }
 } // namespace

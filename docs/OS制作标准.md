@@ -1,7 +1,7 @@
 # OS 制作标准
 
 > **性质**：工程与接口标准（Engineering and Interface Standard）。受[项目契约](项目契约.md)约束，保留既有 S/C/F 编号及细则。
-> **版本**：v3.3（2026-12-05，执行 [ADR-0031](adr/0031-串口对象与输入等待.md)：终端对象与有界串口输入）。
+> **版本**：v3.4（2026-12-05，执行 [ADR-0032](adr/0032-单串口终端属性与交互入口.md)：终端属性与 BusyBox 交互入口）。
 > **状态**：生效
 > **范围**：只涉及本系统的制作。技术选型的外部调研与思想谱系见随附参考文档，不进入本标准。
 
@@ -73,6 +73,7 @@
 | v2.18 | 2026-11-21 | 执行 **ADR-0027**：**路径深浅不得冒充权威** —— `resolve_path` / `openat_perm_of` 不再因"路径跨层"把 `Write`/`Create`/`Unlink`/`Rename*` 五项清零，权威改为**沿派生链取交集**（上界 = 起点能力）；S3.7.4 追加"可写目录的派生"一行（ADR-0014 追加）；S5.4 补"目录 fd 的权利不随 `open` 的访问模式收窄"（ADR-0026 只适用于文件）；**归档目录里不能新增名字**（明写在 `openat_create` / `do_mkdirat`，此前靠"跨层即只读"顺带挡住）|
 | v3.0 | 2026-12-04 | ADR-0028：建立上位项目契约，分离工程规则、当前进度与历史证据；纠正 C4/C6 的过度保证表述、说明引导创建范围及 v1 syscall 最小集口径；纯文档采用专项验证，保留代码和接口的全量回归要求 |
 | v3.3 | 2026-12-05 | ADR-0031：引导终端 fd 各持独立 CharDevice 能力，串口原始字节经组合根通知 N2 等待 |
+| v3.4 | 2026-12-05 | ADR-0032：读取终端输入的能力也授权设置输入模式，落实 36 字节 `termios` 子集与交互启动入口 |
 | v3.2 | 2026-12-04 | ADR-0030：Blocked 等待状态、事件序号防丢失、时钟与信号取消；IPC/proc 经钩子通知，保持依赖方向 |
 | v3.1 | 2026-12-04 | ADR-0029：共享打开描述及消息引用、create_child 成功消费/失败保留、复制页保持权限；保留目录游标与状态标志的兼容边界 |
 
@@ -327,6 +328,8 @@ docs/verify/                          验收记录
 | `CharDevice` | `dev` | `Read` `Write` |
 
 首个串口对象由引导明确授予。fd 0 持 Read，fd 1、2 各持独立 Write，均无 Transfer。fd 关闭、复制、继承和权利查询沿用已有槽位规则。原始接收启动配置和等待协议见 [ADR-0031](adr/0031-串口对象与输入等待.md)。
+
+按 [ADR-0032](adr/0032-单串口终端属性与交互入口.md)，Read 授权消费该串口输入并配置其输入模式；Read 或 Write 授权查询终端属性及尺寸。
 
 #### S3.7.3 无权利的对象类型（2 个）
 
@@ -783,7 +786,7 @@ tools/gen-syscalls.sh   →   docs/abi/riscv64-syscalls.tsv   （纳入版本控
 | `clone` `execve` `exit` `exit_group` `wait4` `getpid` `getppid` `set_tid_address` | 进程生命周期 | **riscv64 无 `fork`**，落到 `clone` |
 | `rt_sigaction` `rt_sigprocmask` `rt_sigreturn` `kill` `tkill` | 信号 | `rt_sigreturn` 是信号返回的**唯一**路径 |
 | `pipe2` `dup` `dup3` | 管道与复制 | `pipe`/`dup2` 落到 `pipe2`/`dup3` |
-| `ioctl` | 设备控制（**仅白名单项**） | 白名单见附录 D |
+| `ioctl` | 设备控制（**仅白名单项**） | 终端属性使用 36 字节 RISC-V `termios` 子集，仅真实终端 fd 可用，按 Read/Write 检查。支持范围与失败规则见 [ADR-0032](adr/0032-单串口终端属性与交互入口.md) |
 | **`sendmsg` `recvmsg`** | **能力的通道传递（`SCM_RIGHTS`）** | **V13 的承载接口**；附带的能力缺 `Transfer` ⇒ **`-EPERM`**（不压成 `-EAGAIN`），拒绝后源 fd 与源槽位不变（ADR-0025）|
 | `clock_gettime` `nanosleep` | 时间 | — |
 

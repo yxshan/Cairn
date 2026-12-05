@@ -95,24 +95,100 @@ namespace kernel::syscall {
 }
 
 
+namespace {
+// RISC-V Linux asm-generic termios，字段顺序参见 ADR-0032。
+constexpr lib::usize Termios_size = 36;
+constexpr lib::u32 Icrnl = 0x100;
+constexpr lib::u32 Icanon = 0x02;
+constexpr lib::u32 Echo = 0x08;
+constexpr lib::u32 Echoe = 0x10;
+constexpr lib::u32 Local_flags = Icanon | Echo | Echoe;
+constexpr lib::usize Verase = 19;
+constexpr lib::usize Veof = 21;
+constexpr lib::usize Vmin = 23;
+
+lib::i64 ioctl_tcgets(lib::u64 address) noexcept
+{
+    if (!vm::user_ok(address, Termios_size, true)) { return -14; }
+    const auto state = dev::console_settings();
+    lib::u8 bytes[Termios_size]{};
+    wr_le32(bytes, state.cr_to_nl ? Icrnl : 0);
+    wr_le32(bytes + 12, (state.canonical ? Icanon : 0)
+        | (state.echo ? Echo : 0) | (state.echo_erase ? Echoe : 0));
+    bytes[Verase] = state.erase;
+    bytes[Veof] = state.eof;
+    bytes[Vmin] = 1;
+    arch::copy_to_user(address, bytes, sizeof(bytes));
+    return 0;
+}
+
+bool supported_cc(const lib::u8 (&bytes)[Termios_size]) noexcept
+{
+    for (lib::usize i = 16; i < Termios_size; ++i) {
+        if (i == Verase || i == Veof || i == Vmin) { continue; }
+        if (bytes[i] != 0) { return false; }
+    }
+    return bytes[Vmin] == 1;
+}
+
+lib::i64 ioctl_tcsets(lib::u64 address) noexcept
+{
+    if (!vm::user_ok(address, Termios_size, false)) { return -14; }
+    lib::u8 bytes[Termios_size]{};
+    arch::copy_from_user(bytes, address, sizeof(bytes));
+    const auto input = rd_le32(bytes);
+    const auto local = rd_le32(bytes + 12);
+    if ((input & ~Icrnl) != 0 || (local & ~Local_flags) != 0
+        || rd_le32(bytes + 4) != 0 || rd_le32(bytes + 8) != 0 || !supported_cc(bytes)) {
+        return -95;
+    }
+    const bool was_ready = dev::console_readable();
+    dev::console_set_settings({.canonical = (local & Icanon) != 0,
+        .echo = (local & Echo) != 0, .echo_erase = (local & Echoe) != 0,
+        .cr_to_nl = (input & Icrnl) != 0, .erase = bytes[Verase], .eof = bytes[Veof]});
+    if (!was_ready && dev::console_readable()) { sched::notify({sched::Wait_kind::Console, dev::Console_object}); }
+    return 0;
+}
+
+lib::i64 ioctl_winsize(lib::u64 a2) noexcept
+{
+    if (!vm::user_ok(a2, 8, true)) { return -14; }
+    lib::u8 ws[8]{};
+    ws[0] = 24; ws[2] = 80;
+    arch::copy_to_user(a2, ws, sizeof(ws));
+    return 0;
+}
+
+lib::i64 ioctl_terminal(proc::Pid me, const proc::File_desc& fd,
+                        lib::u32 req, lib::u64 address) noexcept
+{
+    if (fd.kind != proc::Fd_kind_console) { return -25; }
+    const bool read = console_permits(me, fd, dev::Console::R::Read);
+    if (!read && !console_permits(me, fd, dev::Console::R::Write)) { return -1; }
+    if (req == 0x5401u) { return ioctl_tcgets(address); }
+    if (req == 0x5413u) { return ioctl_winsize(address); }
+    if (!read) { return -1; }
+    if (req == 0x5404u) { return -95; } // TCSETSF 还需真实的输入清空语义。
+    return ioctl_tcsets(address);
+}
+} // namespace
+
 [[nodiscard]] lib::i64 do_ioctl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
 {
     //  B3 §6：白名单。没列入的一律 `-ENOTTY` 并留日志 —— A3 是测量项，
     // 日志里的 `req=` 就是"busybox 到底要什么"的一手答案。
     const auto me = proc::current();
     /* G2：所有 fd（含 0/1/2）都必须有真表项 */
-    {
-        const auto d = proc::fd_get(me, a0);
-        if (!d.has_value() || !d.value().used) { return static_cast<lib::i64>(-9); }
-    }
+    const auto d = proc::fd_get(me, a0);
+    if (!d.has_value() || !d.value().used) { return -9; }
     const lib::u32 req = static_cast<lib::u32>(a1);
     switch (req) {
-    case 0x5401u: return ioctl_tcgets(a2);          // TCGETS：零化的 termios
-    case 0x5402u:                                   // TCSETS
-    case 0x5403u:                                   // TCSETSW
-    case 0x5404u:                                   // TCSETSF
-        return ioctl_tcsets(a2);
-    case 0x5413u: return ioctl_winsize(a2);         // TIOCGWINSZ：24x80
+    case 0x5401u: // TCGETS
+    case 0x5402u: // TCSETS
+    case 0x5403u: // TCSETSW，串口写同步提交，当前无软件输出队列。
+    case 0x5404u: // TCSETSF
+    case 0x5413u: // TIOCGWINSZ
+        return ioctl_terminal(me, d.value(), req, a2);
     case 0x540Fu: return ioctl_pgrp(me, a2);        // TIOCGPGRP：前台进程组 = 自己
     case 0x5410u:                                   // TIOCSPGRP：接受（无会话模型）
     case 0x540Eu:                                   // TIOCSCTTY
@@ -125,33 +201,6 @@ namespace kernel::syscall {
         return static_cast<lib::i64>(-25);
     }
     return 0;   // 不可达：上面每条路径都已 return
-}
-
-
-[[nodiscard]] lib::i64 ioctl_tcgets(lib::u64 a2) noexcept
-{
-    if (!vm::user_ok(a2, 60, true)) { return static_cast<lib::i64>(-14); }
-    lib::u8 t[60]{};
-    wr_le32(t + 12, 0x800Bu);
-    arch::copy_to_user(a2, t, sizeof(t));
-    return static_cast<lib::i64>(0);
-}
-
-
-[[nodiscard]] lib::i64 ioctl_tcsets(lib::u64 a2) noexcept
-{
-    if (!vm::user_ok(a2, 60, false)) { return static_cast<lib::i64>(-14); }
-    return 0;             // 接受：v1 不建模终端属性（控制台就是控制台）
-}
-
-
-[[nodiscard]] lib::i64 ioctl_winsize(lib::u64 a2) noexcept
-{
-    if (!vm::user_ok(a2, 8, true)) { return static_cast<lib::i64>(-14); }
-    lib::u8 ws[8]{};
-    ws[0] = 24; ws[2] = 80;
-    arch::copy_to_user(a2, ws, sizeof(ws));
-    return static_cast<lib::i64>(0);
 }
 
 

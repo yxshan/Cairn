@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""在 QEMU 串口上驱动真实的 BusyBox 交互终端并记录验收证据。"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = Path("build/shell")
+PROMPT = b"cairn$ "
+
+
+class Session:
+    def __init__(self, guest, log):
+        self.guest = guest
+        self.log = log
+        self.offset = 0
+        self.inputs = []
+
+    def expect(self, marker):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            data = self.log.read_bytes()
+            if b"PANIC" in data:
+                break
+            found = data.find(marker, self.offset)
+            if found >= 0:
+                before = data[self.offset:found]
+                self.offset = found + len(marker)
+                return before
+            if self.guest.poll() is not None:
+                break
+            time.sleep(0.025)
+        raise AssertionError(f"missing {marker!r} from byte {self.offset}")
+
+    def send(self, data):
+        self.inputs.append(data.hex())
+        self.guest.stdin.write(data)
+        self.guest.stdin.flush()
+
+
+def check_shell(tty):
+    tty.expect(PROMPT)
+    tty.send(b"echo n32-SHELLX")
+    tty.expect(b"echo n32-SHELLX")
+    tty.send(b"\x7f\r")
+    editing = tty.expect(b"\r\nn32-SHELL\r\n")
+    assert b"\x08" in editing and b"echo n32-SHELLX" not in editing, editing
+    tty.expect(PROMPT)
+
+    tty.send(b"printf 'n32-ready\\n'; IFS= read -r value; printf 'n32-line <%s>\\n' \"$value\"\r")
+    tty.expect(b"\r\nn32-ready\r\n")
+    tty.send(b"DATAx")
+    tty.expect(b"DATAx")
+    tty.send(b"\x7f!\r")
+    canonical = tty.expect(b"\r\nn32-line <DATA!>\r\n")
+    assert canonical == b"\x08 \x08!", canonical
+    tty.expect(PROMPT)
+
+    tty.send(b"printf 'n32-wait-eof\\n'; IFS= read -r value || echo n32-read-eof\r")
+    tty.expect(b"\r\nn32-wait-eof\r\n")
+    tty.send(b"\x04")
+    tty.expect(b"n32-read-eof\r\n")
+    tty.expect(PROMPT)
+    tty.send(b"\x04")
+    tty.expect(b"[cairn] shell exited (0)")
+    assert tty.guest.wait(timeout=5) == 0
+
+
+def source_hashes():
+    paths = [ROOT / name for name in ("Makefile", "linker.ld", "user/busybox", "user/hello.txt")]
+    for directory in ("src", "include", "user", "test", "verify", "tools"):
+        paths.extend(path for path in (ROOT / directory).rglob("*")
+                     if path.suffix in {".cpp", ".hpp", ".h", ".S", ".py", ".sh", ".ld"})
+    return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(paths)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("label")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
+        parser.error("label must contain only letters, digits, _ or -")
+    raw = ROOT / "docs/v15/n32-raw" / args.label
+    raw.mkdir(parents=True, exist_ok=False)
+
+    make = ["make", "--no-print-directory", f"BUILD={BUILD}", "FAST=1", "N3_SERIAL=2"]
+    build = make + ["all", str(BUILD / "disk.img")]
+    with (raw / "build.log").open("w") as output:
+        subprocess.run(build, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=True)
+    preview = subprocess.check_output(make + ["-n", "shell-run"], cwd=ROOT, text=True)
+    command = shlex.split(next(line for line in preview.splitlines() if line.startswith("exec qemu-")))[1:]
+    index = command.index("-nographic")
+    command[index:index + 1] = ["-display", "none", "-monitor", "none", "-serial", "stdio"]
+    disk = raw / "disk.img"
+    disk.write_bytes(bytes(1024 * 1024))
+    command = [word.replace(f"file={BUILD}/disk.img", f"file={disk}")
+               .replace(f"path={BUILD}/trace.out", f"path={raw / 'trace.out'}") for word in command]
+    manifest = {"build": build, "qemu": command, "source_sha256": source_hashes(),
+                "image_sha256": {name: hashlib.sha256((ROOT / BUILD / name).read_bytes()).hexdigest()
+                                 for name in ("kernel.bin", "initramfs.cpio")}}
+    log = raw / "uart.log"
+    result = 1
+    with log.open("wb") as output, subprocess.Popen(
+            command, cwd=ROOT, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as guest:
+        tty = Session(guest, log)
+        try:
+            check_shell(tty)
+            print("N3.2: prompt, command, shell edit, canonical read, both EOF paths OK")
+            result = 0
+        except (AssertionError, BrokenPipeError, subprocess.TimeoutExpired) as error:
+            print(f"N3.2: {error}")
+        finally:
+            if guest.poll() is None:
+                guest.kill()
+                guest.wait(timeout=5)
+    manifest.update(exit_code=result, uart_bytes_hex=tty.inputs, qemu_exit_code=guest.returncode)
+    (raw / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -12,6 +12,7 @@
 #include <kernel/arch/csr.hpp>     // 崩溃记录的 CSR 字段（scause / stval / sepc / satp）
 #include <kernel/arch/mem.hpp>
 #include <kernel/arch/timer.hpp>   // `AT_RANDOM` 的熵源（read_time）
+#include <kernel/dev/console.hpp>
 #include <kernel/dev/trace.hpp>    // 结构化事件与崩溃记录（L3 / L2）
 #include <kernel/lib/assert.hpp>
 #include <kernel/lib/console.hpp>
@@ -76,6 +77,14 @@ template <class T, auto S>
 {
     return d.kind == proc::Fd_kind_file || d.kind == proc::Fd_kind_channel
         || d.kind == proc::Fd_kind_dir || d.kind == proc::Fd_kind_console;
+}
+
+[[nodiscard]] inline bool console_permits(proc::Pid me, const proc::File_desc& fd,
+                                          dev::Console::R right) noexcept
+{
+    return fd.kind == proc::Fd_kind_console && fd.object == dev::Console_object
+        && proc::space_of(me).usable_raw(fd.cap, cap::Kind::CharDevice,
+                                         static_cast<lib::u16>(right), 0);
 }
 
 inline lib::u64 rd_le64(const lib::u8* p) noexcept
@@ -757,9 +766,6 @@ extern lib::u64 g_exit_code;
 [[nodiscard]] lib::i64 do_cap_rights_limit(lib::u64 a0, lib::u64 a1) noexcept;
 [[nodiscard]] lib::i64 do_cap_rights_get(lib::u64 a0) noexcept;
 [[nodiscard]] lib::i64 do_ioctl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
-[[nodiscard]] lib::i64 ioctl_tcgets(lib::u64 a2) noexcept;
-[[nodiscard]] lib::i64 ioctl_tcsets(lib::u64 a2) noexcept;
-[[nodiscard]] lib::i64 ioctl_winsize(lib::u64 a2) noexcept;
 [[nodiscard]] lib::i64 ioctl_pgrp(proc::Pid me, lib::u64 a2) noexcept;
 [[nodiscard]] lib::i64 ioctl_fionread(lib::u64 a2) noexcept;
 

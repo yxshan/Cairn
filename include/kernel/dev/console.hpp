@@ -2,14 +2,15 @@
 #define KERNEL_DEV_CONSOLE_HPP
 
 /**
- * @brief 单串口字符设备能力与有界原始字节接收。
- * @resp 发布 CharDevice 对象类型，向组合根提供输入状态及字节。
- * @nonresp 不处理行规程、前台会话、用户内存或调度。
- * @onfail 无字节时取样返回空，取样不等待设备。
+ * @brief 单串口字符设备能力、有界接收和行输入。
+ * @resp 发布 CharDevice 对象类型，提供输入状态、属性和可读取的数据。
+ * @nonresp 不处理前台会话、用户内存或调度。
+ * @onfail 取样不等待设备，当前无可读数据时读取返回空。
  */
 
 #include <kernel/cap/space.hpp>
 #include <kernel/lib/core_optional.hpp>
+#include <kernel/lib/core_span.hpp>
 
 namespace kernel::dev {
 
@@ -43,13 +44,27 @@ struct Console {
     };
 };
 
+enum class Console_input { Disabled, Raw, Terminal };
+
+struct Console_settings {
+    bool canonical = true;
+    bool echo = true;
+    bool echo_erase = true;
+    bool cr_to_nl = true;
+    lib::u8 erase = 0x7f;
+    lib::u8 eof = 4;
+};
+
 // 以下全在单 hart 关中断的现场调用。组合根在运行输入会话前置状态。
-void console_set_input(bool enabled) noexcept;
+void console_set_input(Console_input input) noexcept;
 [[nodiscard]] bool console_input_enabled() noexcept;
-// 有新字节已入队才返回 true。调用者负责通知。
+[[nodiscard]] Console_settings console_settings() noexcept;
+void console_set_settings(Console_settings settings) noexcept;
+// 从不可读转为可读时返回 true，包括一条可读的 EOF。调用者负责通知。
 [[nodiscard]] bool console_sample() noexcept;
 [[nodiscard]] bool console_readable() noexcept;
-[[nodiscard]] lib::Optional<lib::u8> console_take_byte() noexcept;
+// 空 Optional 表示待输入，0 表示 EOF；调用者提供非空缓冲。
+[[nodiscard]] lib::Optional<lib::usize> console_read(lib::Span<lib::u8> out) noexcept;
 
 } // namespace kernel::dev
 

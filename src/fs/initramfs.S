@@ -17,6 +17,6 @@
 .section .initramfs, "a"
 .globl __initramfs_start
 __initramfs_start:
-.incbin "build/initramfs.cpio"
+.incbin CAIRN_INITRAMFS_PATH
 .globl __initramfs_end
 __initramfs_end:

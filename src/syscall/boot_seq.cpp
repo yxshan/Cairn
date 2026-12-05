@@ -211,11 +211,11 @@ static void run_selftests_io_proc() noexcept
     if (!verify_fs()) { lib::panic("N3 probe could not mount initramfs"); }
     if (!verify_console_grant_lifecycle()) { lib::panic("N3 console grant failed to roll back"); }
     lib::puts("[n3] grant lifecycle OK\n");
-    dev::console_set_input(true);
+    dev::console_set_input(dev::Console_input::Raw);
     const auto before = sched::wait_stats();
     const auto result = run_user_image("/bin/n3-serial", "n3-serial");
     const auto after = sched::wait_stats();
-    dev::console_set_input(false);
+    dev::console_set_input(dev::Console_input::Disabled);
     const auto parks = after.parks - before.parks;
     const auto events = after.events - before.events;
     lib::kprintf("[n3] wait parks=%u events=%u active=%u\n",
@@ -224,6 +224,18 @@ static void run_selftests_io_proc() noexcept
         lib::panic("N3 serial probe failed");
     }
     lib::puts("[n3] serial probe OK\n");
+    arch::halt();
+}
+
+[[maybe_unused]] static void run_interactive_shell() noexcept
+{
+    if (!verify_fs()) { lib::panic("shell could not mount initramfs"); }
+    dev::console_set_input(dev::Console_input::Terminal);
+    const auto result = run_user_image("/bin/n3-shell", "cairn-shell");
+    dev::console_set_input(dev::Console_input::Disabled);
+    if (!result.ok) { lib::panic("shell could not run"); }
+    lib::kprintf("[cairn] shell exited (%u)\n", result.exit_code);
+    (void)arch::sbi_call(arch::Sbi_eid_srst, 0, 0, 0);
     arch::halt();
 }
 
@@ -236,6 +248,7 @@ extern "C" void kernel_main() noexcept
     run_selftests_platform();
     run_selftests_memory();
     if constexpr (CAIRN_N3_SERIAL == 1) { run_serial_probe(); }
+    if constexpr (CAIRN_N3_SERIAL == 2) { run_interactive_shell(); }
     run_selftests_io_proc();
 
     lib::puts("[m0] V0 reached. halting.\n");
