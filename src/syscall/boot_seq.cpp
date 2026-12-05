@@ -34,6 +34,7 @@
 #include <kernel/lib/core_result.hpp>
 #include <kernel/lib/core_span.hpp>
 #include <kernel/dev/blk.hpp>
+#include <kernel/dev/console.hpp>
 #include <kernel/dev/trace.hpp>
 #include <kernel/fs/fs.hpp>
 #include <kernel/proc/proc.hpp>
@@ -193,6 +194,8 @@ static void run_selftests_io_proc() noexcept
     if (!verify_fs())                { lib::panic("read-only initramfs is broken (V11)"); }
     lib::puts("[m0] fs OK\n");
 
+    if (!verify_console_grant_lifecycle()) { lib::panic("N3 console grant failed to roll back"); }
+    lib::puts("[n3] grant lifecycle OK\n");
     if (!verify_clone_lifecycle())   { lib::panic("clone resource ownership failed (N1)"); }
     lib::kprintf("[m0] N1 lifecycle OK\n");
     if (!verify_waits()) { lib::panic("wait protocol failed (N2)"); }
@@ -203,6 +206,27 @@ static void run_selftests_io_proc() noexcept
     lib::puts("[m0] proc OK\n");
 }
 
+[[maybe_unused]] static void run_serial_probe() noexcept
+{
+    if (!verify_fs()) { lib::panic("N3 probe could not mount initramfs"); }
+    if (!verify_console_grant_lifecycle()) { lib::panic("N3 console grant failed to roll back"); }
+    lib::puts("[n3] grant lifecycle OK\n");
+    dev::console_set_input(true);
+    const auto before = sched::wait_stats();
+    const auto result = run_user_image("/bin/n3-serial", "n3-serial");
+    const auto after = sched::wait_stats();
+    dev::console_set_input(false);
+    const auto parks = after.parks - before.parks;
+    const auto events = after.events - before.events;
+    lib::kprintf("[n3] wait parks=%u events=%u active=%u\n",
+                 parks, events, static_cast<u64>(after.active));
+    if (!result.ok || result.exit_code != 0 || parks < 2 || parks != events || after.active != 0) {
+        lib::panic("N3 serial probe failed");
+    }
+    lib::puts("[n3] serial probe OK\n");
+    arch::halt();
+}
+
 extern "C" void kernel_main() noexcept
 {
     boot_install_kernel_hooks();
@@ -211,6 +235,7 @@ extern "C" void kernel_main() noexcept
     // `verify_user_mode` 要地址空间在），所以不要重排。
     run_selftests_platform();
     run_selftests_memory();
+    if constexpr (CAIRN_N3_SERIAL == 1) { run_serial_probe(); }
     run_selftests_io_proc();
 
     lib::puts("[m0] V0 reached. halting.\n");

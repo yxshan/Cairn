@@ -218,7 +218,7 @@ namespace kernel::syscall {
 {
     const auto pd = proc::fd_get(me, fd);
     if (!pd.has_value() || !pd.value().used) { return static_cast<lib::i64>(-9); }   // -EBADF
-    // 控制台没有能力对象，所以没有东西可传：不能拿空的 `Slot_id` 去复制。
+    // 只复制已关联能力的 fd，Transfer 由 send_at 检查。
     if (!fd_has_cap(pd.value())) { return static_cast<lib::i64>(-9); }
     // 复制一份再送：POSIX 的 `SCM_RIGHTS` 是复制语义（发送方保留自己的
     // fd），而 `ipc::send_at` 会消耗送出去的那一份。

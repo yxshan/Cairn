@@ -41,12 +41,14 @@ RAM_MB   := 512
 # ② 判据才能写精确值（`ls -l` 的日期列不再是 0，也不是每次变）。
 ARCHIVE_MTIME ?= 1600000000
 
+N3_SERIAL ?= 0
+
 CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
             -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
             -nostdlib -nostdinc++ \
             -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 \
             -Iinclude -O2 -g -ffunction-sections -fdata-sections \
-            -DCAIRN_RAM_MB=$(RAM_MB) \
+            -DCAIRN_RAM_MB=$(RAM_MB) -DCAIRN_N3_SERIAL=$(N3_SERIAL) \
             -DCAIRN_ARCHIVE_MTIME=$(ARCHIVE_MTIME) \
 	            -MMD -MP
 
@@ -100,7 +102,7 @@ CORES    := $(shell find src -name 'core_*.cpp' | sort)
 # 少了这一步，改头文件不会触发重编译，症状是"改了看不到效果"，
 # 或者更糟：链接到旧的函数签名（M0-17 实测踩到）。这也是前面几次
 # "陈旧二进制导致追不存在的 bug"的根因之一。
-DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d $(BUILD)/user_n1.d $(BUILD)/user_n2.d
+DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d $(BUILD)/user_n1.d $(BUILD)/user_n2.d $(BUILD)/user_n3_serial.d
 -include $(DEPS)
 
 QEMU     := qemu-system-riscv64
@@ -139,6 +141,13 @@ $(BUILD)/%.cpp.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(BUILD)/.n3-serial-$(N3_SERIAL):
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/.n3-serial-*
+	@touch $@
+
+$(BUILD)/syscall/boot_seq.cpp.o: $(BUILD)/.n3-serial-$(N3_SERIAL)
+
 $(BUILD)/%.S.o: src/%.S
 	@mkdir -p $(dir $@)
 	$(CXX) $(ASFLAGS) -c $< -o $@
@@ -151,7 +160,7 @@ $(ELF): $(OBJS) linker.ld
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
 # 用户程序走同一条流水线：先编译，再用 riscv64-elf-ld 链接，最后内嵌进内核镜像。
 # `chain` 是"同一进程连续 execve 两次"的最小载体（参见 t6 的 trap 栈越界判据）。
-USER_PROGS := memtest init echo ls chain fp b3 fault cloexec n1 n2
+USER_PROGS := memtest init echo ls chain fp b3 fault cloexec n1 n2 n3_serial
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
 	$(LD) -T user/user.ld -nostdlib --no-relax -o $@ 	  $(BUILD)/user_$*.o $(BUILD)/user_rt.o
@@ -187,6 +196,7 @@ INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf
                    /bin/ls=$(BUILD)/user_ls.elf /bin/chain=$(BUILD)/user_chain.elf \
                    /bin/fp=$(BUILD)/user_fp.elf /bin/b3=$(BUILD)/user_b3.elf \
                    /bin/fault=$(BUILD)/user_fault.elf /bin/cloexec=$(BUILD)/user_cloexec.elf \
+                   /bin/n3-serial=$(BUILD)/user_n3_serial.elf \
                    /bin/n2=$(BUILD)/user_n2.elf /bin/n1=$(BUILD)/user_n1.elf /bin/busybox=user/busybox@755 \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt
 
@@ -268,6 +278,7 @@ test-l1:
 
 ## L2 端到端：QEMU 启动 + 串口匹配
 test-l2: $(BIN) $(DISK)
+	@test "$(N3_SERIAL)" = "0" || { echo "make test needs N3_SERIAL=0"; exit 1; }
 	@echo "=== L2（QEMU 端到端）==="
 	@rm -f $(DISK) && $(MAKE) --no-print-directory $(DISK) >/dev/null
 	@$(QEMU) $(QEMUFLAGS) > $(BUILD)/run.log 2>&1 & \
@@ -298,6 +309,8 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ 用户指针校验缺了未映射地址那一格（P0-6）"; ok=0; }; \
 	grep -q 'hostile: read(valid buf) -> 4 OK' $(BUILD)/run.log \
 	  || { echo "  ✗ 合法指针被误挡（P0-6 的门禁把好路径也挡了）"; ok=0; }; \
+	grep -q '\[n3\] grant lifecycle OK' $(BUILD)/run.log \
+	  || { echo "  ✗ N3 终端授权失败回收自检未通过"; ok=0; }; \
 	grep -q 'N1 lifecycle OK' $(BUILD)/run.log \
 	  || { echo "  ✗ N1 资源所有权自检未完成"; ok=0; }; \
 	grep -q 'N2 waits: .*active=0 timer-switches=[1-4]' $(BUILD)/run.log \

@@ -211,7 +211,7 @@ static void check_cap_rights() noexcept
     const i64 m3 = dfd >= 3 ? usr::sys1(usr::Nr_cap_rights_get, static_cast<u64>(dfd)) : -1;
     report("cap: dup 继承收窄后的掩码", m3 == static_cast<i64>(narrowed), m3);
     const i64 c = usr::sys1(usr::Nr_cap_rights_get, 1);
-    report("cap: 控制台 fd 无能力 = -EPERM", c == -1, c);
+    report("cap: stdout 仅持 CharDevice Write", c == 2, c);
 
     if (dfd >= 3) { (void)usr::sys1(usr::Nr_close, static_cast<u64>(dfd)); }
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(fd));
@@ -1040,7 +1040,7 @@ static void check_scm_console_fd_rejected() noexcept
 
     const i64 r = usr::sys3(usr::Nr_sendmsg, static_cast<u64>(sv[1]),
                             reinterpret_cast<u64>(&mh), 0);
-    report("scm2: 传控制台 fd = -EBADF(-9)", r == -9, r);
+    report("scm2: 终端 fd 无 Transfer = -EPERM", r == -1, r);
 
     // 失败不得留下半发送状态：对端读不到东西（空队列回 -EAGAIN）。
     u8 rmh[56] = { 0 };

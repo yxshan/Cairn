@@ -88,7 +88,7 @@ using Switch_hook = void (*)(tcb::Id next);
  * 调用者先读 event_epoch，再检查条件，再 wait；醒来必须重查条件及权限。
  * key 不授权访问；调用者保有对象引用直到返回。等待不持有用户指针。
  */
-enum class Wait_kind : lib::u8 { Channel, Io, Process, Timer };
+enum class Wait_kind : lib::u8 { Channel, Io, Process, Timer, Console };
 struct Wait_key { Wait_kind kind = Wait_kind::Timer; lib::u64 object = 0; };
 enum class Wait_result : lib::u8 { Event, Timeout, Interrupted, Unavailable };
 inline constexpr lib::u64 No_deadline = ~0ull;

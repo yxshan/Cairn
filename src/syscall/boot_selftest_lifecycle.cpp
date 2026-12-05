@@ -66,6 +66,16 @@ void free_child_resources(Child_resources& r) noexcept
     return proc::create_root(vm::Address_space{}, 0, 0, 0, 0, cap::boot_space());
 }
 
+cap::Space& seed_with_three_slots() noexcept
+{
+    static cap::Space seed{};
+    seed.clear();
+    for (lib::usize i = 0; i < cap::Slot_count - 3; ++i) {
+        if (!seed.create<proc::Process_obj>(1).has_value()) { break; }
+    }
+    return seed;
+}
+
 /* create_child 返回失败前不得消费借入的地址空间和 trap 栈。 */
 [[nodiscard]] bool rejected_child_keeps_resources(proc::Pid parent) noexcept
 {
@@ -242,6 +252,28 @@ void release_copy_frame(Copy_budget& budget) noexcept
 }
 
 } // namespace
+
+bool verify_console_grant_lifecycle() noexcept
+{
+    const auto before = vm::frames_free();
+    Child_resources r{};
+    if (!make_child_resources(r)) { return false; }
+    auto& seed = seed_with_three_slots();
+    const auto owned = vm::frames_free();
+    const auto pid = proc::create_root(r.as, 0, 0, 0, r.trap.raw, seed);
+    if (pid != proc::No_pid) { proc::abandon(pid); return false; }
+    if (vm::frames_free() != owned || !vm::is_mapped(r.as, r.mapped)) { return false; }
+    const bool seed_unchanged = seed.live_count() == cap::Slot_count - 3;
+    seed.clear();
+    const auto retry = proc::create_root(r.as, 0, 0, 0, r.trap.raw, seed);
+    if (retry == proc::No_pid) { free_child_resources(r); return false; }
+    const auto stdin = proc::fd_get(retry, 0);
+    const auto stderr = proc::fd_get(retry, 2);
+    const bool published = stdin.has_value() && stdin.value().used
+                        && stderr.has_value() && stderr.value().used;
+    proc::abandon(retry);
+    return seed_unchanged && published && vm::frames_free() == before;
+}
 
 [[nodiscard]] bool verify_clone_lifecycle() noexcept
 {

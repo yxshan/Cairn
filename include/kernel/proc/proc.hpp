@@ -83,14 +83,14 @@ inline constexpr lib::u64 Max_ofds = 32;
 inline constexpr lib::u64 Ofd_capacity = Max_procs * Max_ofds;
 
 /** @brief `File_desc.kind` 的取值（相关整理参见 t13 的 G2）。0/1/2 也是真表项（`Console`）——
- *   由 `create_root` 铸造成 `Console`（见 `seed_stdio`）。
+ *   由 `create_root` 铸造成 `Console`。
  *   旧实现里 0/1/2 从来没有表项，`fd_read` 的 `kind == 4` 分支是死代码，
  *   而 `dup3(1, 2)`（shell 的 `2>&1`）因为 fd 1 不存在而回 `-EBADF`。 */
 inline constexpr lib::u8 Fd_kind_unused  = 0;
 inline constexpr lib::u8 Fd_kind_file    = 1;
 inline constexpr lib::u8 Fd_kind_channel = 2;
 inline constexpr lib::u8 Fd_kind_dir     = 3;
-inline constexpr lib::u8 Fd_kind_console = 4;   // 控制台字符设备：read ⇒ EOF(0)、write ⇒ 控制台
+inline constexpr lib::u8 Fd_kind_console = 4;   // 控制台字符设备，读写分别按能力检查
 
 struct Ofd {
     bool     used   = false;   // F14
@@ -106,11 +106,6 @@ struct File_desc {
     lib::u64     object  = 0;      // 对象标识（`fs` 条目偏移 / `ipc` 通道下标）
     lib::Slot_id cap{};            // **后端的能力**（C5：fd 是能力的视图）
 };
-
-/** @brief 给一个新进程铸造 fd 0/1/2 的真表项（`Console`；相关整理参见 t13 的 G2）。
- * 只在 `create_root`（引导起的第一个进程）调用：子进程走 `clone` 的 fd 表拷贝，
- * 于是"父进程关掉了 fd 1"这种状态会被如实继承（不是无脑补回来）。 */
-void seed_stdio(Pid pid) noexcept;
 
 /* ---- 普通文件的共享打开描述（内核全局有界池）---- */
 
@@ -179,7 +174,7 @@ void bind(tcb::Id entity, Pid pid) noexcept;
 /// @brief 整体写回一个进程记录（"构造即冻结、整体替换"的更新方式）。
 void update(Pid pid, Snapshot const& s) noexcept;
 
-/** @brief 登记一个进程（`as`/`entry`/`stack_top`/`frame_va` 由调用方建好）。 */
+/** @brief 建立引导进程与三个独立终端 fd。成功消费 as、trap 栈，失败由调用方保留。 */
 [[nodiscard]] Pid create_root(vm::Address_space as, lib::u64 entry, lib::u64 stack_top,
                               lib::u64 frame_va, lib::u64 trap_stack_pa,
                               cap::Space& caps) noexcept;

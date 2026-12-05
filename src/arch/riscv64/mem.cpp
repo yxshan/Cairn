@@ -110,6 +110,9 @@ lib::u32 load_u32(lib::u64 va) noexcept { return *reinterpret_cast<volatile lib:
  */
 void fence_rw() noexcept { asm volatile("fence rw, rw" ::: "memory"); }
 
+/** @brief 读一个 MMIO 字节寄存器（volatile 字节访问）。 */
+lib::u8 mmio_read8(lib::u64 va) noexcept { return load_u8(va); }
+
 /**
  * @brief 读一个 MMIO 寄存器（32 位）。
  *

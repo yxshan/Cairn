@@ -6,12 +6,60 @@
  * @note   单独成文件是为了消掉 `syscall.cpp` 的 Divergent Change（一个文件因多种无关原因被改）。
  */
 #include "syscall_internal.hpp"
+#include <kernel/dev/console.hpp>
 
 namespace kernel::syscall {
 
 /* 这三个规模常量原本在 syscall.cpp 的匿名命名空间里，使用者（fd 组）搬过来之后跟着走。
  * 放在文件开头是因为下面的函数会用到它们；mover 只管函数、不管常量。 */
 constexpr u64 kChunk = 512;
+namespace {
+bool console_permits(proc::Pid me, const proc::File_desc& fd, dev::Console::R right) noexcept
+{
+    return fd.object == dev::Console_object && proc::space_of(me).usable_raw(
+        fd.cap, cap::Kind::CharDevice, static_cast<lib::u16>(right), 0);
+}
+
+u64 take_console_bytes(lib::u8* bytes, u64 limit) noexcept
+{
+    u64 done = 0;
+    for (; done < limit; ++done) {
+        const auto byte = dev::console_take_byte();
+        if (!byte.has_value()) { break; }
+        bytes[done] = byte.value();
+    }
+    return done;
+}
+
+lib::i64 read_console(proc::Pid me, const proc::File_desc& fd, u64 uva, u64 len) noexcept
+{
+    if (!console_permits(me, fd, dev::Console::R::Read)) { return -9; }
+    if (!dev::console_input_enabled()) { return 0; }
+    lib::u8 bytes[kChunk]{};
+    const u64 limit = len < kChunk ? len : kChunk;
+    for (;;) {
+        const auto epoch = sched::event_epoch();
+        const auto done = take_console_bytes(bytes, limit);
+        if (done != 0) {
+            arch::copy_to_user(uva, bytes, done);
+            return static_cast<lib::i64>(done);
+        }
+        const auto wait = wait_event({sched::Wait_kind::Console, dev::Console_object},
+                                     epoch, sched::No_deadline);
+        if (wait < 0) { return wait; }
+    }
+}
+
+lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexcept
+{
+    const bool read = console_permits(me, fd, dev::Console::R::Read);
+    const bool write = console_permits(me, fd, dev::Console::R::Write);
+    if (!read && !write) { return 0x20; } // POLLNVAL
+    const bool readable = read && (!dev::console_input_enabled() || dev::console_readable());
+    return static_cast<u16>(want & ((readable ? 1u : 0u) | (write ? 4u : 0u)));
+}
+} // namespace
+
 [[nodiscard]] lib::i64 fd_read(proc::Pid me, lib::u64 fd, lib::u64 uva, lib::u64 len) noexcept
 {
     if (len == 0) { return 0; }
@@ -21,12 +69,7 @@ constexpr u64 kChunk = 512;
     if (!d.has_value() || !d.value().used) { return -9; }              // -EBADF（含 0/1/2 无表项）
 
     if (d.value().kind == 3) { return -21; }                           // -EISDIR
-    // fd 0 是"控制台输入"，而 v1 没有输入源，所以回 `0`（EOF）。
-    // 不能回 `-EBADF`：那会让 `read(0)` 变成"fd 没打开"这种非 Linux 语义，
-    // 也是 busybox 的 `rm -r` 在没有 tty 时静默取默认答案的原因之一。
-    if (d.value().kind == proc::Fd_kind_console) {
-        return 0;
-    }
+    if (d.value().kind == proc::Fd_kind_console) { return read_console(me, d.value(), uva, len); }
     if (d.value().kind == 2) { return read_channel(me, fd, d, uva, len); }
     return read_file(me, d, uva, len);
 }
@@ -40,12 +83,11 @@ constexpr u64 kChunk = 512;
     const auto d = proc::fd_get(me, fd);
     const bool table_used = d.has_value() && d.value().used;
 
-    // 先看 fd 表：0/1/2 可以是真表项（`dup3` 把文件/管道接上去），
-    // 只有"表里没有"时才回落到"1/2 = 控制台"这个 v1 默认。
-    // （"fd 0/1/2 成为真表项"正是这一步；重定向 `> file` 依赖它。）
     if (table_used && d.value().kind == 2) { return write_channel(me, fd, d, uva, len); }
     if (table_used && d.value().kind == proc::Fd_kind_file) { return write_file(me, d, uva, len); }
-    if (table_used && d.value().kind == proc::Fd_kind_console) { return write_console(uva, len); }
+    if (table_used && d.value().kind == proc::Fd_kind_console) {
+        return console_permits(me, d.value(), dev::Console::R::Write) ? write_console(uva, len) : -9;
+    }
     // 不再"表里没有也往控制台写"。0/1/2 现在有真表项，所以 `close(1)` 之后
     // `write(1, …)` 必须回 `-EBADF`（Linux 语义），而不是悄悄写到串口 ——
     // 那会让"关掉了还能写"变成一个假成功。
@@ -271,7 +313,7 @@ lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
     const auto d = proc::fd_get(me, fd);
     if (!d.has_value() || !d.value().used) { return 0x20; }
     if (d.value().kind == proc::Fd_kind_channel) { return channel_events(me, fd, d.value(), want); }
-    if (d.value().kind == proc::Fd_kind_console) { return static_cast<lib::u16>(want & 5); }
+    if (d.value().kind == proc::Fd_kind_console) { return console_events(me, d.value(), want); }
     return file_events(me, d.value(), want);
 }
 
@@ -307,7 +349,7 @@ lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
     const lib::u64 nfd = alloc_fd(me, 3);
     if (nfd == 0) { return static_cast<lib::i64>(-24); }        // -EMFILE
     auto nd = d.value();
-    if (fd_has_cap(d.value())) {              // G2：控制台没有能力可复制
+    if (fd_has_cap(d.value())) {
         const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
         if (!copy.has_value()) { return static_cast<lib::i64>(-24); }
         nd.cap = copy.value();
@@ -332,7 +374,7 @@ lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
     // 失败的 dup3(x, 1) 静默丢掉 fd 1。
     // @see docs/v1/子代理-t15-修复说明.md
     auto nd = d.value();
-    if (fd_has_cap(d.value())) {              // 控制台没有能力可复制
+    if (fd_has_cap(d.value())) {
         const auto copy = proc::space_of(me).duplicate_slot(d.value().cap);
         if (!copy.has_value()) { return static_cast<lib::i64>(-24); }       // -EMFILE
         nd.cap = copy.value();
@@ -394,7 +436,7 @@ lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
     const lib::u64 nfd = alloc_fd(me, from);
     if (nfd == 0) { return static_cast<lib::i64>(-24); }        // -EMFILE
     auto nd = d;
-    if (fd_has_cap(d)) {                                        // 控制台没有能力可复制
+    if (fd_has_cap(d)) {
         const auto copy = proc::space_of(me).duplicate_slot(d.cap);
         if (!copy.has_value()) { return static_cast<lib::i64>(-24); }
         nd.cap = copy.value();

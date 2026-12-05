@@ -72,7 +72,6 @@ namespace kernel::syscall {
     const auto me = proc::current();
     const auto d = proc::fd_get(me, a0);
     if (!d.has_value() || !d.value().used) { return -9; }   // -EBADF
-    // 控制台 fd 没有能力对象（见 fd_has_cap）：EPERM，不假装收窄成功。
     if (!fd_has_cap(d.value())) { return -1; }              // -EPERM
     const auto packed  = static_cast<lib::u32>(a1);
     const auto rights  = static_cast<lib::u16>(packed & 0xFFFFu);

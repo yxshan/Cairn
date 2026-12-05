@@ -1,0 +1,7 @@
+{
+  "file": "src/syscall/boot_selftest_proc.cpp",
+  "before": "if (dev::console_sample()) { sched::notify({sched::Wait_kind::Console, dev::Console_object}); }",
+  "after": "(void)dev::console_sample();",
+  "exit_code": 1,
+  "result": "Guest remains in the first blocking read after UART injection"
+}

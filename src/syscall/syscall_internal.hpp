@@ -75,7 +75,7 @@ template <class T, auto S>
 [[nodiscard]] inline bool fd_has_cap(proc::File_desc const& d) noexcept
 {
     return d.kind == proc::Fd_kind_file || d.kind == proc::Fd_kind_channel
-        || d.kind == proc::Fd_kind_dir;
+        || d.kind == proc::Fd_kind_dir || d.kind == proc::Fd_kind_console;
 }
 
 inline lib::u64 rd_le64(const lib::u8* p) noexcept

@@ -109,6 +109,7 @@ void fence_rw() noexcept;
  * @warning 访问设备寄存器会触发设备副作用，因此这些访问是 volatile 的、不可省略；
  *          地址必须落在 MMIO 窗口内，否则是未定义行为。
  */
+[[nodiscard]] lib::u8 mmio_read8(lib::u64 va) noexcept;
 [[nodiscard]] lib::u32 mmio_read32(lib::u64 va) noexcept;
 [[nodiscard]] lib::u64 mmio_read64(lib::u64 va) noexcept;
 void mmio_write32(lib::u64 va, lib::u32 v) noexcept;

@@ -1,5 +1,6 @@
 #include <kernel/arch/mem.hpp>
 #include <kernel/lib/console.hpp>
+#include <kernel/dev/console.hpp>
 #include <kernel/arch/riscv64/pte.hpp>
 #include <kernel/proc/proc.hpp>
 #include <kernel/vm/elf.hpp>
@@ -16,9 +17,7 @@
  *
  * @invariant fd 是能力的视图：fd 表里存的是本进程能力空间里的槽位号，
  *            所以继承能力时必须保下标，否则子进程继承来的 fd 会指到别的东西。
- * @invariant 控制台（fd 0/1/2）没有能力对象，它的 fd 项的 cap 字段留空；
- *            凡是按 cap 操作的路径都必须先看 fd 的种类，否则会拿一个空槽位号
- *            去动能力表的第 0 号槽位 —— 那是一个真实存在的槽位。
+ * @invariant 控制台 fd 持有独立的字符设备能力。
  * @note 这个文件是本轮改动里最大的一处：它把「谁是谁」与「谁能做什么」都收在一处。
  * @see ADR-0012
  * @see ADR-0019
@@ -237,29 +236,42 @@ bool has_children(Pid parent) noexcept
     return false;
 }
 
-void seed_stdio(Pid pid) noexcept
+namespace {
+template <dev::Console::R right>
+bool grant_console(Proc& p, usize fd) noexcept
 {
-    auto* p = at(pid);
-    if (p == nullptr) { return; }
-    //  0/1/2 是控制台。它没有能力对象（cap 留空）：控制台是内核自带的字符设备，
-    // 不是能力空间里的槽位。所以凡是「按 cap 操作」的路径（释放、派生、可用性判定，
-    // 即 `release` / `duplicate_slot` / `usable_raw`）都必须先问 fd 的种类是不是
-    // 控制台 —— 否则会拿那个空槽位号（`Slot_id{0,0}`）去动能力表的第 0 号槽位
-    // （那是一个真实存在的槽位，后果是把无关的能力改坏）。
-    for (lib::u64 fd = 0; fd < 3; ++fd) {
-        File_desc d{};
-        d.used = true;
-        d.kind = Fd_kind_console;
-        p->fds[fd] = d;
-    }
+    const auto grant = p.caps.create<dev::Console, lib::GNone,
+                                     dev::Console::only(right)>(dev::Console_object);
+    if (!grant.has_value()) { return false; }
+    File_desc entry{};
+    entry.used = true;
+    entry.kind = Fd_kind_console;
+    entry.object = dev::Console_object;
+    entry.cap = grant.value().id();
+    p.fds[fd] = entry;
+    return true;
 }
+
+bool seed_stdio(Proc& p) noexcept
+{
+    return grant_console<dev::Console::R::Read>(p, 0)
+        && grant_console<dev::Console::R::Write>(p, 1)
+        && grant_console<dev::Console::R::Write>(p, 2);
+}
+} // namespace
 
 Pid create_root(vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va, u64 trap_stack_pa,
                 cap::Space& caps) noexcept
 {
-    const Pid pid = create_common(No_pid, as, entry, stack_top, frame_va, trap_stack_pa, &caps);
-    /* 引导起的第一个进程拿到真的 fd 0/1/2；子进程由 `clone` 时的 fd 表拷贝继承。 */
-    seed_stdio(pid);
+    const Pid pid = create_common(No_pid, vm::Address_space{}, entry, stack_top, frame_va, 0, &caps);
+    auto* p = at(pid);
+    if (p == nullptr) { return No_pid; }
+    if (!seed_stdio(*p)) {
+        abandon(pid);
+        return No_pid;
+    }
+    p->snap.as = as;
+    p->snap.trap_stack_pa = trap_stack_pa;
     return pid;
 }
 

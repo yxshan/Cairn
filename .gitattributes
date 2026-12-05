@@ -1,3 +1,4 @@
 # 原始串口/构建日志保留原字节，不进行换行转换或源码空白规则检查。
 docs/v15/n1-raw/**/*.log -text -whitespace
 docs/v15/n2-raw/**/*.log -text -whitespace
+docs/v15/n3-raw/**/*.log -text -whitespace

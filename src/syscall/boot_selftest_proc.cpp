@@ -16,6 +16,7 @@
 #include <kernel/arch/riscv64/pte.hpp>
 #include <kernel/arch/sbi.hpp>
 #include <kernel/arch/timer.hpp>
+#include <kernel/dev/console.hpp>
 #include <kernel/arch/trap.hpp>
 #include <kernel/cap/space.hpp>
 #include <kernel/ipc/channel.hpp>
@@ -165,12 +166,18 @@ void preemptive_b() noexcept
 // 判据是「L2：tick 断言」—— tick 计数真的递增。
 //
 // 用 A8 的实证结论：`stimecmp` 直接可用（`sbi_set_timer` 用不上）。
+static void tick_and_console() noexcept
+{
+    if (dev::console_sample()) { sched::notify({sched::Wait_kind::Console, dev::Console_object}); }
+    sched::on_tick();
+}
+
 [[nodiscard]] bool verify_timer() noexcept
 {
-    if (!arch::register_timer_hook(&sched::on_tick)) { return false; }
+    if (!arch::register_timer_hook(&tick_and_console)) { return false; }
 
     /* 钩子表是"单一命名的所有者"，重复注册必须被拒 —— 否则谁都能悄悄替换别人。 */
-    if (arch::register_timer_hook(&sched::on_tick)) { return false; }
+    if (arch::register_timer_hook(&tick_and_console)) { return false; }
 
     constexpr u64 kPeriod = 100'000;              // 10 MHz 则 10 ms
     const u64 t_start = sched::ticks();
@@ -362,10 +369,14 @@ void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
     user_frame_fill(fr.value().frame_va, img.value().stop, img.value().loaded.entry);
 
     const proc::Pid pid = user_process_create(img.value(), fr.value());
-    if (pid == proc::No_pid) { return out; }
+    if (pid == proc::No_pid) {
+        proc::free_user_pages(img.value().as);
+        vm::free_frame_run(vm::Phys_addr{fr.value().tstack_raw}, proc::Trap_stack_pages);
+        return out;
+    }
 
     const auto task = sched::spawn(&user_entry_fn, name);
-    if (!task.has_value()) { return out; }
+    if (!task.has_value()) { proc::abandon(pid); return out; }
     proc::bind(task.value(), pid);
 
     arch::arm_timer_interrupt(100'000); // 10 ms：用户态与 idle 的等待时钟。
