@@ -113,6 +113,21 @@ def check_foreground(tty):
     tty.expect(PROMPT)
 
 
+def check_restricted(tty):
+    tty.send(b"/bin/cairn-run /bin/busybox cat < /hello.txt > /n6-stdout && echo n6-launch-ok\r")
+    tty.expect(b"\r\nn6-launch-ok\r\n")
+    tty.expect(PROMPT)
+    tty.send(b"/bin/busybox cat /n6-stdout\r")
+    tty.expect(b"\r\nhello from the initramfs\r\n")
+    tty.expect(PROMPT)
+    tty.send(b"/bin/cairn-run /bin/busybox cat /hello.txt < /hello.txt > /n6-denied || echo n6-denied-ok\r")
+    tty.expect(b"\r\nn6-denied-ok\r\n")
+    tty.expect(PROMPT)
+    tty.send(b"test ! -s /n6-denied && echo n6-unchanged-ok\r")
+    tty.expect(b"\r\nn6-unchanged-ok\r\n")
+    tty.expect(PROMPT)
+
+
 def shutdown(tty):
     tty.send(b"\x04")
     tty.expect(b"[cairn] shell exited (0)")
@@ -132,10 +147,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
     parser.add_argument("--foreground", action="store_true", help="同时验证前台进程组与 Ctrl-C")
+    parser.add_argument("--restricted", action="store_true", help="同时验证受限启动")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
         parser.error("label must contain only letters, digits, _ or -")
     name = "n33-raw" if args.foreground else "n32-raw"
+    if args.restricted:
+        name = "n6-raw"
     raw = ROOT / "docs/v15" / name / args.label
     raw.mkdir(parents=True, exist_ok=False)
 
@@ -164,6 +182,9 @@ def main():
             if args.foreground:
                 check_foreground(tty)
                 print("N3.3: foreground authority, both pipelines, background isolation and shell recovery OK")
+            if args.restricted:
+                check_restricted(tty)
+                print("N6: BusyBox copies via granted stdio and cannot open the same file by path")
             shutdown(tty)
             print("N3.2: prompt, command, shell edit, canonical read, both EOF paths OK")
             result = 0

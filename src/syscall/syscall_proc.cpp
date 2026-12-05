@@ -10,6 +10,136 @@
 
 namespace kernel::syscall {
 
+namespace {
+
+[[nodiscard]] bool can_spawn(proc::Pid parent) noexcept
+{
+    const auto self = proc::self_signal_cap(parent);
+    return self.has_value()
+        && proc::space_of(parent).usable_raw(self.value(), cap::Kind::Process,
+                                             static_cast<lib::u16>(proc::Process_obj::R::Spawn), 0);
+}
+
+// 两种启动路径都在授予结束后调度。失败由同一条回收路径处理。
+[[nodiscard]] bool schedule_child(proc::Pid child) noexcept
+{
+    const auto entity = sched::spawn(&user_entry_fn, "user");
+    if (!entity.has_value()) {
+        lib::kprintf("[m0] child: sched::spawn 失败（在册 %u/%u，峰 %u）\n",
+                     static_cast<unsigned long>(sched::entities_in_use()),
+                     static_cast<unsigned long>(sched::Max_entities),
+                     static_cast<unsigned long>(sched::entities_peak()));
+        proc::abandon(child);
+        return false;
+    }
+    proc::bind(entity.value(), child);
+    return true;
+}
+
+struct Spawn_grant {
+    proc::File_desc fd{};
+    cap::Kind kind{};
+    lib::u16 rights = 0;
+};
+
+[[nodiscard]] lib::i64 prepare_stdio(proc::Pid parent, lib::u64 source, bool input,
+                                     Spawn_grant& grant) noexcept
+{
+    const auto desc = proc::fd_get(parent, source);
+    if (!desc.has_value() || !desc.value().used) { return -9; }
+    grant.fd = desc.value();
+    grant.fd.cloexec = false;
+    if (grant.fd.kind == proc::Fd_kind_file) {
+        grant.kind = cap::Kind::File;
+        grant.rights = static_cast<lib::u16>(input ? fs::File_obj::R::Read : fs::File_obj::R::Write);
+    } else if (!input && grant.fd.kind == proc::Fd_kind_console) {
+        grant.kind = cap::Kind::CharDevice;
+        grant.rights = static_cast<lib::u16>(dev::Console::R::Write);
+    } else {
+        return -22;
+    }
+    const auto& space = proc::space_of(parent);
+    return space.usable_raw(grant.fd.cap, grant.kind, grant.rights, 0) ? 0 : -13;
+}
+
+[[nodiscard]] bool seed_stdio(proc::Pid child, const Spawn_grant (&grants)[3]) noexcept
+{
+    auto& space = proc::space_of(child);
+    for (lib::u64 target = 0; target < 3; ++target) {
+        auto fd = grants[target].fd;
+        const auto slot = space.install_contents(grants[target].kind, fd.object, grants[target].rights, 0);
+        if (!slot.has_value()) { return false; }
+        fd.cap = slot.value();
+        proc::fd_set(child, target, fd);  // 保留源 OFD，权限槽则独立。
+    }
+    return true;
+}
+
+void fill_spawn_frame(const Exec_space& built, const Arg_list& args, const Arg_list& envs,
+                      lib::u64 frame_va) noexcept
+{
+    arch::Trap_frame frame{};
+    // 参数拷贝使用当前硬件页表。单 hart 的 syscall 内不调度，VM 的当前用户空间保持原值。
+    const auto parent_root = vm::user_space_root();
+    arch::install_satp(built.as.root.raw);
+    (void)exec_push_args(built, args, envs, frame);
+    arch::install_satp(parent_root);
+    arch::store_u64(frame_va + 16, frame.x[2]);
+    arch::store_u64(frame_va + 80, frame.x[10]);
+    arch::store_u64(frame_va + 88, frame.x[11]);
+    arch::store_u64(frame_va + 96, frame.x[12]);
+    arch::store_u64(frame_va + 256, built.entry);
+    // SPP=0，SPIE=1，FS=Dirty（硬浮点 ABI）。其余寄存器由 trap 栈清零。
+    arch::store_u64(frame_va + 264, (1ull << 5) | (3ull << 13));
+}
+
+[[nodiscard]] lib::i64 spawn_image(proc::Pid parent, lib::Span<const lib::u8> image,
+                                    const Spawn_grant (&grants)[3], const Arg_list& args,
+                                    const Arg_list& envs) noexcept
+{
+    auto built = exec_build_space(image);
+    if (!built.has_value()) { return built.error(); }
+    const auto trap = clone_trap_stack();
+    if (!trap.has_value()) {
+        proc::free_user_pages(built.value().as);
+        return -12;
+    }
+    const auto frame_va = proc::trap_stack_top(trap.value()) - sizeof(arch::Trap_frame);
+    fill_spawn_frame(built.value(), args, envs, frame_va);
+    const auto child = proc::create_child(parent, built.value().as, built.value().entry,
+                                         built.value().stack_top, frame_va, trap.value().raw);
+    if (child == proc::No_pid) {
+        proc::free_user_pages(built.value().as);
+        vm::free_frame_run(trap.value(), proc::Trap_stack_pages);
+        return -11;
+    }
+    if (!seed_stdio(child, grants)) { proc::abandon(child); return -24; }
+    proc::note_exec(child);
+    return schedule_child(child) ? static_cast<lib::i64>(child) : -11;
+}
+
+} // namespace
+
+[[nodiscard]] lib::i64 do_spawn_fds(lib::u64 image_fd, Spawn_stdio stdio,
+                                     const Arg_list& args, const Arg_list& envs) noexcept
+{
+    const auto parent = proc::current();
+    if (!can_spawn(parent)) { return -1; }
+    const auto image = proc::fd_get(parent, image_fd);
+    if (!image.has_value() || !image.value().used || image.value().kind != proc::Fd_kind_file) { return -9; }
+    if (!proc::space_of(parent).usable_raw(image.value().cap, cap::Kind::File,
+                                          static_cast<lib::u16>(fs::File_obj::R::Execute), 0)) { return -13; }
+    const lib::u64 sources[]{ stdio.input, stdio.output, stdio.diagnostic };
+    Spawn_grant grants[3]{};
+    for (lib::u64 target = 0; target < 3; ++target) {
+        const auto err = prepare_stdio(parent, sources[target], target == 0, grants[target]);
+        if (err != 0) { return err; }
+    }
+    const auto bytes = fs::entry_span(image.value().object);
+    if (!bytes.has_value()) { return -8; }
+    return spawn_image(parent, bytes.value(), grants, args, envs);
+}
+
 [[nodiscard]] proc::Pid clone_register(proc::Pid me, const proc::Snapshot& s0,
                                               vm::Address_space as, lib::u64 frame_va,
                                               vm::Phys_addr tstack) noexcept
@@ -26,6 +156,7 @@ namespace kernel::syscall {
 [[nodiscard]] lib::i64 do_clone(lib::u64 sepc) noexcept
 {
     const auto me = proc::current();
+    if (!can_spawn(me)) { return -1; }
     const auto ms = clone_snapshot(me);
     if (!ms.has_value()) { return -11; }                     // -EAGAIN
     const auto s0 = ms.value();
@@ -56,9 +187,8 @@ namespace kernel::syscall {
     }
 
     clone_inherit(me, cpid);
-    if (!clone_schedule(cpid)) { return -11; }
-
     clone_fd_table(me, cpid);
+    if (!schedule_child(cpid)) { return -11; }
     return static_cast<lib::i64>(cpid);                      // 父进程拿到子进程 pid
 }
 
@@ -127,23 +257,6 @@ void clone_inherit(proc::Pid me, proc::Pid cpid) noexcept
                      static_cast<unsigned>(ist.blocked),
                      static_cast<unsigned>(ist.gen_kept));
     }
-}
-
-
-[[nodiscard]] bool clone_schedule(proc::Pid cpid) noexcept
-{
-    // 原第 88-101 行。失败时已 abandon 子进程（否则 has_children 恒为真，父进程空转）。
-    const auto ent = sched::spawn(&user_entry_fn, "user");
-    if (!ent.has_value()) {
-        lib::kprintf("[m0] clone: sched::spawn 失败（在册 %u/%u，峰 %u）\n",
-                     static_cast<unsigned long>(sched::entities_in_use()),
-                     static_cast<unsigned long>(sched::Max_entities),
-                     static_cast<unsigned long>(sched::entities_peak()));
-        proc::abandon(cpid);
-        return false;
-    }
-    proc::bind(ent.value(), cpid);
-    return true;
 }
 
 

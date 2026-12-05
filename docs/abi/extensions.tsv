@@ -6,3 +6,4 @@
 编号	名字	状态	说明
 1000	cap_rights_limit	已实现（b3 的 8 条判据全过）	把 fd 的能力权利单调收窄到给定掩码（放大 ⇒ -EPERM，不改状态）
 1001	cap_rights_get	已实现（b3 的 8 条判据全过）	读回该 fd 当前的能力权利掩码
+1002	spawn_fds	已实现	按映像 fd 的 Execute 权利装载静态 ELF，显式授予子进程三个标准 fd（见 ADR-0039）

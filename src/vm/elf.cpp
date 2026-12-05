@@ -146,12 +146,12 @@ lib::Result<Loaded, Elf_err> load_elf(Address_space& as, lib::Span<const lib::u8
             const auto m = map(as, page, frame.value(), mf);
             if (!m.has_value()) {
                 free_frame(frame.value());
-                return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::Map_failed) };
+                const auto err = m.error() == Map_err::No_frame ? Elf_err::No_frame : Elf_err::Map_failed;
+                return lib::unexpected(err);
             }
         }
     }
 
-    //  一个 PT_LOAD 都没走到的镜像（例如只有 PT_GNU_STACK）不能算装好了：
     // 入口地址指向的代码根本不在空间里。
     if (!any_load) { return lib::Result<Loaded, Elf_err>{ lib::unexpected(Elf_err::No_load) }; }
     //  auxv 的 AT_PHDR/AT_PHNUM/AT_PHENT（glibc 静态起动必需，参见 P0-2）：

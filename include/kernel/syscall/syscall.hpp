@@ -85,6 +85,7 @@ inline constexpr lib::u64 Nr_prlimit64     = 261;  // __NR_prlimit64
 // 注意：掩码打包成一个 32 位字：低 16 位 = 专属权利，次 8 位 = 通用位（与 mask_of 对称）。
 inline constexpr lib::u64 Nr_cap_rights_limit = 1000;  // 本 OS 扩展：单调收窄 fd 的权利
 inline constexpr lib::u64 Nr_cap_rights_get   = 1001;  // 本 OS 扩展：读回 fd 的权利
+inline constexpr lib::u64 Nr_spawn_fds        = 1002;
 
 //  ---- 本轮 第三波：可写目录面 + 页权限 + 线程信号 ----
 // 依据同上一批：`user/busybox` 的静态画像（这六项都有 `li a7,N; ecall` 位点）

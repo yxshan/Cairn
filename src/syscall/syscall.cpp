@@ -217,6 +217,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     case 98:  return "futex";
     case 101: return "nanosleep";
     case 116: return "syslog";
+    case 1002: return "spawn_fds";
     case 123: return "sched_getaffinity";
     case 130: return "tkill";
     case 131: return "tgkill";
@@ -470,38 +471,22 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         if (!fs::dir_path(d.value().object, base_dir, sizeof(base_dir))) { out.err = -9; return false; }
     }
 
+    auto& sp = proc::space_of(me);
+    const auto may_on = [&sp, dir_cap](fs::Dir_obj::R right) {
+        return sp.usable_raw(dir_cap, cap::Kind::Dir, static_cast<lib::u16>(right), 0);
+    };
+    if (!may_on(fs::Dir_obj::R::Lookup)) { out.err = -13; return false; }
     if (!path_join(base_dir, rel, out.full, sizeof(out.full))) { out.err = -36; return false; }  // -ENAMETOOLONG
     const auto parent = fs::lookup_parent(out.full);
     if (!parent.has_value()) { out.err = fs_errno(parent.error()); return false; }
 
-    //  ---- 2. 用父目录的能力去授权 ----
-    // 为什么是父目录而不是目标：创建/删除/改名改的都是"目录里的一项"，
-    // 所以权利落在父目录上。目标本身只被读（`lookup`）。
-    auto& sp = proc::space_of(me);
-    const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
-        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), 0);
-    };
-    /* 权威始终来自起点能力（根能力或 dirfd 的能力），路径走了几层不改变它。
-     * 以前这里按"路径是否跨层"把五项写权利一律清零，结果是只有根目录可写 ——
-     * 那是把实现细节（解析走了几层）冒充成了授权策略（参见 ADR-0027）。
-     * 上界仍是起点能力：它没有的权利，这里一样判不出来。 */
-    out.lookup = may_on(dir_cap, fs::Dir_obj::R::Lookup);
-    out.write  = may_on(dir_cap, fs::Dir_obj::R::Write);
-    out.create = may_on(dir_cap, fs::Dir_obj::R::Create);
-    out.unlink = may_on(dir_cap, fs::Dir_obj::R::Unlink);
-    out.rn_src = may_on(dir_cap, fs::Dir_obj::R::RenameSource);
-    out.rn_tgt = may_on(dir_cap, fs::Dir_obj::R::RenameTarget);
-    /* POSIX 里"在目录里建一项、删一项、给它改名"要求对该目录同时有写权限与搜索权限。
-     * 我们的 `Dir::Lookup` 就是搜索：能在这层按名字找到一项。缺它则写类权利一律为假。
-     * 放在这里而不是各调用点，是为了让 mkdirat / unlinkat / renameat2 天然一致 ——
-     * 以前它们只查各自那一项，谁忘了查 Lookup 就谁漏；newfstatat 与 utimensat 是各自查的。 */
-    if (!out.lookup) {
-        out.write  = false;
-        out.create = false;
-        out.unlink = false;
-        out.rn_src = false;
-        out.rn_tgt = false;
-    }
+    // 路径深度不改变起点能力的上界。
+    // @see ADR-0027
+    out.write  = may_on(fs::Dir_obj::R::Write);
+    out.create = may_on(fs::Dir_obj::R::Create);
+    out.unlink = may_on(fs::Dir_obj::R::Unlink);
+    out.rn_src = may_on(fs::Dir_obj::R::RenameSource);
+    out.rn_tgt = may_on(fs::Dir_obj::R::RenameTarget);
     return true;
 }
 namespace {
@@ -579,23 +564,13 @@ namespace {
     if (cstr_err != 0) { return cstr_err; }      // -EFAULT
     const auto me = proc::current();
 
-    char cbuf[fs::Max_path]{};
-    char full[fs::Max_path]{};
-    if (!path_join(cwd_into(me, cbuf, sizeof(cbuf)), rel, full, sizeof(full))) {
-        return -36;                                                          // -ENAMETOOLONG
-    }
-    const auto node = fs::lookup(full);
+    Path_res path{};
+    if (!resolve_path(me, static_cast<lib::u64>(-100), rel, path)) { return path.err; }
+    const auto node = fs::lookup(path.full);
     if (!node.has_value()) { return fs_errno(node.error()); }
     if (node.value().kind != fs::Node_kind::Directory) { return -20; }
-    /* 授权：`cd` 是读操作，目标在根之下时需要的只是 `Lookup`。 */
-    const bool at_root = str_eq(full, "/");
-    const bool ok = at_root
-        || proc::space_of(me).usable_raw(proc::root_dir_cap_of(me), cap::Kind::Dir,
-                                         static_cast<lib::u16>(fs::Dir_obj::R::Lookup),
-                                         0);
-    if (!ok) { return -13; }                                                 // -EACCES
-    proc::set_cwd(me, full);
-    lib::kprintf("[m0] chdir: pid=%u -> %s\n", static_cast<unsigned long>(me), full);
+    proc::set_cwd(me, path.full);
+    lib::kprintf("[m0] chdir: pid=%u -> %s\n", static_cast<unsigned long>(me), path.full);
     return 0;
 }
 
@@ -1098,6 +1073,80 @@ namespace {
 /* 原第 1-176 行：编排。flags 解析留在本函数（它是 case 的第一段）。 */
 
 
+namespace {
+
+// 参数与环境在调用者的地址空间中一次性拷入。
+[[nodiscard]] lib::i64 read_exec_list(u64 ptr, Arg_list& list, char (*store)[Arg_max_len],
+                                      const char* name) noexcept
+{
+    bool too_big = false;
+    bool too_many = false;
+    if (!read_arg_list(ptr, list, store, &too_big, &too_many)) { return -14; }
+    if (!too_big) { return 0; }
+    lib::kprintf("[m0] execve: %s 超限（%s）：已读 %u 条、条数上限 %u；单条上限 %u 字节"
+                 " ⇒ -E2BIG(-7)（不静默截断）\n",
+                 name, too_many ? "条数太多" : "单条太长",
+                 static_cast<unsigned long>(list.count), static_cast<unsigned long>(Max_args),
+                 static_cast<unsigned long>(Arg_max_len));
+    return -7;
+}
+
+struct Exec_args {
+    Arg_list args{};
+    Arg_list envs{};
+};
+
+[[nodiscard]] lib::i64 read_exec_args(u64 argv, u64 envp, Exec_args& out) noexcept
+{
+    const auto err = read_exec_list(argv, out.args, g_arg_store, "argv");
+    return err == 0 ? read_exec_list(envp, out.envs, g_env_store, "envp") : err;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 exec_from_path(u64 path_ptr, u64 argv, u64 envp,
+                                                     arch::Trap_frame& frame) noexcept
+{
+    char rel[fs::Max_path]{};
+    const auto path_err = read_user_cstr_checked(path_ptr, rel, sizeof(rel));
+    if (path_err != 0) { return path_err; }
+
+    const auto me = proc::current();
+    Path_res path{};
+    // Dir::Lookup 派生的 File 授权包含 Execute。
+    // @see ADR-0014
+    if (!resolve_path(me, static_cast<u64>(-100), rel, path)) { return path.err; }
+    const auto file = fs::open(path.full);
+    if (!file.has_value()) { return -2; }
+    const auto image = fs::entry_span(file.value());
+    if (!image.has_value()) { return -8; }
+
+    Exec_args args{};
+    const auto err = read_exec_args(argv, envp, args);
+    if (err != 0) { return err; }
+    if (!exec_into(image.value(), frame, args.args, args.envs)) { return -8; }
+    proc::note_exec(me);
+    close_cloexec_fds(me);
+    lib::kprintf("[m0] execve: pid=%u -> %s (entry=0x%x argc=%u)\n",
+                 static_cast<unsigned long>(me), path.full,
+                 static_cast<unsigned long>(frame.sepc), static_cast<unsigned long>(args.args.count));
+    return 0;
+}
+
+[[nodiscard, gnu::noinline]] lib::i64 spawn_from_fds(u64 image_fd, u64 argv, u64 envp,
+                                                     u64 stdio) noexcept
+{
+    if (!vm::user_ok(stdio, 3 * sizeof(u64), false)) { return -14; }
+    lib::u8 bytes[3 * sizeof(u64)]{};
+    arch::copy_from_user(bytes, stdio, sizeof(bytes));
+    const Spawn_stdio fds{ rd_le64(bytes), rd_le64(bytes + 8), rd_le64(bytes + 16) };
+
+    Exec_args args{};
+    const auto err = read_exec_args(argv, envp, args);
+    if (err != 0) { return err; }
+    return do_spawn_fds(image_fd, fds, args.args, args.envs);
+}
+
+} // namespace
+
 void on_user_ecall(arch::Trap_frame& f) noexcept
 {
     const u64 nr = f.x[17];                     // a7 = 系统调用号
@@ -1109,60 +1158,13 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
     switch (nr) {
     case Nr_execve: {
-        char path[fs::Max_path]{};
-        const lib::i64 path_err = read_user_cstr_checked(a0, path, sizeof(path));
-        if (path_err != 0) { f.x[10] = static_cast<u64>(path_err); break; }
-
-        const auto e = fs::open(path);
-        if (!e.has_value()) { f.x[10] = static_cast<u64>(-2); break; }        // -ENOENT
-        const auto span = fs::entry_span(e.value());
-        if (!span.has_value()) { f.x[10] = static_cast<u64>(-8); break; }     // -ENOEXEC
-
-        //  B1：真的把 `argv`/`envp` 读进来 —— 必须趁现在（旧地址空间还在）
-        //
-        // `too_big` 覆盖两条静默截断（单条字符串超 `Arg_max_len`、条数超 `Max_args`）。
-        // 修前两者都只表现为"多出来的部分不见了"，用户侧拿不到任何信号；这里按 Linux 回
-        // `-E2BIG`(-7) 并打一条自解释日志（哪一侧、上限是多少）。
-        Arg_list args{};
-        Arg_list envs{};
-        bool args_big = false;
-        bool envs_big = false;
-        bool args_many = false;
-        bool envs_many = false;
-        if (!read_arg_list(a1, args, g_arg_store, &args_big, &args_many)) {
-            f.x[10] = static_cast<u64>(-14); break;
-        }
-        if (!read_arg_list(a2, envs, g_env_store, &envs_big, &envs_many)) {
-            f.x[10] = static_cast<u64>(-14); break;
-        }
-        if (args_big || envs_big) {
-            //  日志必须说清是哪一侧越界（条数太多 / 单条太长）：
-            // 两种越界的修法完全不同，而读日志的人看不到用户的那块内存。
-            const bool mny = args_big ? args_many : envs_many;
-            lib::kprintf("[m0] execve: %s 超限（%s）：已读 %u 条、条数上限 %u；单条上限 %u 字节"
-                         " ⇒ -E2BIG(-7)（不静默截断）\n",
-                         args_big ? "argv" : "envp",
-                         mny ? "条数太多" : "单条太长",
-                         static_cast<unsigned long>(args_big ? args.count : envs.count),
-                         static_cast<unsigned long>(Max_args),
-                         static_cast<unsigned long>(Arg_max_len));
-            f.x[10] = static_cast<u64>(-7);                       // -E2BIG
-            break;
-        }
-
-        if (!exec_into(span.value(), f, args, envs)) { f.x[10] = static_cast<u64>(-8); break; }
-        proc::note_exec(proc::current());
-        // 兑现 `FD_CLOEXEC`（POSIX）：只在成功之后。
-        // 失败路径不关任何 fd —— 与 Linux 一致，否则一次失败的 exec 会带走调用者的 fd。
-        close_cloexec_fds(proc::current());
-        // 自解释日志：哪条路径被 exec、进了哪个入口、argc 是多少。
-        lib::kprintf("[m0] execve: pid=%u -> %s (entry=0x%x argc=%u)\n",
-                     static_cast<unsigned long>(proc::current()), path,
-                     static_cast<unsigned long>(f.sepc),
-                     static_cast<unsigned long>(args.count));
+        const auto err = exec_from_path(a0, a1, a2, f);
+        if (err != 0) { f.x[10] = static_cast<u64>(err); break; }
         on_user_resume();
-        return;                                     // 成功：sepc/sp 已改，正常 sret
+        return;  // 使用新映像的入口，不推进 sepc。
     }
+    case Nr_spawn_fds:
+        f.x[10] = static_cast<u64>(spawn_from_fds(a0, a1, a2, a3)); break;
 
     case Nr_write: {
         f.x[10] = static_cast<u64>(do_write(a0, a1, a2)); break;

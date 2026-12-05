@@ -1,0 +1,10 @@
+{
+  "changed_source": "src/syscall/syscall.cpp",
+  "test_change": "Return ENOENT instead of EACCES when the common path resolver has no Lookup authority",
+  "source_before": "725a2b2ba92bb191a3a25e73b1aacff418e8625649bbb8b2682c788af18453cf",
+  "source_after": "3c1518fb241e66a833629c089bb25c9ad7ea0d3a9c08ea85c2a60cf5d3d0d986",
+  "kernel_sha256": "e2287790da60a064b7a3d7c08cb94d23dd6aab6281f267b114b01204c038c709",
+  "initramfs_sha256": "16adb88bf005b027d50ab0030e5cdc78d9d825d06fa40896cf962abecc287eb5",
+  "probe_rc": 1,
+  "restricted_child_exit": 11
+}

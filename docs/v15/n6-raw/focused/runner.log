@@ -1,0 +1,17 @@
+[m0] N2 waits: parks=66 events=1 timeouts=1 interrupts=64 active=0 timer-switches=2
+n6: OK parent prepares regular files
+n6: OK invalid grant is EBADF
+n6: OK grant cannot amplify file rights
+n6: OK invalid stdio pointer is EFAULT
+n6: OK non-ELF file is ENOEXEC
+n6: OK image requires Execute
+n6: OK rejections leave no child
+n6: restricted child diagnostics OK
+n6: OK restricted child has only declared authority and passes argument ABI
+n6: OK parent and child share the input OFD offset
+n6: OK unmodified BusyBox cat consumes only stdio
+n6: OK both children share the output OFD offset
+n6: OK both launches produce the expected output bytes
+n6: DONE checks=12 fails=0
+n6: child status=0
+PASS: docs/v15/n6-raw/n61-focused

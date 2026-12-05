@@ -21,7 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
     parser.add_argument("--fast", action="store_true")
-    parser.add_argument("--stage", choices=["n1", "n2", "n4"], default="n1")
+    parser.add_argument("--stage", choices=["n1", "n2", "n4", "n6"], default="n1")
     parser.add_argument("--timeout", type=float, default=180)
     args = parser.parse_args()
     stage = args.stage

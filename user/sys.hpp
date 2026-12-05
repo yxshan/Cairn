@@ -25,6 +25,7 @@ inline constexpr u64 Nr_openat = 56;
 // 掩码打包成一个 32 位字：低 16 位 = 专属权利，次 8 位 = 通用位。
 inline constexpr u64 Nr_cap_rights_limit = 1000;
 inline constexpr u64 Nr_cap_rights_get   = 1001;
+inline constexpr u64 Nr_spawn_fds        = 1002;
 inline constexpr u64 Nr_close  = 57;
 inline constexpr u64 Nr_read   = 63;
 inline constexpr u64 Nr_pipe2  = 59;

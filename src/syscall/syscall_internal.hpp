@@ -144,7 +144,6 @@ struct Recvmsg_out { lib::u64 iov_ptr, iov_cnt, ctl_ptr; };
 /* ---- fs 子系统内的类型 ---- */
 struct Path_res {
     char       full[fs::Max_path]{};   // 规范化后的绝对路径
-    bool       lookup  = false;  // 起点能力允许查找对象
     bool       write   = false;  // 起点能力允许写已有对象
     bool       create  = false;  // 起点能力允许创建名字
     bool       unlink  = false;  // 起点能力允许删除名字
@@ -179,8 +178,9 @@ struct Openat_where {                   // 从哪开始解析、拼出的绝对�
     lib::i64 err = 0;
 };
 
-struct Openat_perm {                    // 父目录上的三项授权
-    bool p_lookup = false, p_write = false, p_create = false;
+struct Openat_perm {
+    bool p_write = false;
+    bool p_create = false;
     lib::i64 err = 0;
 };
 
@@ -306,10 +306,10 @@ struct Exec_space {
 
 /* execve 第一阶段：建一张全新的用户地址空间，把镜像、用户栈、信号蹦床页都装进去。
  * 任何一步失败都自己回收半装的地址空间 —— 不回收就是每次失败的 execve 泄漏一整张空间。 */
-[[nodiscard]] inline lib::Optional<Exec_space> exec_build_space(lib::Span<const lib::u8> img) noexcept
+[[nodiscard]] inline lib::Result<Exec_space, lib::i64> exec_build_space(lib::Span<const lib::u8> img) noexcept
 {
     auto fresh = vm::create_user_address_space();
-    if (!fresh.has_value()) { return lib::Optional<Exec_space>{}; }
+    if (!fresh.has_value()) { return lib::unexpected<lib::i64>(-12); }
 
     const auto loaded = vm::load_elf(fresh.value(), img);
     if (!loaded.has_value()) {
@@ -320,7 +320,7 @@ struct Exec_space {
                      static_cast<unsigned long>(static_cast<unsigned>(loaded.error())),
                      static_cast<unsigned long>(vm::USER_STACK_BASE));
         proc::free_user_pages(fresh.value());
-        return lib::Optional<Exec_space>{};
+        return lib::unexpected<lib::i64>(loaded.error() == vm::Elf_err::No_frame ? -12 : -8);
     }
 
     const auto stop = vm::map_user_stack(fresh.value());
@@ -328,7 +328,7 @@ struct Exec_space {
         lib::kprintf("[m0] execve: 用户栈映射失败 err=%u\n",
                      static_cast<unsigned long>(static_cast<unsigned>(stop.error())));
         proc::free_user_pages(fresh.value());
-        return lib::Optional<Exec_space>{};
+        return lib::unexpected<lib::i64>(-12);
     }
 
     // 信号返回蹦床页：新地址空间必须重新映射它（旧空间上的那张映射随它一起被回收）。
@@ -340,12 +340,11 @@ struct Exec_space {
             lib::kprintf("[m0] execve: 蹦床页映射失败 err=%u\n",
                          static_cast<unsigned long>(static_cast<unsigned>(tr.error())));
             proc::free_user_pages(fresh.value());
-            return lib::Optional<Exec_space>{};
+            return lib::unexpected<lib::i64>(-12);
         }
     }
-    return lib::Optional<Exec_space>{ Exec_space{ fresh.value(), loaded.value().entry, stop.value(),
-                                                  loaded.value().phdr, loaded.value().phent,
-                                                  loaded.value().phnum } };
+    return Exec_space{fresh.value(), loaded.value().entry, stop.value(),
+                      loaded.value().phdr, loaded.value().phent, loaded.value().phnum};
 }
 
 /* execve 第二阶段：内核栈水位自检，然后切 satp 并回收旧地址空间。
@@ -392,6 +391,17 @@ struct Exec_space {
                                  bool* too_big, bool* too_many) noexcept;
 [[nodiscard]] inline bool deliver_signal(proc::Pid pid) noexcept;
 
+[[nodiscard]] inline bool exec_push_args(const Exec_space& built, const Arg_list& args,
+                                         const Arg_list& envs, arch::Trap_frame& frame) noexcept
+{
+    vm::Auxv_inputs aux{};
+    aux.phdr  = built.phdr;
+    aux.phent = built.phent;
+    aux.phnum = built.phnum;
+    aux.entry = built.entry;
+    return push_arg_block(built.stack_top, args, envs, aux, frame);
+}
+
 [[nodiscard]] inline bool exec_into(lib::Span<const lib::u8> img, arch::Trap_frame& f,
                              const Arg_list& args, const Arg_list& envs) noexcept
 {
@@ -413,19 +423,7 @@ struct Exec_space {
     for (lib::u64 i = 0; i < 32; ++i) { f.f[i] = 0; }
     f.fcsr = 0;
 
-    // auxv 的来源就是这一次 `load_elf` 的结果（`AT_PHDR`/`PHNUM`/`PHENT`/`ENTRY`
-    // 都由装载器给出）；`AT_RANDOM` 与 `AT_EXECFN` 由 `push_arg_block` 补。
-    vm::Auxv_inputs aux_in{};
-    aux_in.phdr  = built.value().phdr;
-    aux_in.phent = built.value().phent;
-    aux_in.phnum = built.value().phnum;
-    aux_in.entry = built.value().entry;
-
-    // 真的摆 argv/envp + auxv —— 旧实现这里写死 `argc = 0`，于是 exec 出来的程序
-    // 一个参数都收不到（`argv[0]` 乱码那条门禁就是靠这一步才成立的）。
-    if (!push_arg_block(built.value().stack_top, args, envs, aux_in, f)) { return false; }
-
-    return true;
+    return exec_push_args(built.value(), args, envs, f);
 }
 
 /* 参数块"字符串区"的结果：放完字符串之后的栈指针 + 两个指针数组。 */
@@ -793,13 +791,15 @@ lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexc
 
 
 /* ---- proc ---- */
+struct Spawn_stdio { lib::u64 input; lib::u64 output; lib::u64 diagnostic; };
+[[nodiscard]] lib::i64 do_spawn_fds(lib::u64 image_fd, Spawn_stdio stdio, const Arg_list& args,
+                                     const Arg_list& envs) noexcept;
 [[nodiscard]] lib::i64 do_clone(lib::u64 sepc) noexcept;
 [[nodiscard]] lib::Optional<proc::Snapshot> clone_snapshot(proc::Pid me) noexcept;
 [[nodiscard]] lib::Result<vm::Address_space, vm::Map_err> clone_copy_pages(const proc::Snapshot& s0) noexcept;
 [[nodiscard]] lib::Optional<vm::Phys_addr> clone_trap_stack() noexcept;
 void clone_copy_frame(const proc::Snapshot& s0, lib::u64 frame_va, lib::u64 sepc) noexcept;
 void clone_inherit(proc::Pid me, proc::Pid cpid) noexcept;
-[[nodiscard]] bool clone_schedule(proc::Pid cpid) noexcept;
 void clone_fd_table(proc::Pid me, proc::Pid cpid) noexcept;
 [[nodiscard]] lib::i64 do_wait4(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
 Wait4_opts wait4_parse_opts(lib::u64 a0, lib::u64 a2) noexcept;

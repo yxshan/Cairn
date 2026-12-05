@@ -49,13 +49,13 @@ inline constexpr lib::u64 Sig_ign = 1;
 // 的差别（同一条理由见 S3.7.3 末尾的注释，参见之）。
 
 struct Process_obj {
-    enum class R : lib::u16 { Signal = 1, Wait = 2 };
+    enum class R : lib::u16 { Signal = 1, Wait = 2, Spawn = 4 };
 
     struct Spec {
         lib::u16 mask = 0;   // F14
     };
 
-    static constexpr Spec full() noexcept { return Spec{ 0x3 }; }
+    static constexpr Spec full() noexcept { return Spec{ 0x7 }; }
     static constexpr Spec only(R r) noexcept { return Spec{ static_cast<lib::u16>(r) }; }
     static constexpr Spec intersect(Spec a, Spec b) noexcept
     {

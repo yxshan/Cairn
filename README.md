@@ -20,15 +20,15 @@ running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 <!-- doc-numbers:begin -->
 <!-- 本块由 tools/doc_numbers.py --write 生成，--check 校验；不要手改。 -->
 - 判据（`user/b3.cpp` 的 `report(` 次数）：**256**
-- `Makefile` 的 `grep -q` 条数：**113**
-- 其中读 `build/run.log` 的行数：**112**
-- `gate-audit` 的门禁模式数（去重后）：**110**
-- `src/` 行数：**15948**
-- `include/` 行数：**5192**
-- `src/` + `include/` 行数（这是「源码」的默认口径）：**21140**
-- 再加 `user/`：**26789**
+- `Makefile` 的 `grep -q` 条数：**114**
+- 其中读 `build/run.log` 的行数：**113**
+- `gate-audit` 的门禁模式数（去重后）：**111**
+- `src/` 行数：**16064**
+- `include/` 行数：**5193**
+- `src/` + `include/` 行数（这是「源码」的默认口径）：**21257**
+- 再加 `user/`：**27145**
 - `test/` + `verify/` 行数：**9836**
-- 全部 `.cpp/.hpp/.h/.S` 行数：**37306**
+- 全部 `.cpp/.hpp/.h/.S` 行数：**37662**
 - F11 基线行数：**32**
 - F4 基线行数：**49**
 - 基线数据行数（不含注释头）：**81**

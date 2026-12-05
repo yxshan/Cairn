@@ -1,0 +1,18 @@
+b3: fstatat: 缺 Lookup = -EACCES(-13) = 18446744073709551614  FAIL
+b3: lookupw: 缺 Lookup 时 mkdirat = -EACCES(-13) = 18446744073709551614  FAIL
+b3: lookupw: 缺 Lookup 时 unlinkat = -EACCES(-13) = 18446744073709551614  FAIL
+n6: OK parent prepares regular files
+n6: OK invalid grant is EBADF
+n6: OK grant cannot amplify file rights
+n6: OK invalid stdio pointer is EFAULT
+n6: OK non-ELF file is ENOEXEC
+n6: OK image requires Execute
+n6: OK rejections leave no child
+n6: FAIL restricted child has only declared authority and passes argument ABI
+n6: FAIL parent and child share the input OFD offset
+n6: OK unmodified BusyBox cat consumes only stdio
+n6: FAIL both children share the output OFD offset
+n6: FAIL both launches produce the expected output bytes
+n6: DONE checks=12 fails=4
+n6: child status=1
+PANIC: restricted launch selftest failed

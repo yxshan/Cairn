@@ -200,7 +200,9 @@ Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64
     auto* par = at(parent);
     if (par == nullptr || chi == nullptr) { abandon(child); return No_pid; }
 
-    const auto c = par->caps.create<Process_obj, lib::GAll, Process_obj::full()>(child);
+    constexpr Process_obj::Spec child_control{ Process_obj::only(Process_obj::R::Signal).mask
+                                               | Process_obj::only(Process_obj::R::Wait).mask };
+    const auto c = par->caps.create<Process_obj, lib::GAll, child_control>(child);
     if (!c.has_value()) {
         /*  铸不出来就不能留下这个子进程：没有这份能力，父进程既等不了它也终止不了它
          *  —— 那种孩子会一直占着进程表项与地址空间，而调用方还以为 fork 成功了。

@@ -151,18 +151,15 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
 [[nodiscard]] Openat_perm openat_perm_of(proc::Pid me, const Openat_where& w) noexcept
 {
     Openat_perm p;
+    auto& sp = proc::space_of(me);
+    const auto may_on = [&sp, &w](fs::Dir_obj::R right) {
+        return sp.usable_raw(w.dir_cap, cap::Kind::Dir, static_cast<lib::u16>(right), 0);
+    };
+    if (!may_on(fs::Dir_obj::R::Lookup)) { p.err = -13; return p; }
     const auto parent = fs::lookup_parent(w.full);
     if (!parent.has_value()) { p.err = fs_errno(parent.error()); return p; }
-
-    auto& sp = proc::space_of(me);
-    const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
-        return sp.usable_raw(c, cap::Kind::Dir, static_cast<lib::u16>(r), 0);
-    };
-    /* 同 resolve_path：权威来自起点能力，不按路径深浅清零（参见 ADR-0027）。
-     * 上界仍是调用者持有的那份 —— 它没有 Write/Create 时下面照样判否。 */
-    p.p_lookup   = may_on(w.dir_cap, fs::Dir_obj::R::Lookup);
-    p.p_write    = may_on(w.dir_cap, fs::Dir_obj::R::Write);
-    p.p_create   = may_on(w.dir_cap, fs::Dir_obj::R::Create);
+    p.p_write  = may_on(fs::Dir_obj::R::Write);
+    p.p_create = may_on(fs::Dir_obj::R::Create);
     return p;
 }
 
@@ -213,7 +210,6 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
                                               const fs::Node& node) noexcept
 {
     if (req.want_creat && req.want_excl) { return -17; }
-    if (!p.p_lookup) { return -13; }
     if (node.kind == fs::Node_kind::Directory) {
         return openat_existing_dir(me, w, req, node.id);
     }
@@ -310,7 +306,6 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
      *  既不认 dirfd 也不查能力（参见 ADR-0027）。 */
     Path_res pr{};
     if (!resolve_path(me, dirfd, rel, pr)) { return pr.err; }
-    if (!pr.lookup) { return -13; }                                         // -EACCES
 
     lib::u8 st[128]{};
     const auto filled = fstatat_fill(st, pr.full);
@@ -477,7 +472,7 @@ Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* 
     Path_res pr{};
     if (!resolve_path(me, dirfd, rel, pr)) { r.err = pr.err; return r; }
     /*  改的是既有对象的元数据：要父目录的 `Lookup`（找得到它）与 `Write`（改得动它）。 */
-    if (!pr.lookup || !pr.write) { r.err = -13; return r; }                // -EACCES
+    if (!pr.write) { r.err = -13; return r; }                // -EACCES
     const auto node = fs::lookup(pr.full);
     if (!node.has_value()) { r.err = fs_errno(node.error()); return r; }
     if (node.value().kind == fs::Node_kind::Other) { r.err = -2; return r; }
