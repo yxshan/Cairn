@@ -129,6 +129,9 @@ enum class Fs_err : lib::u8 {
     Is_dir,          // 目标是一个目录，不能当文件写
     Read_only,
     Unmounted_volume,
+    Device_error,
+    Unsupported,
+    Invalid_name,
     Sync_unsupported,   // 卷没有可用的持久同步后端
     Not_directory,
     Not_empty,
@@ -152,6 +155,8 @@ struct Node {
 [[nodiscard]] lib::Result<Node, Fs_err> lookup_parent(const char* path) noexcept;
 [[nodiscard]] lib::Result<lib::u64, Fs_err>
 create(const char* path, Node_kind kind, lib::u32 mode, lib::u32 now) noexcept;
+/** @brief 回滚尚未发布句柄的新建文件，由同一次 open 的失败路径调用。 */
+void cancel_create(const char* path, lib::u64 id) noexcept;
 [[nodiscard]] lib::Result<lib::Unit, Fs_err> remove(const char* path, Node_kind kind) noexcept;
 [[nodiscard]] lib::Result<lib::Unit, Fs_err> rename(const char* from, const char* to) noexcept;
 [[nodiscard]] lib::Result<lib::usize, Fs_err>
@@ -177,6 +182,8 @@ write_at(lib::u64 entry, lib::u64 off, const void* src, lib::usize n) noexcept;
  *       而不是留在上一次的旧镜像上。
  */
 void mount(lib::Span<const lib::u8> archive) noexcept;
+/** @brief 受信引导挂载独占数据设备。成功返回 nullptr，失败返回静态诊断文本。 */
+[[nodiscard]] const char* mount_data() noexcept;
 [[nodiscard]] bool    mounted() noexcept;          // 是否已有一个解析成功的归档
 [[nodiscard]] lib::usize entry_count() noexcept;   // 归档顶层条目数（诊断用）
 

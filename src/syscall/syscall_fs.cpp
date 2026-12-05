@@ -37,6 +37,8 @@ constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
         case Fs_err::Read_only: return -30;         // EROFS
         case Fs_err::Name_too_long: return -36;     // ENAMETOOLONG
         case Fs_err::Not_empty: return -39;         // ENOTEMPTY
+        case Fs_err::Invalid_name: return -22;      // EINVAL
+        case Fs_err::Unsupported:
         case Fs_err::Sync_unsupported: return -95;  // EOPNOTSUPP
         default: return -5;                        // EIO
     }
@@ -250,7 +252,7 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
     if (!made.has_value()) { return fs_errno(made.error()); }
     const auto fd = install_file_fd(me, req, made.value(), 0);
     if (fd == 0) {
-        (void)fs::remove(w.full, fs::Node_kind::File);
+        fs::cancel_create(w.full, made.value());
         return -24;
     }
     return static_cast<lib::i64>(fd);

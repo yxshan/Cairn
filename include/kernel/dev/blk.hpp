@@ -108,6 +108,7 @@ struct Blk_req {
 /* 探测 8 个 virtio-mmio 槽位、初始化第一个块设备。 */
 [[nodiscard]] bool init() noexcept;
 [[nodiscard]] bool present() noexcept;
+[[nodiscard]] bool flush_supported() noexcept;
 [[nodiscard]] lib::u64 capacity_sectors() noexcept;
 [[nodiscard]] lib::u64 probe_count() noexcept;      // 探测时见过几个 virtio-mmio 槽位
 

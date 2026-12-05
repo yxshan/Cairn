@@ -42,6 +42,7 @@ RAM_MB   := 512
 ARCHIVE_MTIME ?= 1600000000
 
 N3_SERIAL ?= 0
+DATA_BOOT ?= 0
 BUILD    := build
 
 CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
@@ -50,7 +51,7 @@ CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
             -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 \
             -Iinclude -O2 -g -ffunction-sections -fdata-sections \
             -DCAIRN_RAM_MB=$(RAM_MB) -DCAIRN_N3_SERIAL=$(N3_SERIAL) \
-            -DCAIRN_ARCHIVE_MTIME=$(ARCHIVE_MTIME) \
+            -DCAIRN_ARCHIVE_MTIME=$(ARCHIVE_MTIME) -DCAIRN_DATA_BOOT=$(DATA_BOOT) \
 	            -MMD -MP
 
 ASFLAGS  := $(ARCHFLAGS) -Iinclude -DCAIRN_RAM_MB=$(RAM_MB) \
@@ -103,7 +104,7 @@ CORES    := $(shell find src -name 'core_*.cpp' | sort)
 # 少了这一步，改头文件不会触发重编译，症状是"改了看不到效果"，
 # 或者更糟：链接到旧的函数签名（M0-17 实测踩到）。这也是前面几次
 # "陈旧二进制导致追不存在的 bug"的根因之一。
-DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d $(BUILD)/user_n1.d $(BUILD)/user_n2.d $(BUILD)/user_n3_serial.d $(BUILD)/user_n3_shell.d $(BUILD)/user_n3_job.d $(BUILD)/user_n4.d
+DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d $(BUILD)/user_n1.d $(BUILD)/user_n2.d $(BUILD)/user_n3_serial.d $(BUILD)/user_n3_shell.d $(BUILD)/user_n3_job.d $(BUILD)/user_n4.d $(BUILD)/user_n52.d
 -include $(DEPS)
 
 QEMU     := qemu-system-riscv64
@@ -142,12 +143,12 @@ $(BUILD)/%.cpp.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/.n3-serial-$(N3_SERIAL):
+$(BUILD)/.n3-serial-$(N3_SERIAL)-data-$(DATA_BOOT):
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/.n3-serial-*
 	@touch $@
 
-$(BUILD)/syscall/boot_seq.cpp.o: $(BUILD)/.n3-serial-$(N3_SERIAL)
+$(BUILD)/syscall/boot_seq.cpp.o: $(BUILD)/.n3-serial-$(N3_SERIAL)-data-$(DATA_BOOT)
 
 $(BUILD)/%.S.o: src/%.S
 	@mkdir -p $(dir $@)
@@ -161,7 +162,7 @@ $(ELF): $(OBJS) linker.ld
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
 # 用户程序走同一条流水线：先编译，再用 riscv64-elf-ld 链接，最后内嵌进内核镜像。
 # `chain` 是"同一进程连续 execve 两次"的最小载体（参见 t6 的 trap 栈越界判据）。
-USER_PROGS := memtest init echo ls chain fp b3 fault cloexec n1 n2 n3_serial n3_shell n3_job n4
+USER_PROGS := memtest init echo ls chain fp b3 fault cloexec n1 n2 n3_serial n3_shell n3_job n4 n52
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
 	$(LD) -T user/user.ld -nostdlib --no-relax -o $@ 	  $(BUILD)/user_$*.o $(BUILD)/user_rt.o
@@ -199,6 +200,7 @@ INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf
                    /bin/fault=$(BUILD)/user_fault.elf /bin/cloexec=$(BUILD)/user_cloexec.elf \
                    /bin/n3-serial=$(BUILD)/user_n3_serial.elf /bin/n3-shell=$(BUILD)/user_n3_shell.elf \
                    /bin/n3-job=$(BUILD)/user_n3_job.elf /bin/n4=$(BUILD)/user_n4.elf \
+                   /bin/n52=$(BUILD)/user_n52.elf \
                    /bin/n2=$(BUILD)/user_n2.elf /bin/n1=$(BUILD)/user_n1.elf /bin/busybox=user/busybox@755 \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt
 
@@ -287,11 +289,13 @@ test-l1:
 	@$(BUILD)/ofd_test
 
 ## L2 端到端：QEMU 启动 + 串口匹配
-test-l2: $(BIN) $(DISK)
-	@test "$(N3_SERIAL)" = "0" || { echo "make test needs N3_SERIAL=0"; exit 1; }
+test-l2: $(BIN)
+	@test "$(N3_SERIAL)" = "0" && test "$(DATA_BOOT)" = "0" || { echo "make test needs the selftest boot profile"; exit 1; }
 	@echo "=== L2（QEMU 端到端）==="
-	@rm -f $(DISK) && $(MAKE) --no-print-directory $(DISK) >/dev/null
-	@$(QEMU) $(QEMUFLAGS) > $(BUILD)/run.log 2>&1 & \
+	@disk=$$(mktemp "$(BUILD)/test-disk.XXXXXX") || exit 1; \
+	trap 'rm -f "$$disk"' EXIT; \
+	dd if=/dev/zero of="$$disk" bs=512 count=2048 2>/dev/null || exit 1; \
+	$(QEMU) $(subst file=$(DISK),file="$$disk",$(QEMUFLAGS)) > $(BUILD)/run.log 2>&1 & \
 	pid=$$!; sleep $(RUNSECS); kill $$pid 2>/dev/null || true; wait $$pid 2>/dev/null || true; \
 	ok=1; \
 	for want in 'V0 reached' 'higher-half OK' 'pte asm<->cpp agreement OK' 'vm core OK' 'lib core OK' 'phys frames OK' 'cap table OK' 'sstc OK' 'direct map OK' 'vm map OK' 'timer OK' 'sched OK' 'chan OK' 'blk OK' 'fs OK' 'user OK' 'proc OK'; do \
@@ -515,7 +519,7 @@ test-l2: $(BIN) $(DISK)
 	  || { echo "  ✗ t22: 出现了 MISS/BAD 行（上面某条判据没成立）"; ok=0; }; \
 	  echo "=== 持久化（V12 的 L3 判据：**重启后数据仍在**）==="; \
 	  grep -q '超块无效' $(BUILD)/run.log || { echo "  ✗ 第 1 趟本应是全新磁盘"; ok=0; }; \
-	  $(QEMU) $(QEMUFLAGS) > $(BUILD)/run2.log 2>&1 & \
+	  $(QEMU) $(subst file=$(DISK),file="$$disk",$(QEMUFLAGS)) > $(BUILD)/run2.log 2>&1 & \
 	  p2=$$!; sleep $(RUNSECS); kill $$p2 2>/dev/null || true; wait $$p2 2>/dev/null || true; \
 	  grep -q '这是第 1 次开机' $(BUILD)/run2.log \
 	    || { echo "  ✗ 第 2 趟没读到第 1 趟写下的计数器"; ok=0; }; \

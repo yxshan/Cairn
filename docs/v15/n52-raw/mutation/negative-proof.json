@@ -1,0 +1,17 @@
+{
+  "command": [
+    "python3",
+    "verify/v15/data_volume.py",
+    "mutation"
+  ],
+  "cwd": "/tmp/cairn-n52-mutation-aax6ncv2",
+  "runner_exit_code": 1,
+  "source": "mutation",
+  "kernel_sha256": "87ccac168f96d63b9276629bae0871c9f382b9d82e495a3035259a3b4b9a82e8",
+  "mutation": {
+    "file": "src/fs/data.cpp",
+    "match": "v.next = v.saved;",
+    "replacement": "v.next = v.work;",
+    "sha256": "c1b5f2611e08c85c07da2651406709dbe60c10dade93336cac864e6a172e97fc"
+  }
+}

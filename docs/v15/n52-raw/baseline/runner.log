@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "/private/tmp/cairn-n52-baseline-to9n9pb2/verify/v15/data_volume.py", line 149, in <module>
+    main()
+    ~~~~^^
+  File "/private/tmp/cairn-n52-baseline-to9n9pb2/verify/v15/data_volume.py", line 140, in main
+    results = exercise(raw, Path(temporary))
+  File "/private/tmp/cairn-n52-baseline-to9n9pb2/verify/v15/data_volume.py", line 91, in exercise
+    results = {"write": boot(raw, image, "write", "prepare", mounted),
+                        ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/cairn-n52-baseline-to9n9pb2/verify/v15/data_volume.py", line 42, in boot
+    tty.expect(marker)
+    ~~~~~~~~~~^^^^^^^^
+  File "/private/tmp/cairn-n52-baseline-to9n9pb2/verify/v15/interactive.py", line 39, in expect
+    raise AssertionError(f"missing {marker!r} from byte {self.offset}")
+AssertionError: missing b'[data] mounted /data' from byte 0

@@ -79,6 +79,16 @@ using lib::usize;
 // 内核侧装载超块、打印启动计数、加一写回并检查刷新。
 // 跨重启的判据由 Makefile 的两趟 QEMU 运行完成（同一块磁盘镜像）——
 // 单次运行证明不了持久化。
+static bool empty_test_header() noexcept
+{
+    lib::u8 bytes[dev::Sector_size]{};
+    if (!dev::read_sector(dev::Super_lba, bytes).has_value()) { return false; }
+    for (const auto byte : bytes) {
+        if (byte != 0) { return false; }
+    }
+    return true;
+}
+
 [[nodiscard]] bool verify_blk() noexcept
 {
     if (!dev::init()) {
@@ -91,6 +101,7 @@ using lib::usize;
                  static_cast<unsigned long>(dev::capacity_sectors()),
                  static_cast<unsigned long>(dev::capacity_sectors() / 2));
 
+    if (dev::capacity_sectors() != 2048) { return false; }
     dev::Superblock sb{};
     const auto loaded = dev::load_super();
     if (loaded.has_value()) {
@@ -98,6 +109,7 @@ using lib::usize;
         lib::kprintf("[m0] blk: 超块有效，**这是第 %u 次开机**\n",
                      static_cast<unsigned long>(sb.boot_count));
     } else {
+        if (!empty_test_header()) { return false; }
         sb.magic = dev::Super_magic;
         sb.version = dev::Super_version;
         sb.boot_count = 0;

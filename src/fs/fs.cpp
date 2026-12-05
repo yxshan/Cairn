@@ -1,5 +1,6 @@
 #include <kernel/arch/layout.hpp>
 #include "internal.hpp"
+#include "data.hpp"
 
 /**
  * @brief 文件系统的副作用外壳：装载 CPIO 归档、按路径查找条目、读字节、列目录。
@@ -84,6 +85,11 @@ Fs_result<u64> open(const char* path) noexcept
 // 之所以要先问覆盖层：编号空间是共享的，同一个 u64 在两层的解释不同。
 lib::Result<u64, Fs_err> size_of(u64 entry) noexcept
 {
+    if (data::owns(entry)) {
+        const auto* obj = data::object(entry);
+        if (obj == nullptr) { return lib::unexpected(Fs_err::No_entry); }
+        return static_cast<u64>(obj->record.size);
+    }
     if (overlay_is(entry)) {
         Overlay_info info{};
         if (!overlay_info(entry, &info)) {
@@ -101,6 +107,10 @@ lib::Result<u64, Fs_err> size_of(u64 entry) noexcept
 // 只有覆盖层条目才有真正的修改时间。
 lib::u32 mtime_of(u64 entry) noexcept
 {
+    if (data::owns(entry)) {
+        const auto* obj = data::object(entry);
+        return obj == nullptr ? 0 : obj->record.mtime;
+    }
     if (overlay_is(entry)) {
         Overlay_info info{};
         if (!overlay_info(entry, &info)) { return 0; }
@@ -113,6 +123,12 @@ lib::u32 mtime_of(u64 entry) noexcept
 
 lib::Result<lib::u32, Fs_err> mode_of(u64 entry) noexcept
 {
+    if (data::owns(entry)) {
+        const auto* obj = data::object(entry);
+        if (obj == nullptr) { return lib::unexpected(Fs_err::No_entry); }
+        const lib::u32 type = obj->record.kind == data::Directory ? 0040000u : 0100000u;
+        return type | obj->record.mode;
+    }
     if (overlay_is(entry)) {
         Overlay_info info{};
         if (!overlay_info(entry, &info)) {
@@ -127,6 +143,12 @@ lib::Result<lib::u32, Fs_err> mode_of(u64 entry) noexcept
 
 lib::Result<lib::Span<const lib::u8>, Fs_err> entry_span(u64 entry) noexcept
 {
+    if (data::owns(entry)) {
+        const auto* obj = data::object(entry);
+        if (obj == nullptr) { return lib::unexpected(Fs_err::No_entry); }
+        if (obj->record.kind != data::File) { return lib::unexpected(Fs_err::Is_dir); }
+        return lib::Span<const lib::u8>{obj->bytes, obj->record.size};
+    }
     if (overlay_is(entry)) {
         const auto s = overlay_span(entry);
         // 覆盖层用空 span 表示「没有这个条目」：这里必须翻译成错误，不能把空当合法内容。
@@ -149,6 +171,14 @@ lib::Result<lib::Span<const lib::u8>, Fs_err> entry_span(u64 entry) noexcept
 lib::Result<lib::usize, Fs_err> read_at(u64 entry, u64 off, void* dst, lib::usize n) noexcept
 {
     if (overlay_is(entry)) { return overlay_read_at(entry, off, dst, n); }
+    if (data::owns(entry)) {
+        const auto span = entry_span(entry);
+        if (!span.has_value()) { return lib::unexpected(span.error()); }
+        if (off >= span.value().size()) { return lib::usize{0}; }
+        if (n > span.value().size() - off) { n = span.value().size() - off; }
+        for (lib::usize i = 0; i < n; ++i) { static_cast<lib::u8*>(dst)[i] = span.value()[off+i]; }
+        return n;
+    }
 
     const auto e = parse_cpio_entry(g_img, entry);
     if (!e.has_value()) { return lib::Result<lib::usize, Fs_err>{ lib::unexpected(e.error()) }; }
@@ -306,7 +336,7 @@ namespace {
 Fs_result<Node> lookup(const char* path) noexcept
 {
     if (!g_mounted) { return lib::unexpected(Fs_err::Not_mounted); }
-    if (is_data_path(path)) { return lib::unexpected(Fs_err::Unmounted_volume); }
+    if (is_data_path(path)) { return data::lookup(path); }
     if (norm_len(path) == 1 && path[0] == '/') { return Node{0, Node_kind::Directory, false}; }
 
     const auto ram = overlay_open(path);
@@ -336,9 +366,19 @@ Fs_result<u64> create(const char* path, Node_kind kind, lib::u32 mode, lib::u32 
     const auto parent = lookup_parent(path);
     if (!parent.has_value()) { return lib::unexpected(parent.error()); }
     if (parent.value().read_only) { return lib::unexpected(Fs_err::Read_only); }
+    if (data::owns(parent.value().id)) {
+        if (kind != Node_kind::File) { return lib::unexpected(Fs_err::Unsupported); }
+        return data::create(path, mode, now);
+    }
     if (kind == Node_kind::Directory) { return overlay_mkdir(path, mode, now); }
     if (kind == Node_kind::File) { return overlay_create(path, mode, now); }
     return lib::unexpected(Fs_err::Not_a_file);
+}
+
+void cancel_create(const char* path, u64 id) noexcept
+{
+    if (data::owns(id)) { data::cancel_create(id); }
+    else { (void)remove(path, Node_kind::File); }
 }
 
 Fs_result<lib::Unit> remove(const char* path, Node_kind kind) noexcept
@@ -348,16 +388,23 @@ Fs_result<lib::Unit> remove(const char* path, Node_kind kind) noexcept
     const bool dir = node.value().kind == Node_kind::Directory;
     if (kind == Node_kind::Directory && !dir) { return lib::unexpected(Fs_err::Not_directory); }
     if (kind != Node_kind::Directory && dir) { return lib::unexpected(Fs_err::Is_dir); }
-    if (dir && node.value().id == 0) { return lib::unexpected(Fs_err::Busy); }
+    if (dir && (node.value().id == 0 || node.value().id == data::Root)) {
+        return lib::unexpected(Fs_err::Busy);
+    }
+    if (data::owns(node.value().id)) { return lib::unexpected(Fs_err::Unsupported); }
     if (node.value().read_only) { return lib::unexpected(Fs_err::Read_only); }
     return overlay_unlink(path);
 }
 
 Fs_result<lib::Unit> rename(const char* from, const char* to) noexcept
 {
-    if (is_data_path(from) || is_data_path(to)) {
+    const bool from_data = is_data_path(from);
+    const bool to_data = is_data_path(to);
+    if ((from_data || to_data) && !data::mounted()) {
         return lib::unexpected(Fs_err::Unmounted_volume);
     }
+    if (from_data != to_data) { return lib::unexpected(Fs_err::Cross_directory); }
+    if (from_data) { return lib::unexpected(Fs_err::Unsupported); }
     const auto parent = lookup_parent(to);
     if (!parent.has_value()) { return lib::unexpected(parent.error()); }
     const auto len = parent_length(from);
@@ -382,24 +429,28 @@ Fs_result<lib::Unit> rename(const char* from, const char* to) noexcept
 
 Fs_result<lib::usize> write_at(u64 entry, u64 off, const void* src, lib::usize n) noexcept
 {
+    if (data::owns(entry)) { return data::write(entry, off, src, n); }
     if (!overlay_is(entry)) { return lib::unexpected(Fs_err::Read_only); }
     return overlay_write(entry, off, src, n);
 }
 
 Fs_result<lib::Unit> truncate(u64 entry) noexcept
 {
+    if (data::owns(entry)) { return data::truncate(entry); }
     if (!overlay_is(entry)) { return lib::unexpected(Fs_err::Read_only); }
     return overlay_truncate(entry);
 }
 
 Fs_result<lib::Unit> set_mtime(u64 entry, lib::u32 now) noexcept
 {
+    if (data::owns(entry)) { return data::set_mtime(entry, now); }
     if (!overlay_is(entry)) { return lib::unexpected(Fs_err::Read_only); }
     return overlay_set_mtime(entry, now);
 }
 
 Fs_result<lib::Unit> sync(u64 id, Node_kind kind) noexcept
 {
+    if (data::owns(id)) { return data::sync(id, kind); }
     if (kind == Node_kind::Directory) {
         char path[Max_path]{};
         if (!dir_path(id, path, sizeof(path))) { return lib::unexpected(Fs_err::No_entry); }
@@ -415,6 +466,7 @@ Fs_result<lib::Unit> sync(u64 id, Node_kind kind) noexcept
 
 Dir_item dir_item(const char* dir, lib::u64 n) noexcept
 {
+    if (is_data_path(dir)) { return data::dir_item(dir, n); }
     Dir_item out{};
     if (!g_mounted) { return out; }
 
@@ -460,13 +512,11 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
         if (dup) { continue; }
 
         if (seen == n) {
-            // 名字拷贝留出一格给 NUL：k + 1 < sizeof(out.name) 是这个意思。
             for (lib::usize k = 0; k < clen && k + 1 < sizeof(out.name); ++k) {
                 out.name[k] = buf[skip + k];
             }
             out.name[clen < sizeof(out.name) ? clen : sizeof(out.name) - 1] = 0;
             out.size = size_of(i).has_value() ? size_of(i).value() : 0;
-            /* 是目录当且仅当它下面还有一层 */
             out.is_dir = (e < nlen && buf[e] == '/');
             out.valid  = true;
             return out;
@@ -474,8 +524,6 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
         ++seen;
     }
 
-    //  归档扫完之后剩下的编号继续分配给覆盖层条目：运行时新建的文件因此也能被
-    // ls 看到。目录视图与查找视图的口径必须一致，否则「能打开但列不出来」。
     char oname[Cpio_max_name]{};
     const lib::u64 ov_n = overlay_total();
     for (lib::u64 k = 0; k < ov_n; ++k) {
@@ -508,6 +556,9 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
         }
         ++seen;
     }
+    if (dlen == 1 && dir[0] == '/' && seen == n && data::mounted()) {
+        return Dir_item{"data", 0, true, true};
+    }
     return out;
 }
 
@@ -517,6 +568,7 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
     // cap < 2 时连根目录的 "/" 加 NUL 都放不下。
     if (!g_mounted || cap < 2) { return false; }
     if (id == 0) { out[0] = '/'; out[1] = 0; return true; }   // 根
+    if (data::owns(id)) { return data::dir_path(id, out, cap); }
     if (overlay_is(id)) { return overlay_dir_path(id, out, cap); }
 
     lib::u64 seen = 1;

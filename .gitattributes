@@ -5,3 +5,5 @@ docs/v15/n3-raw/**/*.log -text -whitespace
 docs/v15/n32-raw/**/*.log -text -whitespace
 docs/v15/n33-raw/**/*.log -text -whitespace
 docs/v15/n4-raw/**/*.log -text -whitespace
+
+docs/v15/n52-raw/**/*.log -text -whitespace

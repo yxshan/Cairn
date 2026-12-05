@@ -229,9 +229,23 @@ static void run_selftests_io_proc() noexcept
     arch::halt();
 }
 
+[[maybe_unused]] static void mount_interactive_data() noexcept
+{
+    if (!dev::init()) {
+        lib::puts("[data] mount rejected: missing or multiple block devices\n");
+        return;
+    }
+    if (const char* reason = fs::mount_data(); reason != nullptr) {
+        lib::kprintf("[data] mount rejected: %s\n", reason);
+        return;
+    }
+    lib::puts("[data] mounted /data\n");
+}
+
 [[maybe_unused]] static void run_interactive_shell() noexcept
 {
     if (!verify_fs()) { lib::panic("shell could not mount initramfs"); }
+    if constexpr (CAIRN_DATA_BOOT == 1) { mount_interactive_data(); }
     if (!arch::register_interrupt_resume_hook(&on_user_resume)) { lib::panic("user interrupt return hook busy"); }
     dev::console_set_input(dev::Console_input::Terminal);
     sched::set_preempt(true);
@@ -243,6 +257,8 @@ static void run_selftests_io_proc() noexcept
     (void)arch::sbi_call(arch::Sbi_eid_srst, 0, 0, 0);
     arch::halt();
 }
+
+static_assert(CAIRN_DATA_BOOT == 0 || (CAIRN_DATA_BOOT == 1 && CAIRN_N3_SERIAL == 2));
 
 extern "C" void kernel_main() noexcept
 {

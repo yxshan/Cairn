@@ -1,0 +1,15 @@
+PASS: write
+Traceback (most recent call last):
+  File "/private/tmp/cairn-n52-mutation-aax6ncv2/verify/v15/data_volume.py", line 149, in <module>
+    main()
+    ~~~~^^
+  File "/private/tmp/cairn-n52-mutation-aax6ncv2/verify/v15/data_volume.py", line 140, in main
+    results = exercise(raw, Path(temporary))
+  File "/private/tmp/cairn-n52-mutation-aax6ncv2/verify/v15/data_volume.py", line 92, in exercise
+    "restart": boot(raw, image, "restart", "read", mounted)}
+               ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/cairn-n52-mutation-aax6ncv2/verify/v15/data_volume.py", line 45, in boot
+    observed = tty.expect(b"\r\nn52: OK\r\n")
+  File "/private/tmp/cairn-n52-mutation-aax6ncv2/verify/v15/interactive.py", line 39, in expect
+    raise AssertionError(f"missing {marker!r} from byte {self.offset}")
+AssertionError: missing b'\r\nn52: OK\r\n' from byte 4913

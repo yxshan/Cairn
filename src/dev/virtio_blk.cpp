@@ -213,74 +213,76 @@ void set_desc(u64 index, u64 offset, u32 len, u16 flags, u16 next) noexcept
     return true;
 }
 
+u64 unique_device() noexcept
+{
+    u64 selected = 0;
+    for (u64 i = 0; i < Slot_count; ++i) {
+        const auto base = vm::mmio_kva(Slot_pa0 + i * Slot_stride);
+        if (arch::mmio_read32(base + R_magic) != Magic_value) { continue; }
+        ++blk_state().probes;
+        if (arch::mmio_read32(base + R_version) != 2) { continue; }
+        if (arch::mmio_read32(base + R_device_id) != Dev_id_block) { continue; }
+        if (selected != 0) { return 0; }
+        selected = base;
+    }
+    return selected;
+}
+
 } // namespace
 
 bool init() noexcept
 {
-    // 只建立一次 DMA 队列。超时停用的队列保留至重启。
     if (g_dma_pa != 0) { return g_ready; }
-    // 逐个槽位探测：QEMU 把设备放在哪个槽位是不确定的，只能靠魔数找。
-    for (u64 i = 0; i < Slot_count; ++i) {
-        const u64 pa   = Slot_pa0 + i * Slot_stride;
-        const u64 base = vm::mmio_kva(pa);
+    g_base = unique_device();
+    if (g_base == 0) { return false; }
 
-        if (arch::mmio_read32(base + R_magic) != Magic_value) { continue; }   // 不是 virtio-mmio
-        ++blk_state().probes;
-        //  必须是 modern（version 2）：这里的寄存器偏移是 1.0 规范的。
-        // legacy（version 1）的布局完全不同，撞上它会静默读错寄存器。
-        if (arch::mmio_read32(base + R_version) != 2) { continue; }
-        if (arch::mmio_read32(base + R_device_id) != Dev_id_block) { continue; }
+    //  ---- 状态序列（规范 3.1）：只能按 reset 到 ack 到 driver 的顺序推进，
+    // 跳步会被设备忽略，且之后所有寄存器访问都无定义。 ----
+    wr(R_status, 0);                                  // reset
+    wr(R_status, St_ack);
+    wr(R_status, St_ack | St_driver);
 
-        g_base = base;
+    if (!negotiate_features()) { return false; }
 
-        //  ---- 状态序列（规范 3.1）：只能按 reset 到 ack 到 driver 的顺序推进，
-        // 跳步会被设备忽略，且之后所有寄存器访问都无定义。 ----
-        wr(R_status, 0);                                  // reset
-        wr(R_status, St_ack);
-        wr(R_status, St_ack | St_driver);
+    /* ---- 队列 0 ---- */
+    wr(R_queue_sel, 0);
+    const u32 qmax = rd(R_queue_num_max);
+    // 设备队列装不下我们的请求数就不能用：硬塞会让描述符写到队列外。
+    if (qmax < Vq_size) { return false; }
 
-        if (!negotiate_features()) { return false; }
+    const auto frame = vm::alloc_frame();
+    if (!frame.has_value()) { return false; }
+    g_dma_pa = frame.value().raw;
+    g_dma_va = vm::direct_kva(g_dma_pa);
+    //  先清零再交给设备：环项与状态字节的初值必须是确定的 0，
+    // 否则「设备没动过这块内存」与「设备写过」无法区分。
+    arch::zero_page_pa(g_dma_pa);
 
-        /* ---- 队列 0 ---- */
-        wr(R_queue_sel, 0);
-        const u32 qmax = rd(R_queue_num_max);
-        // 设备队列装不下我们的请求数就不能用：硬塞会让描述符写到队列外。
-        if (qmax < Vq_size) { return false; }
+    wr(R_queue_num, static_cast<u32>(Vq_size));
+    // 三段区域的物理地址分高低 32 位写：寄存器是 32 位的，漏写高半会指到 4 GiB 以下。
+    const u64 d = g_dma_pa + Desc_off;
+    const u64 a = g_dma_pa + Avail_off;
+    const u64 u = g_dma_pa + Used_off_aligned;
+    wr(R_qdesc_lo,  static_cast<u32>(d));        wr(R_qdesc_hi,  static_cast<u32>(d >> 32));
+    wr(R_qavail_lo, static_cast<u32>(a));        wr(R_qavail_hi, static_cast<u32>(a >> 32));
+    wr(R_qused_lo,  static_cast<u32>(u));        wr(R_qused_hi,  static_cast<u32>(u >> 32));
+    // 队列地址全部就位之后才置 ready：提前置位会让设备读到半个配置。
+    wr(R_queue_ready, 1);
 
-        const auto frame = vm::alloc_frame();
-        if (!frame.has_value()) { return false; }
-        g_dma_pa = frame.value().raw;
-        g_dma_va = vm::direct_kva(g_dma_pa);
-        //  先清零再交给设备：环项与状态字节的初值必须是确定的 0，
-        // 否则「设备没动过这块内存」与「设备写过」无法区分。
-        arch::zero_page_pa(g_dma_pa);
+    wr(R_status, St_ack | St_driver | St_features_ok | St_driver_ok);
 
-        wr(R_queue_num, static_cast<u32>(Vq_size));
-        // 三段区域的物理地址分高低 32 位写：寄存器是 32 位的，漏写高半会指到 4 GiB 以下。
-        const u64 d = g_dma_pa + Desc_off;
-        const u64 a = g_dma_pa + Avail_off;
-        const u64 u = g_dma_pa + Used_off_aligned;
-        wr(R_qdesc_lo,  static_cast<u32>(d));        wr(R_qdesc_hi,  static_cast<u32>(d >> 32));
-        wr(R_qavail_lo, static_cast<u32>(a));        wr(R_qavail_hi, static_cast<u32>(a >> 32));
-        wr(R_qused_lo,  static_cast<u32>(u));        wr(R_qused_hi,  static_cast<u32>(u >> 32));
-        // 队列地址全部就位之后才置 ready：提前置位会让设备读到半个配置。
-        wr(R_queue_ready, 1);
+    /* ---- 容量在 config 空间里（u64，单位 512 字节扇区）---- */
+    const u32 lo = rd(R_config);
+    const u32 hi = rd(R_config + 4);
+    g_cap = (static_cast<u64>(hi) << 32) | lo;
 
-        wr(R_status, St_ack | St_driver | St_features_ok | St_driver_ok);
-
-        /* ---- 容量在 config 空间里（u64，单位 512 字节扇区）---- */
-        const u32 lo = rd(R_config);
-        const u32 hi = rd(R_config + 4);
-        g_cap = (static_cast<u64>(hi) << 32) | lo;
-
-        // g_ready 最后置位：它一旦为真，I/O 路径就允许发请求了。
-        g_ready = true;
-        return true;
-    }
-    return false;
+    // g_ready 最后置位：它一旦为真，I/O 路径就允许发请求了。
+    g_ready = true;
+    return true;
 }
 
 bool present() noexcept { return g_ready; }
+bool flush_supported() noexcept { return g_ready && blk_state().can_flush; }
 u64 capacity_sectors() noexcept { return g_cap; }
 u64 probe_count() noexcept { return blk_state().probes; }
 

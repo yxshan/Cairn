@@ -2,6 +2,8 @@
 
 接手开发先读[项目契约](docs/项目契约.md)、[当前进度](docs/项目进度.md)和[接手指南](docs/接手指南.md)。运行 `make shell` 可在当前终端进入 Cairn 的 BusyBox 交互 shell。Ctrl-C 中断前台命令或管道，空行 Ctrl-D 或输入 `exit` 退出。[交互终端说明](docs/v15/N3.3-前台进程组.md)
 
+访问持久卷使用独立的数据启动入口。创建专用镜像和跨重启试用见 [N5.2 说明](docs/v15/N5.2-单文件保存闭环.md)。
+
 **Cairn** is a monolithic capability OS written from scratch — C++20, RISC-V64, S-mode only,
 running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 
@@ -21,12 +23,12 @@ running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 - `Makefile` 的 `grep -q` 条数：**113**
 - 其中读 `build/run.log` 的行数：**112**
 - `gate-audit` 的门禁模式数（去重后）：**110**
-- `src/` 行数：**14998**
-- `include/` 行数：**5182**
-- `src/` + `include/` 行数（这是「源码」的默认口径）：**20180**
-- 再加 `user/`：**25554**
+- `src/` 行数：**15755**
+- `include/` 行数：**5190**
+- `src/` + `include/` 行数（这是「源码」的默认口径）：**20945**
+- 再加 `user/`：**26437**
 - `test/` + `verify/` 行数：**9836**
-- 全部 `.cpp/.hpp/.h/.S` 行数：**36071**
+- 全部 `.cpp/.hpp/.h/.S` 行数：**36954**
 - F11 基线行数：**32**
 - F4 基线行数：**49**
 - 基线数据行数（不含注释头）：**81**
