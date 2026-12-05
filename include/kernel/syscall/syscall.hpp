@@ -64,6 +64,7 @@ inline constexpr lib::u64 Nr_lseek         = 62;   // __NR_lseek
 inline constexpr lib::u64 Nr_readv         = 65;   // __NR_readv
 inline constexpr lib::u64 Nr_writev        = 66;   // __NR_writev
 inline constexpr lib::u64 Nr_fstat         = 80;   // __NR_fstat
+inline constexpr lib::u64 Nr_fsync         = 82;   // __NR_fsync
 inline constexpr lib::u64 Nr_exit_group    = 94;   // __NR_exit_group
 inline constexpr lib::u64 Nr_set_tid_address = 96; // __NR_set_tid_address
 inline constexpr lib::u64 Nr_clock_gettime = 113;  // __NR_clock_gettime

@@ -129,6 +129,7 @@ enum class Fs_err : lib::u8 {
     Is_dir,          // 目标是一个目录，不能当文件写
     Read_only,
     Unmounted_volume,
+    Sync_unsupported,   // 卷没有可用的持久同步后端
     Not_directory,
     Not_empty,
     Busy,
@@ -157,6 +158,14 @@ create(const char* path, Node_kind kind, lib::u32 mode, lib::u32 now) noexcept;
 write_at(lib::u64 entry, lib::u64 off, const void* src, lib::usize n) noexcept;
 [[nodiscard]] lib::Result<lib::Unit, Fs_err> truncate(lib::u64 entry) noexcept;
 [[nodiscard]] lib::Result<lib::Unit, Fs_err> set_mtime(lib::u64 entry, lib::u32 now) noexcept;
+
+/**
+ * @brief 同步文件数据及其元数据，或同步目录及其目录项。
+ * @pre kind 为 File 或 Directory，调用方已验证对应的 Write 能力。
+ * @return 达到卷的持久化提交点才成功。当前归档和 RAM 返回 Sync_unsupported。
+ * @note 文件的同步范围包含对象本身。父目录项由目录句柄另行同步。
+ */
+[[nodiscard]] lib::Result<lib::Unit, Fs_err> sync(lib::u64 id, Node_kind kind) noexcept;
 
 /* --- 副作用外壳（`src/fs/fs.cpp`）--- */
 

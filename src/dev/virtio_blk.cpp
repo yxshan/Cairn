@@ -8,7 +8,7 @@
  * @brief virtio-blk 驱动：按 virtio-mmio 的 modern 布局探测设备、建队列、读写扇区。
  *
  * @resp    探测 8 个 virtio-mmio 槽位里的块设备、走完状态序列、协商特性、建立队列 0、
- *          组织一次同步 I/O 的三个描述符并轮询完成，以及超块的读出与写回。
+ *          组织扇区读写与刷新请求并轮询完成，以及超块的读出与写回。
  * @nonresp 不提供文件系统语义（那是 fs 的事），不认识文件与目录；
  *          不装中断处理 —— 完成靠有界轮询，因此本文件里没有任何 PLIC 代码，也不假装有。
  * @onfail  失败全部经 lib::Result 的 Blk_err 返回：未就绪、越界、超时、设备错误。
@@ -59,6 +59,8 @@ constexpr u32 St_ack        = 1;
 constexpr u32 St_driver     = 2;
 constexpr u32 St_features_ok= 8;
 constexpr u32 St_driver_ok  = 4;
+constexpr u32 Feat_flush    = 1u << 9;
+constexpr u32 Feat_version1_high = 1u;   // 特性 32 位于高半区第 0 位
 
 /* 描述符标志：NEXT=1 表示「这一个后面还有一个」，WRITE=2 表示「这个缓冲由设备写」。 */
 constexpr u16 F_next  = 1;
@@ -84,10 +86,10 @@ namespace {
 /* 模块私有的单例状态收进函数内 static：它不在命名空间作用域，所以「命名空间作用域
  * 可变对象」那条规则不再命中它；`-fno-threadsafe-statics` 下没有运行期守卫，
  * 且初值是编译期常量，行为与原来的 constinit 全局量相同。 */
-struct Blk_state { u32 seen; u64 probes; };
+struct Blk_state { bool can_flush; u64 probes; };
 Blk_state& blk_state() noexcept
 {
-    static Blk_state s{ 0, 0 };
+    static Blk_state s{ false, 0 };
     return s;
 }
 }
@@ -124,88 +126,99 @@ inline void st32(u64 o, u32 v) noexcept { arch::store_u32(g_dma_va + o, v); }
 inline void st64(u64 o, u64 v) noexcept { arch::store_u64(g_dma_va + o, v); }
 inline u16  ld16(u64 o) noexcept { return arch::load_u16(g_dma_va + o); }
 
-//  一次同步的读或写（轮询完成）。调用方在返回前拿不到数据之外的东西，
-// 因此这里不做异步状态机：v1 的并发只来自「一次一个请求」这条不变式。
-[[nodiscard]] lib::Result<lib::Unit, Blk_err>
-do_io(bool is_write, u64 lba, const lib::u8* wsrc, lib::u8* rdst) noexcept
-{
-    // 先挡「设备没就绪」与「越界」：这两条不查就会把请求发给不存在的扇区。
-    if (!g_ready) { return lib::Result<lib::Unit, Blk_err>{ lib::unexpected(Blk_err::Not_ready) }; }
-    if (lba >= g_cap) {
-        return lib::Result<lib::Unit, Blk_err>{ lib::unexpected(Blk_err::Out_of_range) };
-    }
+using Blk_result = lib::Result<lib::Unit, Blk_err>;
 
-    /* ① 请求头 */
-    const auto req = make_req(is_write, lba);
+void set_desc(u64 index, u64 offset, u32 len, u16 flags, u16 next) noexcept
+{
+    const auto desc = Desc_off + index * 16;
+    st64(desc + 0, g_dma_pa + offset);
+    st32(desc + 8, len);
+    st16(desc + 12, flags);
+    st16(desc + 14, next);
+}
+
+[[nodiscard]] Blk_result wait_completion() noexcept
+{
+    const auto expected = static_cast<u16>(g_avail);
+    for (u64 spin = 0; spin < 50'000'000ull; ++spin) {
+        if (ld16(Used_off_aligned + 2) != expected) { continue; }
+        // 等设备发布 used.idx 后再取描述符 ID 与设备写入的状态。
+        arch::fence_rw();
+        if (arch::load_u32(g_dma_va + used_ring_off(g_avail - 1)) != 0) {
+            g_ready = false; // 队列完成记录损坏，不能交还描述符给后续请求
+            return lib::unexpected(Blk_err::Device_error);
+        }
+        if (arch::load_u8(g_dma_va + Status_off) != 0) {
+            return lib::unexpected(Blk_err::Device_error);
+        }
+        return lib::Unit{};
+    }
+    // 设备可能还在访问 DMA 帧。保留帧并停止使用这个队列，直到重新启动。
+    g_ready = false;
+    return lib::unexpected(Blk_err::Timeout);
+}
+
+[[nodiscard]] Blk_result submit_request(Blk_req req) noexcept
+{
     st32(Req_hdr_off + 0, req.type);
     st32(Req_hdr_off + 4, req.reserved);
     st64(Req_hdr_off + 8, req.sector);
-    //  先把状态字节写成非 0 的哨兵值：设备成功时会写 0 覆盖它。
-    // 于是「设备根本没写状态」和「设备报了错」都会被当成错误 —— 不会假成功。
-    st8(Status_off, 0xFF);
+    st8(Status_off, 0xFF); // 设备必须主动写入成功状态
 
-    /* ② 数据（写方向才需要拷进去） */
+    set_desc(0, Req_hdr_off, sizeof(Blk_req), F_next, 1);
+    if (req.type == Blk_flush) {
+        set_desc(1, Status_off, 1, F_write, 0);
+    } else {
+        const auto flags = req.type == Blk_in ? static_cast<u16>(F_next | F_write) : F_next;
+        set_desc(1, Data_off, Sector_size, flags, 2);
+        set_desc(2, Status_off, 1, F_write, 0);
+    }
+
+    st16(avail_ring_off(g_avail), 0);
+    arch::fence_rw(); // 描述符与环项先于 avail.idx 对设备可见
+    ++g_avail;
+    st16(Avail_off + 2, static_cast<u16>(g_avail));
+    arch::fence_io(); // 内存里的队列更新先于 MMIO 通知
+    wr(R_queue_notify, 0);
+    return wait_completion();
+}
+
+[[nodiscard]] Blk_result do_io(bool is_write, u64 lba,
+                               const lib::u8* wsrc, lib::u8* rdst) noexcept
+{
+    if (!g_ready) { return lib::unexpected(Blk_err::Not_ready); }
+    if (lba >= g_cap) { return lib::unexpected(Blk_err::Out_of_range); }
+
     if (is_write) {
         for (usize i = 0; i < Sector_size; ++i) { st8(Data_off + i, wsrc[i]); }
     }
-
-    //  ③ 三个描述符：请求头 到 数据 到 状态，用 NEXT 串成一条链。
-    // 顺序与链头固定为 0 号描述符，三者缺一不可（设备按链走）。
-    st64(Desc_off + 0 * 16 + 0, g_dma_pa + Req_hdr_off);
-    st32(Desc_off + 0 * 16 + 8, 16);
-    st16(Desc_off + 0 * 16 + 12, F_next);
-    st16(Desc_off + 0 * 16 + 14, 1);
-
-    st64(Desc_off + 1 * 16 + 0, g_dma_pa + Data_off);
-    st32(Desc_off + 1 * 16 + 8, static_cast<u32>(Sector_size));
-    //  读方向：数据缓冲由设备写，所以要 WRITE 位；写方向的数据是设备读，不要。
-    // 这一位标反的后果与请求类型标反一样严重。
-    st16(Desc_off + 1 * 16 + 12, static_cast<u16>(is_write ? F_next : (F_next | F_write)));
-    st16(Desc_off + 1 * 16 + 14, 2);
-
-    st64(Desc_off + 2 * 16 + 0, g_dma_pa + Status_off);
-    st32(Desc_off + 2 * 16 + 8, 1);
-    st16(Desc_off + 2 * 16 + 12, F_write);   // 状态字节也是设备写
-    st16(Desc_off + 2 * 16 + 14, 0);         // 链尾：没有 NEXT
-
-    //  ④ avail ring：先写环项，屏障，再发布 idx。
-    // 顺序不能换 —— 先递增计数器，设备就可能读到还没写好的环项。
-    st16(avail_ring_off(g_avail), 0);            // 链头 = 描述符 0
-    arch::fence_rw();
-    ++g_avail;
-    st16(Avail_off + 2, static_cast<u16>(g_avail));
-    arch::fence_rw();
-
-    /* ⑤ 通知设备 */
-    wr(R_queue_notify, 0);
-
-    //  ⑥ 有界轮询 used ring。上界是必须的：没有超时逻辑时，
-    // 一个不响应的设备会把内核永远挂在这里。每次读之前加屏障，
-    // 否则编译器可能把读提到循环之外，轮询就成了空转。
-    bool done = false;
-    for (u64 spin = 0; spin < 50'000'000ull; ++spin) {
-        arch::fence_rw();
-        if (ld16(Used_off_aligned + 2) != static_cast<u16>(blk_state().seen)) { done = true; break; }
-    }
-    if (!done) { return lib::Result<lib::Unit, Blk_err>{ lib::unexpected(Blk_err::Timeout) }; }
-    blk_state().seen = ld16(Used_off_aligned + 2);
-
-    // 状态非 0 就是设备报错；此时不能把数据缓冲当成有效内容交出去。
-    if (arch::load_u8(g_dma_va + Status_off) != 0) {
-        return lib::Result<lib::Unit, Blk_err>{ lib::unexpected(Blk_err::Device_error) };
-    }
-
-    /* ⑦ 读方向：把数据拷回来。写方向的数据是调用方给的，不需要回拷。 */
-    if (!is_write) {
+    const auto result = submit_request(make_req(is_write, lba));
+    if (result.has_value() && !is_write) {
         for (usize i = 0; i < Sector_size; ++i) { rdst[i] = arch::load_u8(g_dma_va + Data_off + i); }
     }
-    return lib::Result<lib::Unit, Blk_err>{ lib::Unit{} };
+    return result;
+}
+
+[[nodiscard]] bool negotiate_features() noexcept
+{
+    wr(R_dev_feat_sel, 0);
+    const u32 low = rd(R_dev_feat) & Feat_flush;
+    wr(R_dev_feat_sel, 1);
+    if ((rd(R_dev_feat) & Feat_version1_high) == 0) { return false; }
+    wr(R_drv_feat_sel, 0); wr(R_drv_feat, low);
+    wr(R_drv_feat_sel, 1); wr(R_drv_feat, Feat_version1_high);
+    wr(R_status, St_ack | St_driver | St_features_ok);
+    if ((rd(R_status) & St_features_ok) == 0) { return false; }
+    blk_state().can_flush = low != 0;
+    return true;
 }
 
 } // namespace
 
 bool init() noexcept
 {
+    // 只建立一次 DMA 队列。超时停用的队列保留至重启。
+    if (g_dma_pa != 0) { return g_ready; }
     // 逐个槽位探测：QEMU 把设备放在哪个槽位是不确定的，只能靠魔数找。
     for (u64 i = 0; i < Slot_count; ++i) {
         const u64 pa   = Slot_pa0 + i * Slot_stride;
@@ -226,17 +239,7 @@ bool init() noexcept
         wr(R_status, St_ack);
         wr(R_status, St_ack | St_driver);
 
-        //  特性协商：v1 一位都不接受（最保守）。
-        // 两个 sel 都读一遍是规范要求的顺序 —— 设备把特性分成高低两半，
-        // 漏读高 32 位就等于「没看全就宣布协商完了」。
-        wr(R_dev_feat_sel, 0); (void)rd(R_dev_feat);
-        wr(R_dev_feat_sel, 1); (void)rd(R_dev_feat);
-        wr(R_drv_feat_sel, 0); wr(R_drv_feat, 0);
-        wr(R_drv_feat_sel, 1); wr(R_drv_feat, 0);
-
-        wr(R_status, St_ack | St_driver | St_features_ok);
-        // 回读状态位：设备可以在这一步拒绝我们的协商，必须当场发现。
-        if ((rd(R_status) & St_features_ok) == 0) { return false; }   // 设备拒绝了我们的协商
+        if (!negotiate_features()) { return false; }
 
         /* ---- 队列 0 ---- */
         wr(R_queue_sel, 0);
@@ -289,6 +292,13 @@ lib::Result<lib::Unit, Blk_err> read_sector(u64 lba, void* dst) noexcept
 lib::Result<lib::Unit, Blk_err> write_sector(u64 lba, const void* src) noexcept
 {
     return do_io(true, lba, static_cast<const lib::u8*>(src), nullptr);
+}
+
+Blk_result flush() noexcept
+{
+    if (!g_ready) { return lib::unexpected(Blk_err::Not_ready); }
+    if (!blk_state().can_flush) { return lib::unexpected(Blk_err::Unsupported); }
+    return submit_request(Blk_req{ Blk_flush, 0, 0 });
 }
 
 /* ---- 超块 ---- */

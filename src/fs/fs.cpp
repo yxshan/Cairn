@@ -398,6 +398,21 @@ Fs_result<lib::Unit> set_mtime(u64 entry, lib::u32 now) noexcept
     return overlay_set_mtime(entry, now);
 }
 
+Fs_result<lib::Unit> sync(u64 id, Node_kind kind) noexcept
+{
+    if (kind == Node_kind::Directory) {
+        char path[Max_path]{};
+        if (!dir_path(id, path, sizeof(path))) { return lib::unexpected(Fs_err::No_entry); }
+    } else {
+        const auto mode = mode_of(id);
+        if (!mode.has_value() || !cpio_is_regular(mode.value())) {
+            return lib::unexpected(Fs_err::No_entry);
+        }
+    }
+    // 现有卷是归档和 RAM；待 N5 接入可持久化卷后在此按对象身份分流。
+    return lib::unexpected(Fs_err::Sync_unsupported);
+}
+
 Dir_item dir_item(const char* dir, lib::u64 n) noexcept
 {
     Dir_item out{};

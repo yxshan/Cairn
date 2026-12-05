@@ -37,8 +37,26 @@ constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
         case Fs_err::Read_only: return -30;         // EROFS
         case Fs_err::Name_too_long: return -36;     // ENAMETOOLONG
         case Fs_err::Not_empty: return -39;         // ENOTEMPTY
+        case Fs_err::Sync_unsupported: return -95;  // EOPNOTSUPP
         default: return -5;                        // EIO
     }
+}
+
+[[nodiscard]] lib::i64 do_fsync(lib::u64 fd) noexcept
+{
+    const auto me = proc::current();
+    const auto d = proc::fd_get(me, fd);
+    if (!d.has_value() || !d.value().used) { return -9; }  // EBADF
+    const bool dir = d.value().kind == proc::Fd_kind_dir;
+    if (!dir && d.value().kind != proc::Fd_kind_file) { return -22; } // EINVAL
+    const auto required = dir ? static_cast<lib::u16>(fs::Dir_obj::R::Write)
+                              : static_cast<lib::u16>(fs::File_obj::R::Write);
+    const auto cap_kind = dir ? cap::Kind::Dir : cap::Kind::File;
+    if (!proc::space_of(me).usable_raw(d.value().cap, cap_kind, required, 0)) { return -9; }
+    const auto kind = dir ? fs::Node_kind::Directory : fs::Node_kind::File;
+    const auto result = fs::sync(d.value().object, kind);
+    if (result.has_value()) { return 0; }
+    return result.error() == fs::Fs_err::No_entry ? -9 : fs_errno(result.error());
 }
 
 [[nodiscard]] lib::i64 do_openat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept

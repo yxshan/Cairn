@@ -36,6 +36,7 @@ enum class Blk_err : lib::u8 {
     Timeout,        // 轮询 used ring 超时
     Device_error,   // 设备在状态字节里报了错
     Out_of_range,   // LBA 超出容量
+    Unsupported,    // 设备未协商刷新特性
 };
 
 /* --- 纯核心（`src/dev/core_blk.cpp`）--- */
@@ -55,6 +56,7 @@ inline constexpr lib::u64 Used_off_aligned = (Used_off + 3) & ~3ull;
 /* virtio-blk 的请求类型 */
 inline constexpr lib::u32 Blk_in  = 0;
 inline constexpr lib::u32 Blk_out = 1;
+inline constexpr lib::u32 Blk_flush = 4;
 
 /**
  * @brief virtio-blk 的请求头（扇区号与方向）。
@@ -122,6 +124,15 @@ struct Blk_req {
  */
 [[nodiscard]] lib::Result<lib::Unit, Blk_err> read_sector(lib::u64 lba, void* dst) noexcept;
 [[nodiscard]] lib::Result<lib::Unit, Blk_err> write_sector(lib::u64 lba, const void* src) noexcept;
+
+/**
+ * @brief 刷新此前已完成的扇区写入，等待设备确认。
+ * @pre 调用方须持有块设备写权威。请求与扇区 I/O 串行。
+ * @return 设备接受并完成刷新时返回 Unit。未协商 FLUSH 返回 Unsupported。
+ * @note 扇区写成功只表示 I/O 完成。设备以报告错误或超时结束时，持久化结果未知。
+ *       超时后队列停用，DMA 帧保留至重启，避免迟到的完成被误认成后续请求。
+ */
+[[nodiscard]] lib::Result<lib::Unit, Blk_err> flush() noexcept;
 
 /* ---- 超块：持久化的判据 ---- */
 

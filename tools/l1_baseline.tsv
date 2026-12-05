@@ -3,7 +3,6 @@
 # 列：检查<TAB>文件<TAB>符号<TAB>指标<TAB>基线值<TAB>说明
 # 指标 lines 的值是实测行数；nest 的值是 clang-tidy 能给出的下界（它只报第一次越级的层号）。
 F11	src/arch/riscv64/trap.cpp	arch_dispatch_trap	lines	54	存量越线函数，只准变短
-F11	src/dev/virtio_blk.cpp	do_io	lines	72	存量越线函数，只准变短
 F11	src/dev/virtio_blk.cpp	init	lines	70	存量越线函数，只准变短
 F11	src/fs/core_cpio.cpp	parse_impl	lines	52	存量越线函数，只准变短
 F11	src/fs/fs.cpp	dir_item	lines	95	存量越线函数，只准变短

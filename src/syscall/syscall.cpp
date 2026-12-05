@@ -211,6 +211,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     case 40:  return "mount";
     case 71:  return "sendfile";
     case 73:  return "ppoll";
+    case 82:  return "fsync";
     case 88:  return "utimensat";
     case 78:  return "readlinkat";
     case 98:  return "futex";
@@ -1357,6 +1358,8 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         f.x[10] = static_cast<u64>(do_lseek(a0, a1, a2)); break;
     }
 
+    case Nr_fsync:
+        f.x[10] = static_cast<u64>(do_fsync(a0)); break;
     case Nr_fstat: {
         f.x[10] = static_cast<u64>(do_fstat(a0, a1)); break;
     }

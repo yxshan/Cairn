@@ -18,19 +18,19 @@ running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 <!-- doc-numbers:begin -->
 <!-- 本块由 tools/doc_numbers.py --write 生成，--check 校验；不要手改。 -->
 - 判据（`user/b3.cpp` 的 `report(` 次数）：**256**
-- `Makefile` 的 `grep -q` 条数：**112**
-- 其中读 `build/run.log` 的行数：**111**
-- `gate-audit` 的门禁模式数（去重后）：**109**
-- `src/` 行数：**14933**
-- `include/` 行数：**5158**
-- `src/` + `include/` 行数（这是「源码」的默认口径）：**20091**
-- 再加 `user/`：**25421**
+- `Makefile` 的 `grep -q` 条数：**113**
+- 其中读 `build/run.log` 的行数：**112**
+- `gate-audit` 的门禁模式数（去重后）：**110**
+- `src/` 行数：**14998**
+- `include/` 行数：**5182**
+- `src/` + `include/` 行数（这是「源码」的默认口径）：**20180**
+- 再加 `user/`：**25554**
 - `test/` + `verify/` 行数：**9836**
-- 全部 `.cpp/.hpp/.h/.S` 行数：**35938**
-- F11 基线行数：**33**
+- 全部 `.cpp/.hpp/.h/.S` 行数：**36071**
+- F11 基线行数：**32**
 - F4 基线行数：**49**
-- 基线数据行数（不含注释头）：**82**
-- 基线文件总行数（含注释头）：**86**
+- 基线数据行数（不含注释头）：**81**
+- 基线文件总行数（含注释头）：**85**
 <!-- doc-numbers:end -->
 
 上面这一块由 `python3 tools/doc_numbers.py --write` 生成、`--check` 校验。

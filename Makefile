@@ -299,6 +299,7 @@ test-l2: $(BIN) $(DISK)
 	done; \
 	grep -q 'hello from U-mode' $(BUILD)/run.log || { echo "  ✗ 用户程序没有输出"; ok=0; }; \
 	grep -q 'memtest OK' $(BUILD)/run.log || { echo "  ✗ 内存系统调用判据未通过"; ok=0; }; \
+	grep -q 'blk: flush OK' $(BUILD)/run.log || { echo "  ✗ 块设备刷新判据未通过"; ok=0; }; \
 	grep -q 'child: execve' $(BUILD)/run.log || { echo "  ✗ 子进程没有 exec"; ok=0; }; \
 	grep -q 'echo: hello from exec' $(BUILD)/run.log || { echo "  ✗ exec 出来的程序没跑"; ok=0; }; \
 	grep -q 'echo: argv = echo hello-from-execve' $(BUILD)/run.log \

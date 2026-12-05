@@ -96,6 +96,9 @@ void store_u32(lib::u64 va, lib::u32 v) noexcept;
  */
 void fence_rw() noexcept;
 
+/** @brief 对内存访问和 MMIO 访问同时排序（`fence iorw, iorw`）。 */
+void fence_io() noexcept;
+
 /**
  * @brief MMIO 的读写。
  *

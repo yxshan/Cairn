@@ -8,7 +8,7 @@
 # 补充来源: riscv 私有号 258/259 —— musl 的 __NR_riscv_flush_icache=+15 / __NR_riscv_hwprobe=+14（基址 244）
 # 表头: 编号 <TAB> ABI 名 <TAB> 用途 <TAB> 在S5.3承诺集 <TAB> 备注
 # 说明: 已排除 __NR_syscalls（计数而非调用）；编号升序；编号唯一
-# S5.3 承诺集存在性: 40/40 存在，0 缺失
+# S5.3 承诺集存在性: 41/41 存在，0 缺失
 # A2 名字检查（S5.2/ADR-0013 记录的 POSIX 名，预期不存在）: 17 项按预期不存在，0 项意外存在
 #   MISSING	fork	→ clone	220
 #   MISSING	open	→ openat	56
@@ -109,7 +109,7 @@
 79	newfstatat	目录与元数据	yes	—
 80	fstat	目录与元数据	yes	—
 81	sync	范围外	no	—
-82	fsync	范围外	no	—
+82	fsync	文件与目录同步	yes	—
 83	fdatasync	范围外	no	—
 84	sync_file_range	范围外	no	—
 85	timerfd_create	范围外	no	—

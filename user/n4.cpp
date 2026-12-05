@@ -219,6 +219,47 @@ void check_ram_route() noexcept
     close(fd);
     check(unlink("/data-n42") == 0, "near-volume name is removed");
 }
+void check_file_sync() noexcept
+{
+    const auto fd = open("/n43", 66);
+    check(fd >= 3 && write_byte(fd, 'S'), "fsync file seed");
+    const auto alias = usr::sys1(usr::Nr_dup, static_cast<u64>(fd));
+    check(alias >= 3 && usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(alias), 1) == 0,
+          "fsync narrow one duplicate");
+    check(usr::sys1(usr::Nr_fsync, static_cast<u64>(alias)) == -9, "fsync honors narrowed file rights");
+    check(usr::sys1(usr::Nr_fsync, static_cast<u64>(fd)) == -95 && reads(fd, 'S'),
+          "fsync writable RAM reports no persistence and preserves bytes");
+    check(unlink("/n43") == 0 && usr::sys1(usr::Nr_fsync, static_cast<u64>(fd)) == -95,
+          "fsync detached but held RAM file keeps its backend");
+    close(alias);
+    close(fd);
+    check(usr::sys1(usr::Nr_fsync, static_cast<u64>(fd)) == -9, "fsync closed fd is EBADF");
+    const auto archive = open("/hello.txt", 0);
+    check(archive >= 3 && usr::sys1(usr::Nr_fsync, static_cast<u64>(archive)) == -9,
+          "fsync read-only file fd lacks Write");
+    close(archive);
+}
+
+void check_directory_sync() noexcept
+{
+    check(mkdir("/n43-dir") == 0, "fsync directory seed");
+    const auto dir = open("/n43-dir", 0x10000);
+    check(dir >= 3 && usr::sys1(usr::Nr_fsync, static_cast<u64>(dir)) == -95,
+          "fsync RAM directory reports no persistence");
+    const auto alias = usr::sys1(usr::Nr_dup, static_cast<u64>(dir));
+    check(alias >= 3 && usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(alias), 3) == 0
+          && usr::sys1(usr::Nr_fsync, static_cast<u64>(alias)) == -9,
+          "fsync honors narrowed directory rights");
+    check(unlink("/n43-dir", 0x200) == 0 && usr::sys1(usr::Nr_fsync, static_cast<u64>(dir)) == -9,
+          "fsync stale directory fd is EBADF");
+    close(alias);
+    close(dir);
+    const auto bin = open("/bin", 0x10000);
+    check(bin >= 3 && usr::sys1(usr::Nr_fsync, static_cast<u64>(bin)) == -95,
+          "fsync archive directory reports no sync backend");
+    close(bin);
+    check(usr::sys1(usr::Nr_fsync, 1) == -22, "fsync console is EINVAL");
+}
 } // namespace
 
 extern "C" void _start(long, char**) noexcept
@@ -233,6 +274,8 @@ extern "C" void _start(long, char**) noexcept
     check_archive_route();
     check_unmounted_route();
     check_ram_route();
+    check_file_sync();
+    check_directory_sync();
     usr::write_str("n4: DONE checks=");
     usr::write_num(static_cast<u64>(g_checks));
     usr::write_str(" fails=");

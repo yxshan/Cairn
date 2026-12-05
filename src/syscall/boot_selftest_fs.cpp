@@ -53,12 +53,30 @@ using lib::usize;
 
 } // namespace
 
+// 引导完成一次真实的设备刷新，保留支持仅扇区读写的设备的启动路径。
+[[nodiscard]] static bool verify_blk_flush(u64 count) noexcept
+{
+    const auto result = dev::flush();
+    if (result.has_value()) {
+        lib::kprintf("[m0] blk: flush OK; 下次开机应当是第 %u 次\n",
+                     static_cast<unsigned long>(count));
+        return true;
+    }
+    if (result.error() == dev::Blk_err::Unsupported) {
+        lib::kprintf("[m0] blk: flush unsupported; 已完成扇区写入\n");
+        return true;
+    }
+    lib::kprintf("[m0] blk: flush failed err=%u\n",
+                 static_cast<unsigned long>(result.error()));
+    return false;
+}
+
 //  ---- 块设备与持久化 ----
 // @see M0-15
 // @see V12
 // 判据：`virtio-blk + 持久化`，L3 是"重启后数据仍在"。
 //
-// 内核侧只做三步：装载超块、打印这是第几次开机、把计数器加一写回。
+// 内核侧装载超块、打印启动计数、加一写回并检查刷新。
 // 跨重启的判据由 Makefile 的两趟 QEMU 运行完成（同一块磁盘镜像）——
 // 单次运行证明不了持久化。
 [[nodiscard]] bool verify_blk() noexcept
@@ -89,9 +107,7 @@ using lib::usize;
     sb.boot_count += 1;
     sb.checksum = dev::super_checksum(sb);
     if (!dev::store_super(sb).has_value()) { return false; }
-    lib::kprintf("[m0] blk: 已写回；下次开机应当是第 %u 次\n",
-                 static_cast<unsigned long>(sb.boot_count));
-    return true;
+    return verify_blk_flush(sb.boot_count);
 }
 //  ---- 只读 initramfs ----
 // @see M0-14

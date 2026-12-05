@@ -1,0 +1,15 @@
+[m0] N2 waits: parks=66 events=1 timeouts=1 interrupts=64 active=0 timer-switches=2
+n4: FAIL fsync honors narrowed file rights
+n4: FAIL fsync writable RAM reports no persistence and preserves bytes
+n4: FAIL fsync detached but held RAM file keeps its backend
+n4: FAIL fsync closed fd is EBADF
+n4: FAIL fsync read-only file fd lacks Write
+n4: FAIL fsync RAM directory reports no persistence
+n4: FAIL fsync honors narrowed directory rights
+n4: FAIL fsync stale directory fd is EBADF
+n4: FAIL fsync archive directory reports no sync backend
+n4: FAIL fsync console is EINVAL
+n4: DONE checks=61 fails=10
+n4: child status=1
+PANIC: file identity selftest failed
+FAIL: docs/v15/n4-raw/n43-red

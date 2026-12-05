@@ -51,6 +51,7 @@ inline constexpr u64 Nr_lseek          = 62;
 inline constexpr u64 Nr_readv          = 65;
 inline constexpr u64 Nr_writev         = 66;
 inline constexpr u64 Nr_fstat          = 80;
+inline constexpr u64 Nr_fsync          = 82;
 inline constexpr u64 Nr_exit_group     = 94;
 inline constexpr u64 Nr_set_tid_address = 96;
 inline constexpr u64 Nr_clock_gettime  = 113;

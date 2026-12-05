@@ -769,6 +769,7 @@ extern lib::u64 g_exit_code;
 
 /* ---- fs ---- */
 [[nodiscard]] lib::i64 fs_errno(fs::Fs_err error) noexcept;
+[[nodiscard]] lib::i64 do_fsync(lib::u64 fd) noexcept;
 [[nodiscard]] lib::i64 do_openat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept;
 void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept;
 [[nodiscard]] Openat_cwd openat_cwd_base(proc::Pid me, const char* rel) noexcept;
