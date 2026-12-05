@@ -1,13 +1,13 @@
 #include <kernel/arch/layout.hpp>
-#include <kernel/fs/fs.hpp>
+#include "internal.hpp"
 
 /**
  * @brief 文件系统的副作用外壳：装载 CPIO 归档、按路径查找条目、读字节、列目录。
  *
- * @resp    持有当前装载的归档镜像与装载状态，把路径解析成条目编号，
- *          并统一处理两套来源 —— 只读的归档镜像与可写的覆盖层。
- * @nonresp 不解释 CPIO 的字节布局（那是本目录的纯核心），不做块设备 I/O；
- *          不实现写入语义（写入与目录创建由覆盖层负责）。
+ * @resp    持有归档镜像和装载状态，按路径定位卷与对象，
+ *          根据对象身份把操作交给归档或 RAM 后端。
+ * @nonresp CPIO 字节布局由纯核心解释，RAM 条目存储由覆盖层负责，
+ *          能力检查与 errno 由 syscall 负责。
  * @onfail  失败经 lib::Result 的 Fs_err 返回：未装载、没有该条目、不是普通文件、镜像截断。
  *          不 panic。装载阶段就把坏归档挡掉：walk 失败即保持「未装载」，
  *          而不是等第一次 open 才发现。
@@ -24,6 +24,9 @@ namespace kernel::fs {
 namespace {
 
 using lib::u64;
+
+template<class T>
+using Fs_result = lib::Result<T, Fs_err>;
 
 /* 单一命名的所有者：镜像、装载状态、条目数只能经本文件的接口改动。 */
 constinit lib::Span<const lib::u8> g_img{};
@@ -55,6 +58,7 @@ constinit lib::usize g_count = 0;
 void mount(lib::Span<const lib::u8> archive) noexcept
 {
     // 先置未装载，再尝试走一遍：中途失败时状态必须落在「未装载」而不是旧镜像上。
+    overlay_reset();
     g_img = archive;
     g_mounted = false;
     g_count = 0;
@@ -68,48 +72,12 @@ void mount(lib::Span<const lib::u8> archive) noexcept
 bool mounted() noexcept { return g_mounted; }
 lib::usize entry_count() noexcept { return g_count; }
 
-lib::Result<u64, Fs_err> open(const char* path) noexcept
+Fs_result<u64> open(const char* path) noexcept
 {
-    if (!g_mounted) { return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::Not_mounted) }; }
-
-    //  覆盖层优先：同名时运行时新建的那个胜出，这就是「写既有归档文件」之外的
-    // 正常路径（新建一个名字，或者读回刚写的内容）。
-    // 顺序不能反 —— 先查归档的话，覆盖层里的新文件永远读不到。
-    const auto ov = overlay_open(path);
-    if (ov.has_value()) { return ov; }
-
-    u64 off = 0;
-    for (;;) {
-        const auto e = parse_cpio_entry(g_img, off);
-        if (!e.has_value()) { return lib::Result<u64, Fs_err>{ lib::unexpected(e.error()) }; }
-        if (e.value().next_offset == 0) { break; }        // TRAILER：没找到
-        if (cpio_name_eq(g_img, e.value(), path)) {
-            // 名字对上但类型不对：必须报「不是文件」，不能回落到「找不到」。
-            if (!cpio_is_regular(e.value().mode)) {
-                return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::Not_a_file) };
-            }
-            // 条目编号就是它在镜像里的偏移：省一张索引表，且天然唯一。
-            return lib::Result<u64, Fs_err>{ off };
-        }
-        off = e.value().next_offset;
-    }
-    return lib::Result<u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) };
-}
-
-//  归档里「名字等于 path」的条目，无论它是不是普通文件。
-// open 只认普通文件；目录的判断要用它 —— 两者必须分开，
-// 否则打开一个目录会被当成「文件大小为 0 的普通文件」。
-[[nodiscard]] bool archive_has(const char* path) noexcept
-{
-    if (!g_mounted) { return false; }
-    u64 off = 0;
-    for (;;) {
-        const auto e = parse_cpio_entry(g_img, off);
-        if (!e.has_value()) { return false; }
-        if (e.value().next_offset == 0) { return false; }
-        if (cpio_name_eq(g_img, e.value(), path)) { return true; }
-        off = e.value().next_offset;
-    }
+    const auto node = lookup(path);
+    if (!node.has_value()) { return lib::unexpected(node.error()); }
+    if (node.value().kind != Node_kind::File) { return lib::unexpected(Fs_err::Not_a_file); }
+    return node.value().id;
 }
 
 //  以下几项按「条目编号属于哪一层」分流：先问覆盖层，再落到归档镜像。
@@ -276,8 +244,6 @@ namespace {
 }
 
 //  归档里 path 是不是一个目录（有没有以 path + "/" 开头的条目）。
-// 抽出来是因为 is_dir 与 dir_path 都要问同一个问题 ——
-// 两处各写一遍就会出现「找得到却列不出来」。
 [[nodiscard]] bool archive_dir(const char* path, lib::usize plen) noexcept
 {
     char buf[Cpio_max_name]{};
@@ -293,30 +259,143 @@ namespace {
     return false;
 }
 
+// 前缀须匹配完整路径段。当前路径语法保留内部斜杠。
+[[nodiscard]] bool is_data_path(const char* path) noexcept
+{
+    while (path[0] == '/' && path[1] == '/') { ++path; }
+    return starts_with(path, str_len(path), "/data", 5)
+        && (path[5] == 0 || path[5] == '/');
+}
+
+[[nodiscard]] lib::usize parent_length(const char* path) noexcept
+{
+    auto end = norm_len(path);
+    while (end > 1 && path[end - 1] != '/') { --end; }
+    return end > 1 ? end - 1 : 1;
+}
+
+[[nodiscard]] Fs_result<Node> archive_directory(const char* path, lib::usize len) noexcept
+{
+    char name[Max_path]{};
+    for (u64 id = 1; dir_path(id, name, sizeof(name)); ++id) {
+        if (str_len(name) == len && starts_with(name, len, path, len)) {
+            return Node{id, Node_kind::Directory, true};
+        }
+    }
+    return lib::unexpected(Fs_err::No_entry);
+}
+
+[[nodiscard]] Fs_result<Node> archive_node(const char* path) noexcept
+{
+    const auto len = norm_len(path);
+    if (archive_dir(path, len)) { return archive_directory(path, len); }
+    for (u64 off = 0;;) {
+        const auto e = parse_cpio_entry(g_img, off);
+        if (!e.has_value()) { return lib::unexpected(e.error()); }
+        if (e.value().next_offset == 0) { return lib::unexpected(Fs_err::No_entry); }
+        if (cpio_name_eq(g_img, e.value(), path)) {
+            const auto kind = cpio_is_regular(e.value().mode) ? Node_kind::File : Node_kind::Other;
+            return Node{off, kind, true};
+        }
+        off = e.value().next_offset;
+    }
+}
+
 } // namespace
 
-bool is_dir(const char* path) noexcept
+Fs_result<Node> lookup(const char* path) noexcept
 {
-    if (!g_mounted) { return false; }
-    const lib::usize plen = norm_len(path);
-    if (plen == 1 && path[0] == '/') { return true; }          // 根恒存在
+    if (!g_mounted) { return lib::unexpected(Fs_err::Not_mounted); }
+    if (is_data_path(path)) { return lib::unexpected(Fs_err::Unmounted_volume); }
+    if (norm_len(path) == 1 && path[0] == '/') { return Node{0, Node_kind::Directory, false}; }
 
-    /* 覆盖层里显式建过的目录条目 */
-    if (overlay_is_dir(path)) { return true; }
+    const auto ram = overlay_open(path);
+    if (!ram.has_value()) { return archive_node(path); }
+    Overlay_info info{};
+    if (!overlay_info(ram.value(), &info)) { return lib::unexpected(Fs_err::No_entry); }
+    return Node{ram.value(), info.is_dir ? Node_kind::Directory : Node_kind::File, false};
+}
 
-    /* 存在某个条目以 path 加上 '/' 开头，则它是目录 */
-    if (archive_dir(path, plen)) { return true; }
-
-    /* 覆盖层里的条目也可能给出子目录（在归档目录里 `mkdirat` 之后再往里写） */
-    char oname[Cpio_max_name]{};
-    const lib::u64 ov_n = overlay_total();
-    for (lib::u64 k = 0; k < ov_n; ++k) {
-        if (!overlay_name_at(k, oname, sizeof(oname))) { continue; }
-        const lib::usize olen = str_len(oname);
-        if (olen <= plen) { continue; }
-        if (starts_with(oname, olen, path, plen) && oname[plen] == '/') { return true; }
+Fs_result<Node> lookup_parent(const char* path) noexcept
+{
+    char parent[Max_path]{};
+    const auto len = parent_length(path);
+    for (lib::usize i = 0; i < len; ++i) { parent[i] = path[i]; }
+    const auto node = lookup(parent);
+    if (node.has_value() && node.value().kind != Node_kind::Directory) {
+        return lib::unexpected(Fs_err::No_entry);
     }
-    return false;
+    return node;
+}
+
+Fs_result<u64> create(const char* path, Node_kind kind, lib::u32 mode, lib::u32 now) noexcept
+{
+    const auto node = lookup(path);
+    if (node.has_value()) { return lib::unexpected(Fs_err::Exists); }
+    if (node.error() != Fs_err::No_entry) { return lib::unexpected(node.error()); }
+    const auto parent = lookup_parent(path);
+    if (!parent.has_value()) { return lib::unexpected(parent.error()); }
+    if (parent.value().read_only) { return lib::unexpected(Fs_err::Read_only); }
+    if (kind == Node_kind::Directory) { return overlay_mkdir(path, mode, now); }
+    if (kind == Node_kind::File) { return overlay_create(path, mode, now); }
+    return lib::unexpected(Fs_err::Not_a_file);
+}
+
+Fs_result<lib::Unit> remove(const char* path, Node_kind kind) noexcept
+{
+    const auto node = lookup(path);
+    if (!node.has_value()) { return lib::unexpected(node.error()); }
+    const bool dir = node.value().kind == Node_kind::Directory;
+    if (kind == Node_kind::Directory && !dir) { return lib::unexpected(Fs_err::Not_directory); }
+    if (kind != Node_kind::Directory && dir) { return lib::unexpected(Fs_err::Is_dir); }
+    if (dir && node.value().id == 0) { return lib::unexpected(Fs_err::Busy); }
+    if (node.value().read_only) { return lib::unexpected(Fs_err::Read_only); }
+    return overlay_unlink(path);
+}
+
+Fs_result<lib::Unit> rename(const char* from, const char* to) noexcept
+{
+    if (is_data_path(from) || is_data_path(to)) {
+        return lib::unexpected(Fs_err::Unmounted_volume);
+    }
+    const auto parent = lookup_parent(to);
+    if (!parent.has_value()) { return lib::unexpected(parent.error()); }
+    const auto len = parent_length(from);
+    if (len != parent_length(to) || !starts_with(from, len, to, len)) {
+        return lib::unexpected(Fs_err::Cross_directory);
+    }
+    const auto source = lookup(from);
+    if (!source.has_value()) { return lib::unexpected(source.error()); }
+    if (source.value().kind == Node_kind::Directory) { return lib::unexpected(Fs_err::Is_dir); }
+    if (source.value().read_only || parent.value().read_only) {
+        return lib::unexpected(Fs_err::Read_only);
+    }
+    const auto target = lookup(to);
+    if (target.has_value()) {
+        if (target.value().kind == Node_kind::Directory) { return lib::unexpected(Fs_err::Is_dir); }
+        if (target.value().read_only) { return lib::unexpected(Fs_err::Read_only); }
+    } else if (target.error() != Fs_err::No_entry) {
+        return lib::unexpected(target.error());
+    }
+    return overlay_rename(from, to);
+}
+
+Fs_result<lib::usize> write_at(u64 entry, u64 off, const void* src, lib::usize n) noexcept
+{
+    if (!overlay_is(entry)) { return lib::unexpected(Fs_err::Read_only); }
+    return overlay_write(entry, off, src, n);
+}
+
+Fs_result<lib::Unit> truncate(u64 entry) noexcept
+{
+    if (!overlay_is(entry)) { return lib::unexpected(Fs_err::Read_only); }
+    return overlay_truncate(entry);
+}
+
+Fs_result<lib::Unit> set_mtime(u64 entry, lib::u32 now) noexcept
+{
+    if (!overlay_is(entry)) { return lib::unexpected(Fs_err::Read_only); }
+    return overlay_set_mtime(entry, now);
 }
 
 Dir_item dir_item(const char* dir, lib::u64 n) noexcept
@@ -329,7 +408,7 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
     lib::u64 seen = 0;
 
     for (lib::usize i = 0; i < g_count; ++i) {
-        if (!name_at(i, buf, sizeof(buf))) { continue; }
+        if (!name_at(i, buf, sizeof(buf)) || is_data_path(buf)) { continue; }
         const lib::usize nlen = str_len(buf);
 
         //  取 dir 之后的第一段：从目录名之后开始。根目录特殊 ——
@@ -454,23 +533,6 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
     }
 
     return false;
-}
-
-bool dir_id(const char* path, lib::u64& id) noexcept
-{
-    if (path == nullptr || !g_mounted) { return false; }
-    const auto size = norm_len(path);
-    char candidate[Cpio_max_name]{};
-    for (lib::u64 i = 0; dir_path(i, candidate, sizeof(candidate)); ++i) {
-        if (!starts_with(candidate, str_len(candidate), path, size) || candidate[size] != 0) { continue; }
-        id = i;
-        return true;
-    }
-    if (!overlay_is_dir(path)) { return false; }
-    const auto opened = overlay_open(path);
-    if (!opened.has_value()) { return false; }
-    id = opened.value();
-    return true;
 }
 
 } // namespace kernel::fs

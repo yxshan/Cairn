@@ -198,12 +198,6 @@ lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexc
                                        0)) {
         return -9;                                                 // -EBADF
     }
-    // 归档条目在内核镜像里，改它就是改代码段 —— 所以是 `-EROFS`，
-    // 不是 ENOSYS，更不是假成功。
-    // 用户态目前到不了这里：openat_existing 在入口就对"归档 + 写意图"回了 -EROFS，
-    // 拿不到"有 Write 权利又指向归档条目"的 fd。保留作纵深防御，见已知限制清单。
-    if (!fs::overlay_is(d.value().object)) { return -30; }         // -EROFS
-
     const auto ofd = proc::ofd_get(d.value().ofd);
     if (!ofd.has_value()) { return -9; }
     const lib::u64 start = ofd.value().offset;
@@ -213,12 +207,12 @@ lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexc
     while (done < len) {
         const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
         arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
-        const auto w = fs::overlay_write(d.value().object, start + done, chunk,
+        const auto w = fs::write_at(d.value().object, start + done, chunk,
                                          static_cast<lib::usize>(n));
         // 一次都没写进去时把 errno 透出去（容量上限是 `-EFBIG`）；
         // 已经写了若干字节就是短写，按 POSIX 返回累计值。
         if (!w.has_value() && done == 0) {
-            return (w.error() == fs::Fs_err::Too_big) ? -27 : -5;  // -EFBIG / -EIO
+            return fs_errno(w.error());
         }
         if (!w.has_value()) { break; }                              // 短写
         done += w.value();

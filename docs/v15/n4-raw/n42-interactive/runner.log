@@ -1,0 +1,2 @@
+N3.3: foreground authority, both pipelines, background isolation and shell recovery OK
+N3.2: prompt, command, shell edit, canonical read, both EOF paths OK

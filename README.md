@@ -21,16 +21,16 @@ running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 - `Makefile` 的 `grep -q` 条数：**112**
 - 其中读 `build/run.log` 的行数：**111**
 - `gate-audit` 的门禁模式数（去重后）：**109**
-- `src/` 行数：**14882**
-- `include/` 行数：**5290**
-- `src/` + `include/` 行数（这是「源码」的默认口径）：**20172**
-- 再加 `user/`：**25444**
+- `src/` 行数：**14933**
+- `include/` 行数：**5158**
+- `src/` + `include/` 行数（这是「源码」的默认口径）：**20091**
+- 再加 `user/`：**25421**
 - `test/` + `verify/` 行数：**9836**
-- 全部 `.cpp/.hpp/.h/.S` 行数：**35961**
-- F11 基线行数：**34**
+- 全部 `.cpp/.hpp/.h/.S` 行数：**35938**
+- F11 基线行数：**33**
 - F4 基线行数：**49**
-- 基线数据行数（不含注释头）：**83**
-- 基线文件总行数（含注释头）：**87**
+- 基线数据行数（不含注释头）：**82**
+- 基线文件总行数（含注释头）：**86**
 <!-- doc-numbers:end -->
 
 上面这一块由 `python3 tools/doc_numbers.py --write` 生成、`--check` 校验。

@@ -143,16 +143,13 @@ struct Recvmsg_out { lib::u64 iov_ptr, iov_cnt, ctl_ptr; };
 
 /* ---- fs 子系统内的类型 ---- */
 struct Path_res {
-    char       full[fs::Cpio_max_name]{};   // 规范化后的绝对路径
-    char       parent[fs::Cpio_max_name]{}; // 父目录
-    char       base[fs::Cpio_max_name]{};   // 最后一段
-    lib::Slot_id parent_cap{};   // 给父目录授权用的能力槽位
-    bool       lookup  = false;  // 父目录上有 Lookup
-    bool       write   = false;  // 父目录上有 Write（且没跨目录降级）
-    bool       create  = false;  // 父目录上有 Create（同上）
-    bool       unlink  = false;  // 父目录上有 Unlink（同上）
-    bool       rn_src  = false;  // 父目录上有 RenameSource（同上）
-    bool       rn_tgt  = false;  // 父目录上有 RenameTarget（同上）
+    char       full[fs::Max_path]{};   // 规范化后的绝对路径
+    bool       lookup  = false;  // 起点能力允许查找对象
+    bool       write   = false;  // 起点能力允许写已有对象
+    bool       create  = false;  // 起点能力允许创建名字
+    bool       unlink  = false;  // 起点能力允许删除名字
+    bool       rn_src  = false;  // 起点能力允许改名源
+    bool       rn_tgt  = false;  // 起点能力允许改名目标
     lib::i64   err     = 0;      // 非 0 表示失败，值是负 errno
 };
 
@@ -175,28 +172,26 @@ struct Openat_req {                     // 解析后的请求
 };
 
 struct Openat_where {                   // 从哪开始解析、拼出的绝对路径
-    char base_dir[fs::Cpio_max_name]{};
-    char full[fs::Cpio_max_name]{};
+    char base_dir[fs::Max_path]{};
+    char full[fs::Max_path]{};
     lib::Slot_id dir_cap{};
     bool base_derived = false;
     lib::i64 err = 0;
 };
 
 struct Openat_perm {                    // 父目录上的三项授权
-    lib::Slot_id parent_cap{};
-    bool derived = false;
     bool p_lookup = false, p_write = false, p_create = false;
     lib::i64 err = 0;
 };
 
 struct Openat_cwd {                    // 相对路径的起点（cwd）与"是否派生"标记
-    char path[fs::Cpio_max_name]{};
+    char path[fs::Max_path]{};
     bool derived = false;
 };
 
 
 struct Dent_where {
-    char path[fs::Cpio_max_name];
+    char path[fs::Max_path];
     lib::u64 offset;
 };
 
@@ -773,13 +768,14 @@ extern lib::u64 g_exit_code;
 
 
 /* ---- fs ---- */
+[[nodiscard]] lib::i64 fs_errno(fs::Fs_err error) noexcept;
 [[nodiscard]] lib::i64 do_openat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept;
 void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept;
 [[nodiscard]] Openat_cwd openat_cwd_base(proc::Pid me, const char* rel) noexcept;
 [[nodiscard]] Openat_where openat_where(proc::Pid me, lib::u64 a0, const char* rel) noexcept;
 [[nodiscard]] Openat_perm openat_perm_of(proc::Pid me, const Openat_where& w) noexcept;
-[[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w, const Openat_req& req) noexcept;
-[[nodiscard]] lib::i64 openat_existing(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, bool target_is_dir, const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept;
+[[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w, const Openat_req& req, lib::u64 did) noexcept;
+[[nodiscard]] lib::i64 openat_existing(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, const fs::Node& node) noexcept;
 [[nodiscard]] lib::i64 openat_create(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, lib::u64 mode) noexcept;
 [[nodiscard]] lib::i64 do_newfstatat(lib::u64 dirfd, lib::u64 upath, lib::u64 ustat,
                                      lib::u64 flags) noexcept;
@@ -787,15 +783,12 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept;
 [[nodiscard]] lib::i64 do_getdents64(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
 [[nodiscard]] lib::Optional<Dent_where> dent_where_of(proc::Pid me, lib::u64 fd) noexcept;
 [[nodiscard]] lib::u64 dent_fill_record(bool is_dir, const char* name, lib::u64 cursor, lib::u64 nlen, lib::u8* rec) noexcept;
-[[nodiscard]] lib::i64 rename_check_pair(const Path_res& po, const Path_res& pn) noexcept;
 [[nodiscard]] lib::i64 do_utimensat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept;
 Utimens_times utimens_parse_times(lib::u64 times_va) noexcept;
 Utimens_entry utimens_entry_from_fd(proc::Pid me, lib::u64 fd) noexcept;
 Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* rel) noexcept;
 lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexcept;
-[[nodiscard]] bool path_norm(const char* src, char* dst, lib::usize cap) noexcept;
 [[nodiscard]] bool path_join(const char* dir, const char* rel, char* dst, lib::usize cap) noexcept;
-[[nodiscard]] bool path_split(const char* abs, char* parent, lib::usize pcap, char* base, lib::usize bcap) noexcept;
 
 
 /* ---- proc ---- */

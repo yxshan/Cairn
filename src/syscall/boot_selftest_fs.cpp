@@ -101,9 +101,6 @@ using lib::usize;
 [[nodiscard]] bool verify_fs() noexcept
 {
     fs::mount(lib::Span<const lib::u8>{ arch::initramfs_begin(), arch::initramfs_size() });
-    //  归档是内嵌的、不可写；可写的那一层是 RAM 覆盖层。每次挂载都把它清空，
-    // 免得上一轮留下的条目漏到这一轮（同一个启动里可能跑多个用户镜像）。
-    fs::overlay_reset();
 
     lib::kprintf("[m0] fs: initramfs %u bytes, %u entries, mounted=%d\n",
                  static_cast<unsigned long>(arch::initramfs_size()),

@@ -434,7 +434,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
  * @return 成功返回 `true`；失败返回 `false`，此时 `out.err` 是负 errno。
  *
  * @pre  `rel` 已经在调用方那边从用户内存拷进内核（本函数不再读用户内存）。
- * @post 成功时 `out.full` 是规范化的绝对路径，`out.base` 是最后一段。
+ * @post 成功时 `out.full` 是规范化的绝对路径。
  */
 } // namespace
 
@@ -444,7 +444,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     const auto snap = proc::get(me);
 
     /* ---- 1. 从哪里开始解析 ---- */
-    char base_dir[fs::Cpio_max_name]{};
+    char base_dir[fs::Max_path]{};
     lib::Slot_id dir_cap{};
     if (dirfd == static_cast<lib::u64>(-100) || rel[0] == '/') {          // AT_FDCWD 或绝对路径
         base_dir[0] = '/'; base_dir[1] = 0;
@@ -453,7 +453,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
         // 与"直接写绝对路径 `/d1/f`"的判定必须一致，否则 `cd` 就成了一条提权路：
         // 先 `cd /d1`，再用裸文件名，就能绕开 `/d1/f` 上本该有的拒绝。
         if (rel[0] != '/') {
-            char cbuf[fs::Cpio_max_name]{};
+            char cbuf[fs::Max_path]{};
             const char* c = cwd_into(me, cbuf, sizeof(cbuf));
             if (!str_eq(c, "/")) {
                 lib::usize k = 0;
@@ -470,9 +470,8 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     }
 
     if (!path_join(base_dir, rel, out.full, sizeof(out.full))) { out.err = -36; return false; }  // -ENAMETOOLONG
-    if (!path_split(out.full, out.parent, sizeof(out.parent),
-                    out.base, sizeof(out.base))) { out.err = -36; return false; }
-    if (!fs::is_dir(out.parent)) { out.err = -2; return false; }                   // -ENOENT
+    const auto parent = fs::lookup_parent(out.full);
+    if (!parent.has_value()) { out.err = fs_errno(parent.error()); return false; }
 
     //  ---- 2. 用父目录的能力去授权 ----
     // 为什么是父目录而不是目标：创建/删除/改名改的都是"目录里的一项"，
@@ -485,7 +484,6 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
      * 以前这里按"路径是否跨层"把五项写权利一律清零，结果是只有根目录可写 ——
      * 那是把实现细节（解析走了几层）冒充成了授权策略（参见 ADR-0027）。
      * 上界仍是起点能力：它没有的权利，这里一样判不出来。 */
-    out.parent_cap = dir_cap;
     out.lookup = may_on(dir_cap, fs::Dir_obj::R::Lookup);
     out.write  = may_on(dir_cap, fs::Dir_obj::R::Write);
     out.create = may_on(dir_cap, fs::Dir_obj::R::Create);
@@ -575,21 +573,19 @@ namespace {
 
 [[nodiscard, gnu::noinline]] lib::i64 do_chdir(lib::u64 uptr) noexcept
 {
-    char rel[fs::Cpio_max_name]{};
+    char rel[fs::Max_path]{};
     const lib::i64 cstr_err = read_user_cstr_checked(uptr, rel, sizeof(rel));
     if (cstr_err != 0) { return cstr_err; }      // -EFAULT
     const auto me = proc::current();
 
-    char cbuf[fs::Cpio_max_name]{};
-    char full[fs::Cpio_max_name]{};
+    char cbuf[fs::Max_path]{};
+    char full[fs::Max_path]{};
     if (!path_join(cwd_into(me, cbuf, sizeof(cbuf)), rel, full, sizeof(full))) {
         return -36;                                                          // -ENAMETOOLONG
     }
-    if (!fs::is_dir(full)) {
-        //  区分"不存在"与"存在但不是目录"：POSIX 里这是两个 errno，
-        // 而 `cd` 的失败路径正是拿它判别的。
-        return (fs::archive_has(full) || fs::overlay_lookup(full, nullptr)) ? -20 : -2;
-    }
+    const auto node = fs::lookup(full);
+    if (!node.has_value()) { return fs_errno(node.error()); }
+    if (node.value().kind != fs::Node_kind::Directory) { return -20; }
     /* 授权：`cd` 是读操作，目标在根之下时需要的只是 `Lookup`。 */
     const bool at_root = str_eq(full, "/");
     const bool ok = at_root
@@ -604,29 +600,17 @@ namespace {
 
 [[nodiscard, gnu::noinline]] lib::i64 do_mkdirat(lib::u64 dirfd, lib::u64 uptr, lib::u64 mode) noexcept
 {
-    char rel[fs::Cpio_max_name]{};
+    char rel[fs::Max_path]{};
     const lib::i64 cstr_err = read_user_cstr_checked(uptr, rel, sizeof(rel));
     if (cstr_err != 0) { return cstr_err; }
     Path_res pr{};
     if (!resolve_path(proc::current(), dirfd, rel, pr)) { return pr.err; }
 
-    const bool exists = str_eq(pr.full, "/") || fs::is_dir(pr.full)
-                        || fs::archive_has(pr.full) || fs::overlay_lookup(pr.full, nullptr);
-    if (exists) {
-        lib::kprintf("[m0] mkdirat: %s 已存在 ⇒ -EEXIST(-17)\n", pr.full);
-        return -17;
-    }
     if (!pr.create) { return -13; }                                          // -EACCES
-    // 归档目录里不能新增名字（理由同 openat_create，参见 ADR-0027 的不变式 3）。
-    if (!str_eq(pr.parent, "/")
-        && !fs::overlay_lookup(pr.parent, nullptr)
-        && (fs::is_dir(pr.parent) || fs::archive_has(pr.parent))) {
-        return -30;                                                          // -EROFS
-    }
     const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
-    const auto made = fs::overlay_mkdir(pr.full, static_cast<lib::u32>(mode), now);
+    const auto made = fs::create(pr.full, fs::Node_kind::Directory, static_cast<lib::u32>(mode), now);
     if (!made.has_value()) {
-        const lib::i64 code = (made.error() == fs::Fs_err::No_space) ? -28 : -5;   // -ENOSPC
+        const lib::i64 code = fs_errno(made.error());
         lib::kprintf("[m0] mkdirat: %s 失败 err=%u ⇒ %d\n", pr.full,
                      static_cast<unsigned long>(static_cast<unsigned>(made.error())),
                      static_cast<long>(code));
@@ -635,33 +619,9 @@ namespace {
     return 0;
 }
 
-/* `unlinkat` 的 rmdir 分支（`AT_REMOVEDIR`）。抽出来是为了让 `do_unlinkat` 回到 40 行以内（参见 S4.7 的规模规则），
- * 判断顺序与 errno 与内联时一字不差：不存在 ENOENT、非目录 ENOTDIR、根 EBUSY、归档 EROFS、
- * 缺 Dir::Unlink EACCES、非空 ENOTEMPTY。顺序要点是先分"不存在"再分"不是目录"（Linux 如此）。 */
-[[nodiscard, gnu::noinline]] lib::i64 unlinkat_rmdir(const Path_res& pr) noexcept
-{
-    const bool is_dir_now = (str_eq(pr.full, "/") || fs::is_dir(pr.full));
-    const bool exists_now = is_dir_now || fs::overlay_open(pr.full).has_value()
-                            || fs::archive_has(pr.full);
-    if (!exists_now) { return -2; }                                           // -ENOENT
-    if (!is_dir_now) { return -20; }                                          // -ENOTDIR
-    if (str_eq(pr.full, "/")) { return -16; }                                 // -EBUSY（根不可删）
-    if (fs::archive_has(pr.full)) {
-        lib::kprintf("[m0] unlinkat: %s 在只读归档里 ⇒ -EROFS(-30)\n", pr.full);
-        return -30;                                                           // -EROFS
-    }
-    if (!pr.unlink) {
-        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink ⇒ -EACCES(-13)\n", pr.full);
-        return -13;
-    }
-    const auto del = fs::overlay_unlink(pr.full);
-    if (!del.has_value()) { return -39; }                                     // -ENOTEMPTY
-    return 0;
-}
-
 [[nodiscard, gnu::noinline]] lib::i64 do_unlinkat(lib::u64 dirfd, lib::u64 uptr, lib::u64 flags) noexcept
 {
-    char rel[fs::Cpio_max_name]{};
+    char rel[fs::Max_path]{};
     const lib::i64 cstr_err = read_user_cstr_checked(uptr, rel, sizeof(rel));
     if (cstr_err != 0) { return cstr_err; }
     /* `AT_REMOVEDIR` 走 rmdir 语义；其余 flag 仍然不支持（保留原来的 EINVAL）。
@@ -676,37 +636,17 @@ namespace {
     Path_res pr{};
     if (!resolve_path(proc::current(), dirfd, rel, pr)) { return pr.err; }
 
-    const bool is_dir_now = (str_eq(pr.full, "/") || fs::is_dir(pr.full));
-    if (flags == kAt_removedir) { return unlinkat_rmdir(pr); }
-
-    if (is_dir_now) { return -21; }                                           // -EISDIR
-    const auto ov = fs::overlay_open(pr.full);
-    if (!ov.has_value()) {
-        /* 归档条目删不掉：它在内核镜像里，改它就是改代码段。 */
-        if (fs::archive_has(pr.full)) {
-            lib::kprintf("[m0] unlinkat: %s 在只读归档里 ⇒ -EROFS(-30)\n", pr.full);
-            return -30;
-        }
-        lib::kprintf("[m0] unlinkat: %s 不存在 ⇒ -ENOENT(-2)\n", pr.full);
-        return -2;
-    }
-    if (!pr.unlink) {
-        lib::kprintf("[m0] unlinkat: %s 缺 Dir::Unlink ⇒ -EACCES(-13)\n", pr.full);
-        return -13;
-    }
-    const auto del = fs::overlay_unlink(pr.full);
-    if (!del.has_value()) { return -39; }                                    // -ENOTEMPTY
-    return 0;
+    if (!pr.unlink) { return -13; }                                          // -EACCES
+    const auto kind = flags == kAt_removedir ? fs::Node_kind::Directory : fs::Node_kind::File;
+    const auto deleted = fs::remove(pr.full, kind);
+    return deleted.has_value() ? 0 : fs_errno(deleted.error());
 }
-
-/* renameat2 的前置校验：同目录 / 源不是目录 / 源在覆盖层里 / 权限 / 目标不是目录 / 目标不在归档。
- * 抽出来是把 43 行的 do_renameat2 降下来，顺序与判断一字不改。0 = 通过。 */
 
 [[nodiscard, gnu::noinline]] lib::i64 do_renameat2(lib::u64 oldfd, lib::u64 oldp, lib::u64 newfd,
                                     lib::u64 newp, lib::u64 flags) noexcept
 {
-    char rold[fs::Cpio_max_name]{};
-    char rnew[fs::Cpio_max_name]{};
+    char rold[fs::Max_path]{};
+    char rnew[fs::Max_path]{};
     const lib::i64 e_old = read_user_cstr_checked(oldp, rold, sizeof(rold));
     if (e_old != 0) { return e_old; }
     const lib::i64 e_new = read_user_cstr_checked(newp, rnew, sizeof(rnew));
@@ -721,10 +661,10 @@ namespace {
     if (!resolve_path(me, oldfd, rold, po)) { return po.err; }
     if (!resolve_path(me, newfd, rnew, pn)) { return pn.err; }
 
-    if (const lib::i64 pre = rename_check_pair(po, pn); pre != 0) { return pre; }
-    const auto mv = fs::overlay_rename(po.full, pn.full);
+    if (!po.rn_src || !pn.rn_tgt) { return -13; }                            // -EACCES
+    const auto mv = fs::rename(po.full, pn.full);
     if (!mv.has_value()) {
-        const lib::i64 code = (mv.error() == fs::Fs_err::Exists) ? -17 : -5;
+        const lib::i64 code = fs_errno(mv.error());
         lib::kprintf("[m0] renameat2: %s -> %s 失败 err=%u ⇒ %d\n", po.full, pn.full,
                      static_cast<unsigned long>(static_cast<unsigned>(mv.error())),
                      static_cast<long>(code));
@@ -1143,7 +1083,7 @@ namespace {
 
 /* 原第 129-140 行：拿到既有条目的号。返回 >= 0 是条目号，< 0 是 errno。 */
 /* 原第 129-140 行：拿到既有条目的号。
- * 注意：条目号不能用"负数即错误"的哨兵 —— overlay_open 返回的是 Overlay_tag | idx
+ * 注意：条目号不能用"负数即错误"的哨兵 —— fs::open 可返回带高位标记的文件身份
  * （带高位标签），转成有符号数就是负数，会把合法条目误判成 errno。本批次第一次提交
  * 正是踩了这个，被 b3 的 openat 判据抓到。所以用结构体把条目号与错误分开。 */
 
@@ -1168,7 +1108,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
 
     switch (nr) {
     case Nr_execve: {
-        char path[fs::Cpio_max_name]{};
+        char path[fs::Max_path]{};
         const lib::i64 path_err = read_user_cstr_checked(a0, path, sizeof(path));
         if (path_err != 0) { f.x[10] = static_cast<u64>(path_err); break; }
 

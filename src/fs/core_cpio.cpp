@@ -1,4 +1,4 @@
-#include <kernel/fs/fs.hpp>
+#include "internal.hpp"
 
 #include <kernel/lib/core_optional.hpp>
 

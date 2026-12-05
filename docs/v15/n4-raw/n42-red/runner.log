@@ -1,0 +1,15 @@
+[m0] N2 waits: parks=66 events=1 timeouts=1 interrupts=64 active=0 timer-switches=2
+n4: FAIL archive rmdir is read-only
+n4: FAIL unmounted volume root is ENODEV
+n4: FAIL unmounted volume root cannot become a RAM file
+n4: FAIL repeated leading slash still reserves volume
+n4: FAIL unmounted volume create is ENODEV
+n4: FAIL unmounted volume mkdir is ENODEV
+n4: FAIL unmounted volume unlink is ENODEV
+n4: FAIL unmounted volume chdir is ENODEV
+n4: FAIL unmounted volume stat is ENODEV
+n4: FAIL rename into unmounted volume is ENODEV
+n4: DONE checks=48 fails=10
+n4: child status=1
+PANIC: file identity selftest failed
+FAIL: docs/v15/n4-raw/n42-red

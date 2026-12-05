@@ -1,5 +1,5 @@
 /**
- * @brief 通过真实 syscall 验证打开文件的身份与目录句柄。
+ * @brief 通过真实 syscall 验证存储路由、文件身份与目录句柄。
  * @resp 检查改名、删除、同名重建和失败开放的可观察行为。
  * @nonresp 不读取内核槽位，不预设存储后端编号。
  * @onfail 报出失败标签，最终以非零退出。
@@ -164,6 +164,61 @@ void check_queued_file() noexcept
     close(sockets[1]);
     (void)unlink("/n4-queue");
 }
+void check_archive_route() noexcept
+{
+    const auto archive = open("/hello.txt", 0);
+    check(archive >= 3 && reads(archive, 'h'), "archive file serves original bytes");
+    close(archive);
+    check(open("/hello.txt", 1) == -30, "archive write open is read-only");
+    check(open("/bin/n42", 66) == -30, "archive child create is read-only");
+    check(mkdir("/bin/n42") == -30, "archive mkdir is read-only");
+    check(unlink("/bin", 0x200) == -30, "archive rmdir is read-only");
+
+    const auto bin = open("/bin", 0x10000);
+    check(bin >= 3 && open("n42", 66, static_cast<u64>(bin)) == -30,
+          "archive dirfd create is read-only");
+    (void)usr::sys2(usr::Nr_cap_rights_limit, static_cast<u64>(bin), 0x03);
+    check(bin >= 3 && open("n42", 66, static_cast<u64>(bin)) == -13,
+          "missing Create stays distinct from read-only");
+    close(bin);
+}
+
+void check_unmounted_route() noexcept
+{
+    check(open("/data", 0) == -19, "unmounted volume root is ENODEV");
+    const auto attempted = open("/data", 66);
+    check(attempted == -19, "unmounted volume root cannot become a RAM file");
+    close(attempted);
+    if (attempted >= 3) { (void)unlink("/data"); }
+    check(open("//data", 0) == -19, "repeated leading slash still reserves volume");
+    check(open("/data/item", 66) == -19, "unmounted volume create is ENODEV");
+    check(mkdir("/data/item") == -19, "unmounted volume mkdir is ENODEV");
+    check(unlink("/data/item") == -19, "unmounted volume unlink is ENODEV");
+    check(usr::sys1(usr::Nr_chdir, address("/data")) == -19, "unmounted volume chdir is ENODEV");
+    u8 stat[128]{};
+    check(usr::sys4(usr::Nr_newfstatat, Cwd, address("/data/item"), address(stat), 0) == -19,
+          "unmounted volume stat is ENODEV");
+}
+
+void check_ram_route() noexcept
+{
+    const auto fd = open("/data-n42", 66);
+    check(fd >= 3 && write_byte(fd, 'T'), "near-volume name is writable RAM");
+    const auto reopened = open("/data-n42", 0);
+    check(reopened >= 3 && reads(reopened, 'T'), "near-volume name reopens");
+    close(reopened);
+    check(usr::sys6(usr::Nr_renameat2, Cwd, address("/data-n42"), Cwd,
+                    address("/hello.txt"), 0, 0) == -30 && reads(fd, 'T'),
+          "archive rename target rejects change");
+    check(usr::sys6(usr::Nr_renameat2, Cwd, address("/data-n42"), Cwd,
+                    address("/bin/n42"), 0, 0) == -18,
+          "cross-directory rename is EXDEV");
+    check(usr::sys6(usr::Nr_renameat2, Cwd, address("/data-n42"), Cwd,
+                    address("/data/n42"), 0, 0) == -19,
+          "rename into unmounted volume is ENODEV");
+    close(fd);
+    check(unlink("/data-n42") == 0, "near-volume name is removed");
+}
 } // namespace
 
 extern "C" void _start(long, char**) noexcept
@@ -175,6 +230,9 @@ extern "C" void _start(long, char**) noexcept
     check_failed_open();
     check_queued_file();
     check_reuse();
+    check_archive_route();
+    check_unmounted_route();
+    check_ram_route();
     usr::write_str("n4: DONE checks=");
     usr::write_num(static_cast<u64>(g_checks));
     usr::write_str(" fails=");

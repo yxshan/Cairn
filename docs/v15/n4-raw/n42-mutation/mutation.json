@@ -1,0 +1,9 @@
+{
+  "base": "isolated-copy",
+  "file": "src/fs/fs.cpp",
+  "change": "Remove the complete-component check; treat /data-* as reserved.",
+  "original_source_sha256": "6a98df6f7980ba0f4a585f04d7e1fc892d1fff2bf38f5c38240268f523bcbc97",
+  "mutated_source_sha256": "50b972c9aa07a6290e50e2797135081648fc214fb1898d9d4df6a4984d383005",
+  "expected_probe": "near-volume name is writable RAM",
+  "runner_exit_code": 1
+}

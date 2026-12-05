@@ -1,4 +1,4 @@
-#include <kernel/fs/fs.hpp>
+#include "internal.hpp"
 
 /**
  * @brief overlay：initramfs 之上的可写覆盖层。
@@ -137,21 +137,6 @@ bool overlay_linked(lib::u64 entry) noexcept
     return index_ok(idx) && g_slots[idx].linked();
 }
 
-bool overlay_lookup(const char* path, Overlay_info* out) noexcept
-{
-    if (path == nullptr) { return false; }
-    const lib::u64 idx = find_index(path);
-    if (!index_ok(idx)) { return false; }
-    if (out != nullptr) {
-        out->used   = true;
-        out->is_dir = g_slots[idx].is_dir;
-        out->size  = g_slots[idx].size;
-        out->mode  = g_slots[idx].mode;
-        out->mtime = g_slots[idx].mtime;
-    }
-    return true;
-}
-
 lib::Result<lib::u64, Fs_err> overlay_open(const char* path) noexcept
 {
     if (path == nullptr) { return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
@@ -274,7 +259,7 @@ lib::Result<lib::Unit, Fs_err> overlay_unlink(const char* path) noexcept
             if (same && g_slots[k].name[plen] == '/') { child[0] = 1; break; }
         }
         if (child[0] != 0) {
-            return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_space) };
+            return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::Not_empty) };
         }
     }
     unlink_slot(g_slots[idx]);

@@ -1,6 +1,6 @@
 /**
  * @brief fs 子系统的 syscall 实现（路径解析、openat、目录项、时间戳、改名、fstatat、getcwd）。
- * @resp   实现 openat / newfstatat / getdents64 / utimensat / renameat2 / getcwd 的语义与错误码。
+ * @resp   实现 openat / newfstatat / getdents64 / utimensat / getcwd 的语义与错误码。
  * @nonresp 不做分派 —— 分表调度仍留在 `syscall.cpp` 的 `on_user_ecall` 里。
  * @onfail 语义不符时由 b3 的系统调用判据与 `make test` 报红，不降级为警告。
  * @note   单独成文件是为了消掉 `syscall.cpp` 的 Divergent Change（一个文件因多种无关原因被改）。
@@ -20,6 +20,27 @@ constexpr fs::File_obj::Spec kGrant_read_only { 0x0F };   // Read|Seek|GetAttr|E
 constexpr fs::File_obj::Spec kGrant_write_only{ 0x36 };   // Write|Truncate|Seek|GetAttr
 constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
 
+[[nodiscard]] lib::i64 fs_errno(fs::Fs_err error) noexcept
+{
+    using fs::Fs_err;
+    switch (error) {
+        case Fs_err::No_entry: return -2;           // ENOENT
+        case Fs_err::Not_a_file: return -2;
+        case Fs_err::Busy: return -16;              // EBUSY
+        case Fs_err::Exists: return -17;            // EEXIST
+        case Fs_err::Cross_directory: return -18;   // EXDEV
+        case Fs_err::Unmounted_volume: return -19;  // ENODEV
+        case Fs_err::Not_directory: return -20;    // ENOTDIR
+        case Fs_err::Is_dir: return -21;            // EISDIR
+        case Fs_err::Too_big: return -27;           // EFBIG
+        case Fs_err::No_space: return -28;          // ENOSPC
+        case Fs_err::Read_only: return -30;         // EROFS
+        case Fs_err::Name_too_long: return -36;     // ENAMETOOLONG
+        case Fs_err::Not_empty: return -39;         // ENOTEMPTY
+        default: return -5;                        // EIO
+    }
+}
+
 [[nodiscard]] lib::i64 do_openat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
 {
     constexpr lib::u64 kO_WRONLY = 1, kO_RDWR = 2, kO_CREAT = 0x40, kO_EXCL = 0x80,
@@ -36,7 +57,7 @@ constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
     req.want_dir    = (a2 & kO_DIRECTORY) != 0;
     req.o_cloexec   = (a2 & 0x8'0000ull) != 0;
 
-    char rel[fs::Cpio_max_name]{};
+    char rel[fs::Max_path]{};
     const lib::i64 cstr_err = read_user_cstr_checked(a1, rel, sizeof(rel));
     if (cstr_err != 0) { return cstr_err; }
 
@@ -46,15 +67,9 @@ constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
     const auto p = openat_perm_of(me, w);
     if (p.err != 0) { return p.err; }
 
-    /* ---- 3. 目标存在吗？覆盖层优先，然后归档 ---- */
-    const bool target_is_dir = str_eq(w.full, "/") || fs::is_dir(w.full);
-    const auto ov = fs::overlay_open(w.full);
-    const bool in_overlay = ov.has_value();
-    bool in_archive = false;
-    if (!in_overlay && !target_is_dir) { in_archive = fs::archive_has(w.full); }
-    const bool exists = target_is_dir || in_overlay || in_archive;
-
-    if (exists) { return openat_existing(me, w, req, p, target_is_dir, ov); }
+    const auto node = fs::lookup(w.full);
+    if (node.has_value()) { return openat_existing(me, w, req, p, node.value()); }
+    if (node.error() != fs::Fs_err::No_entry) { return fs_errno(node.error()); }
     return openat_create(me, w, req, p, a3);
 }
 
@@ -71,7 +86,7 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
 {
     Openat_cwd r;
     if (rel[0] == '/') { return r; }
-    char cbuf[fs::Cpio_max_name]{};
+    char cbuf[fs::Max_path]{};
     const char* c = cwd_into(me, cbuf, sizeof(cbuf));
     if (str_eq(c, "/")) { return r; }
     lib::usize k = 0;
@@ -115,11 +130,8 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
 [[nodiscard]] Openat_perm openat_perm_of(proc::Pid me, const Openat_where& w) noexcept
 {
     Openat_perm p;
-    char parent[fs::Cpio_max_name]{}, base[fs::Cpio_max_name]{};
-    if (!path_split(w.full, parent, sizeof(parent), base, sizeof(base))) {
-        p.err = -36; return p;
-    }
-    if (!fs::is_dir(parent)) { p.err = -2; return p; }                    // -ENOENT
+    const auto parent = fs::lookup_parent(w.full);
+    if (!parent.has_value()) { p.err = fs_errno(parent.error()); return p; }
 
     auto& sp = proc::space_of(me);
     const auto may_on = [&sp](lib::Slot_id c, fs::Dir_obj::R r) {
@@ -127,8 +139,6 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     };
     /* 同 resolve_path：权威来自起点能力，不按路径深浅清零（参见 ADR-0027）。
      * 上界仍是调用者持有的那份 —— 它没有 Write/Create 时下面照样判否。 */
-    p.parent_cap = w.dir_cap;
-    p.derived    = false;
     p.p_lookup   = may_on(w.dir_cap, fs::Dir_obj::R::Lookup);
     p.p_write    = may_on(w.dir_cap, fs::Dir_obj::R::Write);
     p.p_create   = may_on(w.dir_cap, fs::Dir_obj::R::Create);
@@ -153,7 +163,7 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
 }
 
 [[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w,
-                                                  const Openat_req& req) noexcept
+                                                  const Openat_req& req, lib::u64 did) noexcept
 {
     if (req.wr || req.want_trunc) { return -21; }                         // -EISDIR
     /* 目录 fd 的权利 = 派生上限 ∩ 源能力的权利（参见 ADR-0027 决策二）：
@@ -162,8 +172,6 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
      * 仍可 mkdirat/unlinkat，判的是目录本身的写权限。 */
     auto& sp = proc::space_of(me);
     const auto src = sp.mask_of(w.dir_cap);
-    lib::u64 did = 0;
-    if (!fs::dir_id(w.full, did)) { return -2; }
     const lib::u64 fd = install_fd<fs::Dir_obj, fs::Dir_obj::full()>(
         me, proc::Fd_kind_dir, did, req.o_cloexec, 0, false);
     if (fd == 0) { return -24; }                                          // -EMFILE
@@ -181,24 +189,20 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
 
 [[nodiscard]] lib::i64 openat_existing(proc::Pid me, const Openat_where& w,
                                               const Openat_req& req, const Openat_perm& p,
-                                              bool target_is_dir,
-                                              const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept
+                                              const fs::Node& node) noexcept
 {
     if (req.want_creat && req.want_excl) { return -17; }
     if (!p.p_lookup) { return -13; }
-    if (target_is_dir) { return openat_existing_dir(me, w, req); }
+    if (node.kind == fs::Node_kind::Directory) {
+        return openat_existing_dir(me, w, req, node.id);
+    }
     if (req.want_dir) { return -20; }
     /* 写意图先过权利：缺 Write 是 -EACCES，与存储是不是只读无关。
      * `O_TRUNC` 也改文件内容，所以一并要求写授权（参见 ADR-0026）。 */
     if ((req.wr || req.want_trunc) && !p.p_write) { return -13; }
-    if (!ov.has_value()) {
-        //  归档条目是只读存储：写意图与截断都在这里回 -EROFS，
-        // 而不是先给一个看起来能写的 fd、等 write 时才失败。
-        if (req.wr || req.want_trunc) { return -30; }
-    }
-    const auto got = ov.has_value() ? ov : fs::open(w.full);
-    if (!got.has_value()) { return -2; }
-    const auto entry = got.value();
+    if (node.read_only && (req.wr || req.want_trunc)) { return -30; }
+    if (node.kind != fs::Node_kind::File) { return -2; }
+    const auto entry = node.id;
     lib::u64 offset = 0;
     if (req.want_append && !req.want_trunc) {
         const auto size = fs::size_of(entry);
@@ -206,9 +210,12 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
     }
     const auto fd = install_file_fd(me, req, entry, offset);
     if (fd == 0) { return -24; }
-    if (req.want_trunc && !fs::overlay_truncate(entry).has_value()) {
-        close_fd(me, fd);
-        return -5;
+    if (req.want_trunc) {
+        const auto truncated = fs::truncate(entry);
+        if (!truncated.has_value()) {
+            close_fd(me, fd);
+            return fs_errno(truncated.error());
+        }
     }
     return static_cast<lib::i64>(fd);
 }
@@ -220,26 +227,12 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
 {
     if (!req.want_creat) { return -2; }                                   // -ENOENT
     if (!p.p_create) { return -13; }                                      // -EACCES
-    /* 父目录若只存在于归档（只读下层），就不能在它里面新增名字 —— 那会在覆盖层里
-     * 造一个同名影子，把归档里的系统文件顶掉。以前这条被"跨层即只读"顺带挡住，
-     * 拆掉那条之后必须在这里明写（参见 ADR-0027 的不变式 3）。 */
-    {
-        char pdir[fs::Cpio_max_name]{}, pbase[fs::Cpio_max_name]{};
-        if (path_split(w.full, pdir, sizeof(pdir), pbase, sizeof(pbase))
-            && !str_eq(pdir, "/")            // 根是覆盖层的挂载点，本身可写
-            && !fs::overlay_lookup(pdir, nullptr)
-            && (fs::is_dir(pdir) || fs::archive_has(pdir))) {
-            return -30;                                                   // -EROFS
-        }
-    }
     const auto now = static_cast<lib::u32>(arch::read_time() / 10'000'000ull);
-    const auto made = fs::overlay_create(w.full, static_cast<lib::u32>(mode), now);
-    if (!made.has_value()) {
-        return (made.error() == fs::Fs_err::No_space) ? -28 : -5;         // -ENOSPC / -EIO
-    }
+    const auto made = fs::create(w.full, fs::Node_kind::File, static_cast<lib::u32>(mode), now);
+    if (!made.has_value()) { return fs_errno(made.error()); }
     const auto fd = install_file_fd(me, req, made.value(), 0);
     if (fd == 0) {
-        (void)fs::overlay_unlink(w.full);
+        (void)fs::remove(w.full, fs::Node_kind::File);
         return -24;
     }
     return static_cast<lib::i64>(fd);
@@ -250,25 +243,25 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
  *  文件另填 ino / size / mtime。
  * @param[out] st    128 字节的内核侧缓冲。
  * @param[in]  full  规范化后的绝对路径。
- * @return 目标存在为真；不存在为假（调用方回 -ENOENT）。
- * @note 时间戳从条目来：`utimensat` 写进去的值必须在这里读得回来，
- *       否则那条系统调用就是假成功（写到 0 与 1970 是同一种病）。
+ * @return 成功为 0，查找失败为负 errno。
  */
-[[nodiscard]] static bool fstatat_fill(lib::u8* st, const char* full) noexcept
+[[nodiscard]] static lib::i64 fstatat_fill(lib::u8* st, const char* full) noexcept
 {
-    const bool dir = fs::is_dir(full);
+    const auto node = fs::lookup(full);
+    if (!node.has_value()) { return fs_errno(node.error()); }
+    const auto entry = node.value().id;
+    const bool dir = node.value().kind == fs::Node_kind::Directory;
     if (!dir) {
-        const auto e = fs::open(full);
-        if (!e.has_value()) { return false; }
-        wr_le64(st + 8, e.value());                                          // st_ino
-        const auto sz = fs::size_of(e.value());
+        if (node.value().kind != fs::Node_kind::File) { return -2; }
+        wr_le64(st + 8, entry);                                          // st_ino
+        const auto sz = fs::size_of(entry);
         wr_le64(st + 48, sz.has_value() ? sz.value() : 0);                   // st_size
-        const lib::u64 mt = fs::mtime_of(e.value());
+        const lib::u64 mt = fs::mtime_of(entry);
         for (unsigned k = 0; k < 3; ++k) { wr_le64(st + 72 + k * 16, mt); }
     }
     wr_le32(st + 16, dir ? 0x41EDu : 0x81A4u);                               // 040755 / 0100644
     wr_le32(st + 20, 1);                                                     // st_nlink
-    return true;
+    return 0;
 }
 
 [[nodiscard]] lib::i64 do_newfstatat(lib::u64 dirfd, lib::u64 upath, lib::u64 ustat,
@@ -287,7 +280,7 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
     constexpr lib::u64 kAt_no_automount = 0x800;
     if ((flags & ~(kAt_symlink_nofollow | kAt_no_automount)) != 0) { return -22; }  // -EINVAL
 
-    char rel[fs::Cpio_max_name]{};
+    char rel[fs::Max_path]{};
     const lib::i64 cstr_err = read_user_cstr_checked(upath, rel, sizeof(rel));
     if (cstr_err != 0) { return cstr_err; }    // -EFAULT
 
@@ -299,7 +292,8 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
     if (!pr.lookup) { return -13; }                                         // -EACCES
 
     lib::u8 st[128]{};
-    if (!fstatat_fill(st, pr.full)) { return -2; }                           // -ENOENT
+    const auto filled = fstatat_fill(st, pr.full);
+    if (filled != 0) { return filled; }
     arch::copy_to_user(ustat, st, sizeof(st));
     return static_cast<lib::i64>(0);
 }
@@ -311,7 +305,7 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
     // v1 不支持  `-EINVAL`（不假装支持）。
     if (a0 == 0) { return static_cast<lib::i64>(-22); }                  // -EINVAL
     if (!vm::user_ok(a0, a1, true)) { return static_cast<lib::i64>(-14); }
-    char cbuf[fs::Cpio_max_name]{};
+    char cbuf[fs::Max_path]{};
     const char* c = cwd_into(proc::current(), cbuf, sizeof(cbuf));
     lib::usize n = 0;
     while (c[n] != 0) { ++n; }
@@ -337,7 +331,7 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
         const auto it = fs::dir_item(dpath, cursor);
         if (!it.valid) { break; }
         lib::u64 nlen = 0;
-        while (nlen < fs::Cpio_max_name && it.name[nlen] != 0) { ++nlen; }
+        while (nlen < fs::Max_path && it.name[nlen] != 0) { ++nlen; }
         lib::u8 rec[300]{};
         const lib::u64 reclen = dent_fill_record(it.is_dir, it.name, cursor, nlen, rec);
         if (used + reclen > a2 || used + reclen > sizeof(out)) { break; }
@@ -396,42 +390,6 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
 }
 
 
-[[nodiscard]] lib::i64 rename_check_pair(const Path_res& po, const Path_res& pn) noexcept
-{
-    if (!str_eq(po.parent, pn.parent)) {
-        lib::kprintf("[m0] renameat2: %s -> %s 跨目录 ⇒ -EXDEV(-18)\n", po.full, pn.full);
-        return -18;
-    }
-    if (fs::is_dir(po.full)) { return -21; }                                 // -EISDIR
-    if (!fs::overlay_open(po.full).has_value()) {
-        if (fs::archive_has(po.full)) {
-            lib::kprintf("[m0] renameat2: %s 在只读归档里 ⇒ -EROFS(-30)\n", po.full);
-            return -30;
-        }
-        return -2;                                                           // -ENOENT
-    }
-    if (!po.rn_src || !pn.rn_tgt) { return -13; }                            // -EACCES
-    if (fs::is_dir(pn.full)) { return -21; }                                 // -EISDIR
-    /* 目标是归档条目：覆盖层不能把它盖掉（那会让"东西还在"这条判据失真）。 */
-    if (!fs::overlay_lookup(pn.full, nullptr) && fs::archive_has(pn.full)) { return -30; }
-    /* 目标的父目录若只存在于归档（只读下层），同样不能在它里面新增名字 —— 与
-     * openat_create 的那条保护同源（参见 ADR-0027 的不变式 3）。
-     * 注意：这一格目前【从用户态不可达】—— rename 只允许同目录（跨目录回 -EXDEV），
-     * 而同目录意味着源也在这个归档目录里，源只可能是归档条目，上一段已经拦掉。
-     * 保留它是纵深防御：将来若放开跨目录 rename，它就是唯一拦"造影子顶掉系统文件"的一道。 */
-    {
-        char pdir[fs::Cpio_max_name]{}, pbase[fs::Cpio_max_name]{};
-        if (path_split(pn.full, pdir, sizeof(pdir), pbase, sizeof(pbase))
-            && !str_eq(pdir, "/")            // 根是覆盖层的挂载点，本身可写
-            && !fs::overlay_lookup(pdir, nullptr)
-            && (fs::is_dir(pdir) || fs::archive_has(pdir))) {
-            return -30;                                                   // -EROFS
-        }
-    }
-    return 0;
-}
-
-
 [[nodiscard]] lib::i64 do_utimensat(lib::u64 a0, lib::u64 a1, lib::u64 a2, lib::u64 a3) noexcept
 {
     const auto t = utimens_parse_times(a2);
@@ -444,7 +402,7 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
         /* `futimens(fd, …)`：对打开的文件描述操作 */
         e = utimens_entry_from_fd(me, a0);
     } else {
-        char rel[fs::Cpio_max_name]{};
+        char rel[fs::Max_path]{};
         const lib::i64 cstr_err = read_user_cstr_checked(a1, rel, sizeof(rel));
         if (cstr_err != 0) { return cstr_err; }
         e = utimens_entry_from_path(me, a0, rel);
@@ -499,14 +457,10 @@ Utimens_entry utimens_entry_from_path(proc::Pid me, lib::u64 dirfd, const char* 
     if (!resolve_path(me, dirfd, rel, pr)) { r.err = pr.err; return r; }
     /*  改的是既有对象的元数据：要父目录的 `Lookup`（找得到它）与 `Write`（改得动它）。 */
     if (!pr.lookup || !pr.write) { r.err = -13; return r; }                // -EACCES
-    const auto ovp = fs::overlay_open(pr.full);
-    if (ovp.has_value()) {
-        r.entry = ovp.value();
-    } else {
-        const auto e = fs::open(pr.full);
-        if (!e.has_value()) { r.err = -2; return r; }                      // -ENOENT
-        r.entry = e.value();
-    }
+    const auto node = fs::lookup(pr.full);
+    if (!node.has_value()) { r.err = fs_errno(node.error()); return r; }
+    if (node.value().kind == fs::Node_kind::Other) { r.err = -2; return r; }
+    r.entry = node.value().id;
     return r;
 }
 
@@ -515,16 +469,12 @@ lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexc
 {
     /* UTIME_OMIT 表示"这一格不要改"，没有要写的东西，所以只读存储上也算成功。 */
     if (!want_time) { return 0; }
-    /* 归档条目在只读下层：改它的时间戳必须明说改不了，不能"接受但不记"。
-     * 那种假成功会让调用方以为时间戳已经生效（POSIX 在只读文件系统上回 EROFS）。 */
-    if (!fs::overlay_is(entry)) { return -30; }                          // -EROFS
-    const auto r = fs::overlay_set_mtime(entry, static_cast<lib::u32>(mtime_sec));
-    if (!r.has_value()) { return -5; }
-    return 0;
+    const auto r = fs::set_mtime(entry, static_cast<lib::u32>(mtime_sec));
+    return r.has_value() ? 0 : fs_errno(r.error());
 }
 
 
-[[nodiscard]] bool path_norm(const char* src, char* dst, lib::usize cap) noexcept
+[[nodiscard]] static bool path_norm(const char* src, char* dst, lib::usize cap) noexcept
 {
     lib::usize n = 0;
     while (src[n] != 0) { ++n; }
@@ -586,33 +536,6 @@ struct Join_pos { lib::usize w = 0; bool ok = true; };
     if (!tail.ok) { return false; }
     dst[tail.w] = 0;
     return path_norm(dst, dst, cap);
-}
-
-
-[[nodiscard]] bool path_split(const char* abs, char* parent, lib::usize pcap,
-                              char* base, lib::usize bcap) noexcept
-{
-    lib::usize n = 0;
-    while (abs[n] != 0) { ++n; }
-    if (n == 0 || abs[0] != '/') { return false; }
-    if (n == 1) {
-        if (pcap < 2 || bcap < 2) { return false; }
-        parent[0] = '/'; parent[1] = 0;
-        base[0] = '/'; base[1] = 0;
-        return true;
-    }
-    lib::usize cut = n;
-    while (cut > 1 && abs[cut - 1] != '/') { --cut; }
-    lib::usize plen = (cut > 1) ? (cut - 1) : 1;
-    if (plen + 1 > pcap) { return false; }
-    for (lib::usize i = 0; i < plen; ++i) { parent[i] = abs[i]; }
-    parent[plen] = 0;
-
-    const lib::usize blen = n - cut;
-    if (blen + 1 > bcap) { return false; }
-    for (lib::usize i = 0; i < blen; ++i) { base[i] = abs[cut + i]; }
-    base[blen] = 0;
-    return true;
 }
 
 
