@@ -125,19 +125,38 @@ once = "on"
     return results
 
 
+def exercise_tree(raw, workspace):
+    image = workspace / "tree.img"
+    volume.create(image)
+    mounted = b"[data] mounted /data"
+    results = {}
+    for name in ("tree-write", "tree-finish", "tree-read"):
+        results[name] = boot(raw, image, name, name, mounted)
+    assert results["tree-write"]["image_after"] == results["tree-finish"]["image_before"]
+    assert results["tree-finish"]["image_after"] == results["tree-read"]["image_before"]
+    assert results["tree-read"]["image_after"] == results["tree-read"]["image_before"]
+    space = workspace / "space.img"
+    volume.create(space)
+    results["tree-space"] = boot(raw, space, "tree-space", "tree-space", mounted)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
+    parser.add_argument("--tree", action="store_true", help="run N5.3 directory, rename and capacity probes")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
         parser.error("invalid label")
-    raw = ROOT / "docs/v15/n52-raw" / args.label
+    raw = ROOT / "docs/v15" / ("n53-raw" if args.tree else "n52-raw") / args.label
     raw.mkdir(parents=True, exist_ok=False)
     build = volume.build_arguments() + ["all"]
     with (raw / "build.log").open("wb") as out:
         subprocess.run(build, cwd=ROOT, check=True, stdout=out, stderr=subprocess.STDOUT)
     with tempfile.TemporaryDirectory(prefix="cairn-n52-") as temporary:
         results = exercise(raw, Path(temporary))
+        if args.tree:
+            results.update(exercise_tree(raw, Path(temporary)))
     manifest = {"build": build, "source_sha256": source_hashes(),
                 "kernel_sha256": digest(ROOT / volume.BUILD / "kernel.bin"),
                 "archive_sha256": digest(ROOT / volume.BUILD / "initramfs.cpio"),

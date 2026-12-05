@@ -78,7 +78,12 @@ struct Header {
 [[nodiscard]] bool mounted() noexcept;
 [[nodiscard]] Result<Node> lookup(const char* path) noexcept;
 [[nodiscard]] const Object* object(u64 id) noexcept;
-[[nodiscard]] Result<u64> create(const char* path, u32 mode, u32 now) noexcept;
+[[nodiscard]] Result<u64> create(const char* path, u64 parent, Node_kind kind, u32 mode, u32 now) noexcept;
+[[nodiscard]] Result<lib::Unit> remove(u64 id) noexcept;
+[[nodiscard]] Result<lib::Unit> rename(u64 id, u64 parent, const char* path) noexcept;
+[[nodiscard]] bool hold_file(u64 id) noexcept;
+void drop_file(u64 id) noexcept;
+[[nodiscard]] u64 links(u64 id) noexcept;
 void cancel_create(u64 id) noexcept;
 [[nodiscard]] Result<usize> write(u64 id, u64 offset, const void* src, usize size) noexcept;
 [[nodiscard]] Result<lib::Unit> truncate(u64 id) noexcept;

@@ -39,7 +39,7 @@ using lib::u32;
 
 template <class T, auto S>
 [[nodiscard]] lib::u64 install_fd(proc::Pid me, lib::u8 kind, lib::u64 object, bool cloexec,
-                                  lib::u64 init_offset, bool use_ofd) noexcept
+                                  lib::u64 init_offset, bool use_ofd, bool append = false) noexcept
 {
     auto& sp = proc::space_of(me);
     const auto minted = sp.create<T, lib::GAll, S>(object);
@@ -71,7 +71,7 @@ template <class T, auto S>
             return 0;
         }
         nd.ofd = od;
-        proc::ofd_set(od, proc::Ofd{ true, init_offset });
+        proc::ofd_set(od, proc::Ofd{ true, init_offset, append });
     }
     proc::fd_set(me, fd, nd);
     if (nd.ofd != 0) { proc::ofd_release(nd.ofd); } // fd_set 已取得自己的引用

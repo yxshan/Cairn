@@ -205,17 +205,28 @@ bool decode(const Image& img, const Header& h, Snapshot& out) noexcept
     return true;
 }
 
+static const Object* next_sorted(const Snapshot& snap, u64 previous) noexcept
+{
+    const Object* chosen = nullptr;
+    for (const auto& object : snap.objects) {
+        const auto id = object.record.id;
+        if (id > previous && (chosen == nullptr || id < chosen->record.id)) { chosen = &object; }
+    }
+    return chosen;
+}
+
 Header encode(const Snapshot& snap, Image& out) noexcept
 {
     for (auto& b : out.header) { b = 0; }
     for (auto& b : out.records) { b = 0; }
     Header h{snap.generation, snap.next_id, 0, 0};
-    for (const auto& obj : snap.objects) {
-        if (obj.record.id == 0) { continue; }
-        encode_record(out.records + h.count * Record_size, obj.record, h.bytes);
-        for (usize i = 0; i < obj.record.size; ++i) { out.payload[h.bytes + i] = obj.bytes[i]; }
-        h.bytes += obj.record.size;
+    u64 previous = 0;
+    while (const auto* obj = next_sorted(snap, previous)) {
+        encode_record(out.records + h.count * Record_size, obj->record, h.bytes);
+        for (usize i = 0; i < obj->record.size; ++i) { out.payload[h.bytes + i] = obj->bytes[i]; }
+        h.bytes += obj->record.size;
         ++h.count;
+        previous = obj->record.id;
     }
     const usize aligned = (h.bytes + Sector - 1) / Sector * Sector;
     for (usize i = h.bytes; i < aligned; ++i) { out.payload[i] = 0; }

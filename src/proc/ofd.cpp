@@ -3,8 +3,8 @@
 
 /**
  * @brief 普通文件的共享打开描述池，独立于进程能力与 fd 权利。
- * @resp 保存带代数的描述、共享偏移及 fd/消息持有的引用，最后引用释放时回收。
- * @nonresp 不授权文件操作，不解析文件内容，不实现阻塞 I/O 或状态标志。
+ * @resp 保存带代数的描述、共享偏移、追加标志及 fd/消息持有的引用，最后引用释放时回收。
+ * @nonresp 不授权文件操作，不解析文件内容，不实现文件写入策略。
  * @onfail 分配耗尽返回 0；内部引用协议错误触发断言，不退回私有偏移。
  */
 namespace kernel::proc {
@@ -13,7 +13,7 @@ namespace {
 struct Entry {
     lib::u32 generation = 0;
     lib::u32 refs = 0;
-    lib::u64 offset = 0;
+    Ofd value{};
     lib::u64 file = 0;
     File_drop drop = nullptr;
 };
@@ -44,7 +44,7 @@ lib::u64 ofd_alloc(lib::u64 file, File_drop drop) noexcept
         if (slot.refs != 0 || slot.generation == 0xFFFF'FFFFu) { continue; }
         ++slot.generation;
         slot.refs = 1;
-        slot.offset = 0;
+        slot.value = Ofd{true, 0, false};
         slot.file = file;
         slot.drop = drop;
         return (static_cast<lib::u64>(slot.generation) << 32) | (i + 1);
@@ -56,14 +56,14 @@ lib::Optional<Ofd> ofd_get(lib::u64 id) noexcept
 {
     const auto* slot = lookup(id);
     if (slot == nullptr) { return lib::Optional<Ofd>{}; }
-    return lib::Optional<Ofd>{ Ofd{ true, slot->offset } };
+    return lib::Optional<Ofd>{slot->value};
 }
 
 void ofd_set(lib::u64 id, Ofd value) noexcept
 {
     auto* slot = lookup(id);
     KASSERT(slot != nullptr);
-    slot->offset = value.offset;
+    slot->value = value;
 }
 
 void ofd_retain(lib::u64 id) noexcept

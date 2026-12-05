@@ -200,6 +200,7 @@ lib::Result<lib::usize, Fs_err> read_at(u64 entry, u64 off, void* dst, lib::usiz
 
 bool hold_file(u64 entry) noexcept
 {
+    if (data::owns(entry)) { return data::hold_file(entry); }
     if (overlay_is(entry)) { return overlay_hold_file(entry); }
     const auto mode = mode_of(entry);
     return mode.has_value() && cpio_is_regular(mode.value());
@@ -207,11 +208,13 @@ bool hold_file(u64 entry) noexcept
 
 void drop_file(u64 entry) noexcept
 {
-    if (overlay_is(entry)) { overlay_drop_file(entry); }
+    if (data::owns(entry)) { data::drop_file(entry); }
+    else if (overlay_is(entry)) { overlay_drop_file(entry); }
 }
 
 u64 file_links(u64 entry) noexcept
 {
+    if (data::owns(entry)) { return data::links(entry); }
     return overlay_is(entry) && !overlay_linked(entry) ? 0 : 1;
 }
 
@@ -367,8 +370,7 @@ Fs_result<u64> create(const char* path, Node_kind kind, lib::u32 mode, lib::u32 
     if (!parent.has_value()) { return lib::unexpected(parent.error()); }
     if (parent.value().read_only) { return lib::unexpected(Fs_err::Read_only); }
     if (data::owns(parent.value().id)) {
-        if (kind != Node_kind::File) { return lib::unexpected(Fs_err::Unsupported); }
-        return data::create(path, mode, now);
+        return data::create(path, parent.value().id, kind, mode, now);
     }
     if (kind == Node_kind::Directory) { return overlay_mkdir(path, mode, now); }
     if (kind == Node_kind::File) { return overlay_create(path, mode, now); }
@@ -391,9 +393,26 @@ Fs_result<lib::Unit> remove(const char* path, Node_kind kind) noexcept
     if (dir && (node.value().id == 0 || node.value().id == data::Root)) {
         return lib::unexpected(Fs_err::Busy);
     }
-    if (data::owns(node.value().id)) { return lib::unexpected(Fs_err::Unsupported); }
+    if (data::owns(node.value().id)) { return data::remove(node.value().id); }
     if (node.value().read_only) { return lib::unexpected(Fs_err::Read_only); }
     return overlay_unlink(path);
+}
+
+static Fs_result<lib::Unit> rename_data(const char* from, const char* to) noexcept
+{
+    const auto source = lookup(from);
+    if (!source.has_value()) { return lib::unexpected(source.error()); }
+    if (source.value().kind == Node_kind::Directory) { return lib::unexpected(Fs_err::Is_dir); }
+    const auto target = lookup(to);
+    if (target.has_value()) {
+        if (target.value().id == source.value().id) { return lib::Unit{}; }
+        const auto err = target.value().kind == Node_kind::Directory ? Fs_err::Is_dir : Fs_err::Exists;
+        return lib::unexpected(err);
+    }
+    if (target.error() != Fs_err::No_entry) { return lib::unexpected(target.error()); }
+    const auto parent = lookup_parent(to);
+    if (!parent.has_value()) { return lib::unexpected(parent.error()); }
+    return data::rename(source.value().id, parent.value().id, to);
 }
 
 Fs_result<lib::Unit> rename(const char* from, const char* to) noexcept
@@ -404,7 +423,7 @@ Fs_result<lib::Unit> rename(const char* from, const char* to) noexcept
         return lib::unexpected(Fs_err::Unmounted_volume);
     }
     if (from_data != to_data) { return lib::unexpected(Fs_err::Cross_directory); }
-    if (from_data) { return lib::unexpected(Fs_err::Unsupported); }
+    if (from_data) { return rename_data(from, to); }
     const auto parent = lookup_parent(to);
     if (!parent.has_value()) { return lib::unexpected(parent.error()); }
     const auto len = parent_length(from);

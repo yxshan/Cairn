@@ -26,6 +26,7 @@ constexpr fs::File_obj::Spec kGrant_read_write{ 0x3F };   // 上述两类之并
     switch (error) {
         case Fs_err::No_entry: return -2;           // ENOENT
         case Fs_err::Not_a_file: return -2;
+        case Fs_err::Retry: return -11;             // EAGAIN
         case Fs_err::Busy: return -16;              // EBUSY
         case Fs_err::Exists: return -17;            // EEXIST
         case Fs_err::Cross_directory: return -18;   // EXDEV
@@ -172,14 +173,14 @@ static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 en
     // 授权按本次访问模式裁定，打开描述只保存共享状态。
     if (req.acc == kAcc_read_only) {
         return install_fd<fs::File_obj, kGrant_read_only>(me, proc::Fd_kind_file, entry,
-                                                        req.o_cloexec, offset, true);
+                                                        req.o_cloexec, offset, true, req.want_append);
     }
     if (req.acc == kAcc_write_only) {
         return install_fd<fs::File_obj, kGrant_write_only>(me, proc::Fd_kind_file, entry,
-                                                         req.o_cloexec, offset, true);
+                                                         req.o_cloexec, offset, true, req.want_append);
     }
     return install_fd<fs::File_obj, kGrant_read_write>(me, proc::Fd_kind_file, entry,
-                                                      req.o_cloexec, offset, true);
+                                                      req.o_cloexec, offset, true, req.want_append);
 }
 
 [[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w,

@@ -189,10 +189,6 @@ lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexc
                                   const lib::Optional<proc::File_desc>& d,
                                   lib::u64 uva, lib::u64 len) noexcept
 {
-    //  先过权利，再看存储。缺 `File::Write` 说明这个 fd 在这条方向上没有写权利
-    // （例如它以 `O_RDONLY` 打开，或写权利后来被 `cap_rights_limit` 收窄掉）。
-    // 这两种在能力模型里是同一件事，所以只能共用一个 errno；按 POSIX 用 `-EBADF`
-    // （与 `read_file` 对齐）。存储只读是另一道边界，那道回 `-EROFS`（参见 ADR-0026）。
     if (!proc::space_of(me).usable_raw(d.value().cap, cap::Kind::File,
                                        static_cast<lib::u16>(fs::File_obj::R::Write),
                                        0)) {
@@ -200,14 +196,19 @@ lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexc
     }
     const auto ofd = proc::ofd_get(d.value().ofd);
     if (!ofd.has_value()) { return -9; }
-    const lib::u64 start = ofd.value().offset;
+    auto position = ofd.value();
+    if (position.append) {
+        const auto size = fs::size_of(d.value().object);
+        if (!size.has_value()) { return fs_errno(size.error()); }
+        position.offset = size.value();
+    }
 
     lib::u8 chunk[kChunk]{};
     lib::u64 done = 0;
     while (done < len) {
         const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
         arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
-        const auto w = fs::write_at(d.value().object, start + done, chunk,
+        const auto w = fs::write_at(d.value().object, position.offset + done, chunk,
                                          static_cast<lib::usize>(n));
         // 一次都没写进去时把 errno 透出去（容量上限是 `-EFBIG`）；
         // 已经写了若干字节就是短写，按 POSIX 返回累计值。
@@ -220,7 +221,7 @@ lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexc
     }
     // 偏移只在真的写了东西时才推进，而且推进量与返回值一致 ——
     // 短写时如果按请求长度推进，下一次写就会跳过一段没写过的位置。
-    advance_offset(d.value().ofd, ofd.value(), done);
+    advance_offset(d.value().ofd, position, done);
     return static_cast<lib::i64>(done);
 }
 
@@ -434,6 +435,13 @@ lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
 }
 
 
+[[nodiscard]] static lib::i64 file_status_flags(const proc::File_desc& fd) noexcept
+{
+    if (fd.kind == proc::Fd_kind_channel) { return 0x800; }
+    const auto ofd = proc::ofd_get(fd.ofd);
+    return ofd.has_value() && ofd.value().append ? 0x400 : 0;
+}
+
 [[nodiscard]] lib::i64 do_fcntl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
 {
     //  fcntl(fd, cmd, arg) —— v1 只做与 fd 生命周期有关的那几条（busybox 实测调用 23 次）：
@@ -457,9 +465,8 @@ lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
         proc::fd_set(me, a0, nd);
         return 0;
     }
-    case 3:                                     // F_GETFL：v1 只有"读/写"两种能力
-        return static_cast<lib::i64>((d.value().kind == 2) ? 0x800u   /* O_NONBLOCK（管道是非阻塞的） */
-                                     : ((d.value().kind == 1) ? 0u : 0u));
+    case 3:                                     // F_GETFL
+        return file_status_flags(d.value());
     case 4:                                     // F_SETFL：接受并忽略（非阻塞恒真）
         return 0;
     default:

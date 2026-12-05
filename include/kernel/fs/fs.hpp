@@ -130,6 +130,7 @@ enum class Fs_err : lib::u8 {
     Read_only,
     Unmounted_volume,
     Device_error,
+    Retry,
     Unsupported,
     Invalid_name,
     Sync_unsupported,   // 卷没有可用的持久同步后端

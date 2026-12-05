@@ -95,6 +95,7 @@ inline constexpr lib::u8 Fd_kind_console = 4;   // 控制台字符设备，读�
 struct Ofd {
     bool     used   = false;   // F14
     lib::u64 offset = 0;
+    bool     append = false;
 };
 
 struct File_desc {
@@ -112,9 +113,9 @@ struct File_desc {
 /** @brief 分配一份打开描述。成功接管文件引用，最后释放时调用 drop；失败仍由调用方持有。 */
 using File_drop = void (*)(lib::u64) noexcept;
 [[nodiscard]] lib::u64 ofd_alloc(lib::u64 file = 0, File_drop drop = nullptr) noexcept;
-/** @brief 读取共享偏移副本；无效或陈旧 ID 返回空，不授予文件操作权。 */
+/** @brief 读取共享偏移和状态副本；无效或陈旧 ID 返回空，不授予文件操作权。 */
 [[nodiscard]] lib::Optional<Ofd> ofd_get(lib::u64 id) noexcept;
-/// @brief 写回有效描述的偏移；调用者须持有引用，当前在无让出的 syscall 内串行使用。
+/// @brief 写回有效描述的共享状态；调用者须持有引用，当前在无让出的 syscall 内串行使用。
 void ofd_set(lib::u64 id, Ofd value) noexcept;
 /// @brief 为 fd 或排队消息保留引用；传入无效 ID 属于内部协议错误。
 void ofd_retain(lib::u64 id) noexcept;

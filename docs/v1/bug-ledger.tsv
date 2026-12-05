@@ -83,3 +83,4 @@ v15-ram-file-identity	high	v15-N4	src/fs/overlay.cpp:unknown	删名后旧普通�
 v15-ram-dir-identity	high	v15-N4	src/fs/fs.cpp:unknown	目录枚举变化会使已打开目录的名字解析改指其他目录	closed	unknown	../v15/N4.1-文件身份与打开句柄.md:17
 v15-open-atomic	medium	v15-N4	src/syscall/syscall_fs.cpp:unknown	fd 表满时打开失败仍先创建或截断	closed	unknown	../v15/N4.1-文件身份与打开句柄.md:18
 v15-archive-rmdir-errno	low	v15-N4	src/fs/fs.cpp:unknown	以 AT_REMOVEDIR 删除归档投影目录时误报 ENOTEMPTY，现返回 EROFS	closed	unknown	../v15/N4.2-卷路由与后端接口.md:19
+v15-open-append-eof	medium	v15-N5	src/syscall/syscall_fd.cpp:unknown	O_APPEND 仅在打开时取 EOF，随后 seek 或其他描述追加会使写入覆盖旧字节	closed	unknown	../v15/N5.3-持久目录与文件操作.md:17

@@ -16,6 +16,8 @@ struct Volume {
     Snapshot saved{};
     Snapshot next{};
     Image image{};
+    u64 generations[Max_objects]{};
+    u32 refs[Max_objects]{};
     usize active = 0;
     bool mounted = false;
     bool frozen = false;
@@ -90,12 +92,25 @@ void discard_unlinked(Volume& v) noexcept
     v.saved = v.work;
 }
 
-Object* mutable_object(u64 id) noexcept
+constexpr u64 Slot_bits = 5;
+constexpr u64 Generation_max = (Tag - 1) >> Slot_bits;
+static_assert(Max_objects == (1u << Slot_bits));
+
+usize slot_of(u64 handle) noexcept { return handle & (Max_objects - 1); }
+
+u64 handle_of(const Volume& v, usize slot) noexcept
 {
-    const auto index = id & ~Tag;
-    if (!mounted() || !owns(id) || index >= Max_objects) { return nullptr; }
-    auto& object = volume().work.objects[index];
-    return object.record.id == 0 ? nullptr : &object;
+    return Tag | (v.generations[slot] << Slot_bits) | slot;
+}
+
+Object* mutable_object(u64 handle) noexcept
+{
+    if (!mounted() || !owns(handle)) { return nullptr; }
+    auto& v = volume();
+    const auto index = slot_of(handle);
+    auto& object = v.work.objects[index];
+    if (handle_of(v, index) != handle || object.record.id == 0) { return nullptr; }
+    return &object;
 }
 
 const char* relative(const char* path) noexcept
@@ -124,6 +139,54 @@ void store_link(Record& target, const Record& source) noexcept
     for (usize i = 0; i <= source.length; ++i) { target.name[i] = source.name[i]; }
 }
 
+void unlink_record(Record& r) noexcept
+{
+    r.parent = 0;
+    r.length = 0;
+    r.name[0] = 0;
+}
+
+struct Name {
+    const char* text = nullptr;
+    usize length = 0;
+};
+
+Result<Name> leaf_name(const char* path) noexcept
+{
+    const char* last = path;
+    const char* end = path;
+    for (; *end != 0; ++end) {
+        if (*end == '/') { last = end + 1; }
+    }
+    const auto length = static_cast<usize>(end - last);
+    if (length > Max_name) { return lib::unexpected(Fs_err::Name_too_long); }
+    if (!valid_name(last, length)) { return lib::unexpected(Fs_err::Invalid_name); }
+    return Name{last, length};
+}
+
+void link_record(Record& r, u64 parent, Name name) noexcept
+{
+    r.parent = parent;
+    r.length = static_cast<u8>(name.length);
+    for (usize i = 0; i < name.length; ++i) { r.name[i] = name.text[i]; }
+    r.name[name.length] = 0;
+}
+
+void collect_work(Volume& v, usize index) noexcept
+{
+    auto& r = v.work.objects[index].record;
+    if (index != 0 && r.parent == 0 && v.refs[index] == 0) { r.id = 0; }
+}
+
+usize free_slot(const Volume& v) noexcept
+{
+    for (usize i = 1; i < Max_objects; ++i) {
+        if (v.work.objects[i].record.id == 0 && v.saved.objects[i].record.id == 0
+            && v.generations[i] < Generation_max) { return i; }
+    }
+    return Max_objects;
+}
+
 void commit_file(Volume& v, usize index) noexcept
 {
     const auto old_link = v.saved.objects[index].record;
@@ -131,7 +194,45 @@ void commit_file(Volume& v, usize index) noexcept
     store_link(v.next.objects[index].record, old_link);
 }
 
-void commit_dir(Volume& v, usize index) noexcept
+bool prune_detached(Volume& v, usize index) noexcept
+{
+    auto& r = v.next.objects[index].record;
+    if (r.id == 0) { return false; }
+    if (r.parent != 0 && index_of(v.next, r.parent) == Max_objects) { unlink_record(r); }
+    if (r.parent != 0 || v.work.objects[index].record.id != 0) { return false; }
+    r = {};
+    return true;
+}
+
+void prune_snapshot(Volume& v) noexcept
+{
+    // Revisit descendants of erased directories regardless of slot order.
+    for (;;) {
+        bool erased = false;
+        for (usize i = 1; i < Max_objects; ++i) { erased |= prune_detached(v, i); }
+        if (!erased) { return; }
+    }
+}
+
+bool commit_child(Record& saved, const Object& work, u64 parent) noexcept
+{
+    if (work.record.id == 0 || work.record.parent != parent) {
+        if (saved.parent == parent) { unlink_record(saved); }
+        return true;
+    }
+    if (saved.parent != 0 && saved.parent != parent) { return false; }
+    if (saved.id == 0) {
+        saved.id = work.record.id;
+        saved.kind = work.record.kind;
+        saved.mode = work.record.mode;
+        saved.mtime = work.created;
+        saved.size = 0;
+    }
+    store_link(saved, work.record);
+    return true;
+}
+
+bool commit_dir(Volume& v, usize index) noexcept
 {
     auto& target = v.next.objects[index].record;
     const auto& source = v.work.objects[index].record;
@@ -139,19 +240,13 @@ void commit_dir(Volume& v, usize index) noexcept
     target.kind = Directory;
     target.mtime = source.mtime;
     target.mode = source.mode;
+    bool complete = true;
     for (usize i = 1; i < Max_objects; ++i) {
         const auto& work = v.work.objects[i];
-        if (work.record.id == 0 || work.record.parent != source.id) { continue; }
         auto& saved = v.next.objects[i].record;
-        if (saved.id == 0) {
-            saved.id = work.record.id;
-            saved.kind = work.record.kind;
-            saved.mode = work.record.mode;
-            saved.mtime = work.created;
-            saved.size = 0;
-        }
-        store_link(saved, work.record);
+        complete &= commit_child(saved, work, source.id);
     }
+    return complete;
 }
 
 bool write_slot(Volume& v, usize slot) noexcept
@@ -207,39 +302,90 @@ Result<Node> lookup(const char* path) noexcept
         cursor += n;
     }
     const auto kind = objects[index].record.kind == File ? Node_kind::File : Node_kind::Directory;
-    return Node{Tag | index, kind, false};
+    return Node{handle_of(volume(), index), kind, false};
 }
 
-Result<u64> create(const char* path, u32 mode, u32 now) noexcept
+Result<u64> create(const char* path, u64 parent, Node_kind kind, u32 mode, u32 now) noexcept
 {
     auto& v = volume();
     if (v.frozen) { return lib::unexpected(Fs_err::Device_error); }
-    const char* name = relative(path);
-    while (*name == '/') { ++name; }
-    usize length = 0;
-    while (name[length] != 0 && name[length] != '/') { ++length; }
-    if (name[length] != 0) { return lib::unexpected(Fs_err::Unsupported); }
-    if (length > Max_name) { return lib::unexpected(Fs_err::Name_too_long); }
-    if (!valid_name(name, length)) { return lib::unexpected(Fs_err::Invalid_name); }
-    const auto index = index_of(v.work, 0);
+    const auto name = leaf_name(path);
+    if (!name.has_value()) { return lib::unexpected(name.error()); }
+    const auto* dir = object(parent);
+    if (dir == nullptr || dir->record.kind != Directory) { return lib::unexpected(Fs_err::Not_directory); }
+    const auto index = free_slot(v);
     if (index == Max_objects || v.work.next_id == ~u64{0}) { return lib::unexpected(Fs_err::No_space); }
     auto& obj = v.work.objects[index];
     obj.record = {};
     obj.created = now;
+    ++v.generations[index];
     obj.record.id = v.work.next_id++;
-    obj.record.parent = 1;
-    obj.record.kind = File;
+    obj.record.kind = kind == Node_kind::Directory ? Directory : File;
     obj.record.mode = static_cast<lib::u16>(mode & 0777 & ~0022u);
     obj.record.mtime = now;
-    obj.record.length = static_cast<u8>(length);
-    for (usize i = 0; i < length; ++i) { obj.record.name[i] = name[i]; }
-    return Tag | index;
+    link_record(obj.record, dir->record.id, name.value());
+    return handle_of(v, index);
 }
 
 void cancel_create(u64 id) noexcept
 {
     auto* obj = mutable_object(id);
-    if (obj != nullptr) { obj->record.id = 0; }
+    if (obj != nullptr) { obj->record = {}; }
+}
+
+Status remove(u64 id) noexcept
+{
+    auto& v = volume();
+    if (v.frozen) { return lib::unexpected(Fs_err::Device_error); }
+    auto* obj = mutable_object(id);
+    if (obj == nullptr) { return lib::unexpected(Fs_err::No_entry); }
+    if (id == Root) { return lib::unexpected(Fs_err::Busy); }
+    for (const auto& item : v.work.objects) {
+        if (item.record.id != 0 && item.record.parent == obj->record.id) {
+            return lib::unexpected(Fs_err::Not_empty);
+        }
+    }
+    unlink_record(obj->record);
+    collect_work(v, slot_of(id));
+    return lib::Unit{};
+}
+
+Status rename(u64 id, u64 parent, const char* path) noexcept
+{
+    if (volume().frozen) { return lib::unexpected(Fs_err::Device_error); }
+    const auto name = leaf_name(path);
+    if (!name.has_value()) { return lib::unexpected(name.error()); }
+    const auto* dir = object(parent);
+    auto* target = mutable_object(id);
+    if (target == nullptr) { return lib::unexpected(Fs_err::No_entry); }
+    if (dir == nullptr || dir->record.kind != Directory) { return lib::unexpected(Fs_err::Not_directory); }
+    if (target->record.kind != File) { return lib::unexpected(Fs_err::Is_dir); }
+    link_record(target->record, dir->record.id, name.value());
+    return lib::Unit{};
+}
+
+bool hold_file(u64 id) noexcept
+{
+    const auto* obj = object(id);
+    if (obj == nullptr || obj->record.kind != File) { return false; }
+    ++volume().refs[slot_of(id)];
+    return true;
+}
+
+void drop_file(u64 id) noexcept
+{
+    if (object(id) == nullptr) { return; }
+    auto& v = volume();
+    const auto index = slot_of(id);
+    if (v.refs[index] == 0) { return; }
+    --v.refs[index];
+    collect_work(v, index);
+}
+
+u64 links(u64 id) noexcept
+{
+    const auto* obj = object(id);
+    return obj != nullptr && obj->record.parent != 0 ? 1 : 0;
 }
 
 Result<usize> write(u64 id, u64 off, const void* src, usize size) noexcept
@@ -285,9 +431,12 @@ Status sync(u64 id, Node_kind kind) noexcept
     if (v.frozen) { return lib::unexpected(Fs_err::Device_error); }
     if (v.saved.generation == ~u64{0}) { return lib::unexpected(Fs_err::No_space); }
 
+    const auto index = slot_of(id);
     v.next = v.saved;
-    if (desired == File) { commit_file(v, id & ~Tag); }
-    else { commit_dir(v, id & ~Tag); }
+    bool complete = true;
+    if (desired == File) { commit_file(v, index); }
+    else { complete = commit_dir(v, index); }
+    prune_snapshot(v);
     v.next.generation = v.saved.generation + 1;
     v.next.next_id = v.work.next_id;
     const auto slot = 1 - v.active;
@@ -297,6 +446,7 @@ Status sync(u64 id, Node_kind kind) noexcept
     }
     v.saved = v.next;
     v.active = slot;
+    if (!complete) { return lib::unexpected(Fs_err::Retry); }
     return lib::Unit{};
 }
 
