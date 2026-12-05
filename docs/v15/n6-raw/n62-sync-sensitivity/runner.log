@@ -1,0 +1,18 @@
+PASS: restricted-write
+Traceback (most recent call last):
+  File "/private/tmp/cairn-n62-sync-wix8kfnl/verify/v15/data_volume.py", line 219, in <module>
+    main()
+    ~~~~^^
+  File "/private/tmp/cairn-n62-sync-wix8kfnl/verify/v15/data_volume.py", line 206, in main
+    results = exercise_restricted(raw, workspace)
+  File "/private/tmp/cairn-n62-sync-wix8kfnl/verify/v15/data_volume.py", line 182, in exercise_restricted
+    restarted = boot(raw, image, "restricted-read", restricted_read, mounted)
+  File "/private/tmp/cairn-n62-sync-wix8kfnl/verify/v15/data_volume.py", line 54, in boot
+    probe(tty)
+    ~~~~~^^^^^
+  File "/private/tmp/cairn-n62-sync-wix8kfnl/verify/v15/data_volume.py", line 172, in restricted_read
+    tty.expect(b"\r\nhello from the initramfs\r\n")
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/cairn-n62-sync-wix8kfnl/verify/v15/interactive.py", line 39, in expect
+    raise AssertionError(f"missing {marker!r} from byte {self.offset}")
+AssertionError: missing b'\r\nhello from the initramfs\r\n' from byte 4952

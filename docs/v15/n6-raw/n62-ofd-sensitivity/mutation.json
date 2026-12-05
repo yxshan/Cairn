@@ -1,0 +1,17 @@
+{
+  "expected_observation": "OFD count diverges by two after the capacity failure",
+  "mutated_source": "src/proc/proc.cpp",
+  "source_before": "266b45d68b01249eb49e7049b7d9e7272f4fe426ea759a9fe6dff09b0820daad",
+  "source_after": "61eb214f349c0d2d8b3319f519e4b9173ee52ffb5623f829bcd4eb6d40e3460b",
+  "qemu_exit_observed_by_probe": 1,
+  "command": [
+    "python3",
+    "verify/v15/run.py",
+    "sensitivity",
+    "--stage",
+    "n6",
+    "--fast"
+  ],
+  "kernel_sha256": "09ba19644b0a43bafaaa621fc1442bb10ba901796c20f41b17a8ba9e3c4913d2",
+  "archive_sha256": "2c31625885564c9107b4b95d7da58aaa35c1be56890959b4e8ed561f0a2c7682"
+}

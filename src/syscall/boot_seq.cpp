@@ -276,9 +276,7 @@ extern "C" void kernel_main() noexcept
     lib::kprintf("n4: child status=%u\n", identity.exit_code);
     if (!identity.ok || identity.exit_code != 0) { lib::panic("file identity selftest failed"); }
 
-    const auto launch = run_user_image("/bin/n6", "n6-launch");
-    lib::kprintf("n6: child status=%u\n", launch.exit_code);
-    if (!launch.ok || launch.exit_code != 0) { lib::panic("restricted launch selftest failed"); }
+    if (!verify_restricted_launch()) { lib::panic("restricted launch selftest failed"); }
 
     lib::puts("[m0] V0 reached. halting.\n");
     arch::halt();

@@ -29,6 +29,8 @@ using vm::Phys_addr;
 struct User_run {
     bool     ok        = false;
     lib::u64 exit_code = 0;
+    lib::usize initial_slots = 0;
+    lib::usize exit_slots = 0;
 };
 
 //  跑一个用户程序（`/init`、`/bin/echo` 这些路径）。实现在 `boot_selftest_proc.cpp`。
@@ -52,6 +54,7 @@ void print_hex(const char* label, u64 v) noexcept;
 [[nodiscard]] bool verify_foreground_lifecycle() noexcept;
 [[nodiscard]] bool verify_clone_lifecycle() noexcept;
 [[nodiscard]] bool verify_processes() noexcept;
+[[nodiscard]] bool verify_restricted_launch() noexcept;
 [[nodiscard]] bool verify_channel() noexcept;
 void burn(lib::u64 hundred_us) noexcept;
 void cooperative_a() noexcept;

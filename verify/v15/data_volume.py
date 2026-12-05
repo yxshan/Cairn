@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the N5.2 persistence and mount-rejection probes on disposable QEMU disks."""
+"""Run Cairn persistence and restricted-launch probes on disposable QEMU disks."""
 
 import argparse
 import hashlib
@@ -19,6 +19,13 @@ import importlib.util
 spec = importlib.util.spec_from_file_location("cairn_data_tool", ROOT / "tools/data_volume.py")
 volume = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(volume)
+
+
+def n52_probe(tty, probe):
+    tty.send(f"/bin/n52 {probe}\r".encode())
+    observed = tty.expect(b"\r\nn52: OK\r\n")
+    assert b"n52: FAIL" not in observed
+    tty.expect(PROMPT)
 
 
 def boot(raw, image, name, probe, marker, configuration=None):
@@ -41,17 +48,18 @@ def boot(raw, image, name, probe, marker, configuration=None):
         try:
             tty.expect(marker)
             tty.expect(PROMPT)
-            tty.send(f"/bin/n52 {probe}\r".encode())
-            observed = tty.expect(b"\r\nn52: OK\r\n")
-            assert b"n52: FAIL" not in observed
-            tty.expect(PROMPT)
+            if isinstance(probe, str):
+                n52_probe(tty, probe)
+            else:
+                probe(tty)
             shutdown(tty)
         finally:
             if guest.poll() is None:
                 guest.kill()
                 guest.wait(timeout=5)
-    result = {"qemu": command, "probe": probe, "image_before": before, "image_after": digest(image),
-              "qemu_exit_code": guest.returncode}
+    result = {"qemu": command, "probe": probe if isinstance(probe, str) else probe.__name__,
+              "image_before": before, "image_after": digest(image),
+              "uart_bytes_hex": tty.inputs, "qemu_exit_code": guest.returncode}
     print(f"PASS: {name}")
     return result
 
@@ -141,22 +149,65 @@ def exercise_tree(raw, workspace):
     return results
 
 
+def confirm(tty, command, marker):
+    tty.send(command + b"; if [ $? -eq 0 ]; then echo " + marker + b"; fi\r")
+    tty.expect(b"\r\n" + marker + b"\r\n")
+    tty.expect(PROMPT)
+
+
+def restricted_write(tty):
+    confirm(tty, b"/bin/busybox mkdir /data/n6", b"n62-directory")
+    confirm(tty, b"/bin/cairn-run /bin/busybox cat < /hello.txt > /data/n6/saved", b"n62-copy")
+    tty.send(b"/bin/cairn-run /bin/busybox cat /hello.txt < /hello.txt > /n62-denied\r")
+    tty.expect(b"cat: can't open '/hello.txt': Permission denied")
+    tty.expect(PROMPT)
+    confirm(tty, b'test "$?" -eq 1 && test ! -s /n62-denied', b"n62-denied")
+    confirm(tty, b"/bin/cairn-sync /data/n6/saved && /bin/cairn-sync -d /data/n6 "
+            b"&& /bin/cairn-sync -d /data", b"n62-synced")
+    confirm(tty, b"printf volatile > /data/n6/unsynced && test -s /data/n6/unsynced", b"n62-volatile")
+
+
+def restricted_read(tty):
+    tty.send(b"/bin/busybox cat /data/n6/saved\r")
+    tty.expect(b"\r\nhello from the initramfs\r\n")
+    tty.expect(PROMPT)
+    confirm(tty, b"test ! -e /data/n6/unsynced", b"n62-unsynced-absent")
+
+
+def exercise_restricted(raw, workspace):
+    image = workspace / "restricted.img"
+    volume.create(image)
+    mounted = b"[data] mounted /data"
+    written = boot(raw, image, "restricted-write", restricted_write, mounted)
+    restarted = boot(raw, image, "restricted-read", restricted_read, mounted)
+    assert written["image_after"] != written["image_before"]
+    assert written["image_after"] == restarted["image_before"] == restarted["image_after"]
+    return {"restricted-write": written, "restricted-read": restarted}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
-    parser.add_argument("--tree", action="store_true", help="run N5.3 directory, rename and capacity probes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tree", action="store_true", help="run N5.3 directory, rename and capacity probes")
+    mode.add_argument("--restricted", action="store_true", help="run N6.2 launch, sync and restart probes")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
         parser.error("invalid label")
-    raw = ROOT / "docs/v15" / ("n53-raw" if args.tree else "n52-raw") / args.label
+    stage = "n6-raw" if args.restricted else ("n53-raw" if args.tree else "n52-raw")
+    raw = ROOT / "docs/v15" / stage / args.label
     raw.mkdir(parents=True, exist_ok=False)
     build = volume.build_arguments() + ["all"]
     with (raw / "build.log").open("wb") as out:
         subprocess.run(build, cwd=ROOT, check=True, stdout=out, stderr=subprocess.STDOUT)
     with tempfile.TemporaryDirectory(prefix="cairn-n52-") as temporary:
-        results = exercise(raw, Path(temporary))
-        if args.tree:
-            results.update(exercise_tree(raw, Path(temporary)))
+        workspace = Path(temporary)
+        if args.restricted:
+            results = exercise_restricted(raw, workspace)
+        else:
+            results = exercise(raw, workspace)
+            if args.tree:
+                results.update(exercise_tree(raw, workspace))
     manifest = {"build": build, "source_sha256": source_hashes(),
                 "kernel_sha256": digest(ROOT / volume.BUILD / "kernel.bin"),
                 "archive_sha256": digest(ROOT / volume.BUILD / "initramfs.cpio"),

@@ -1,0 +1,24 @@
+[m0] N2 waits: parks=66 events=1 timeouts=1 interrupts=64 active=0 timer-switches=2
+n6: resources before frames=129474 procs=0 slots=0 ofds=0 entities=0
+n6: OK parent prepares regular files
+n6: OK bounded launch returns EAGAIN at capacity
+n6: OK all successful children are reaped and failed launch leaves no child
+n6: OK 32 launches and waits succeed after capacity is released
+n6: OK invalid grant is EBADF
+n6: OK grant cannot amplify file rights
+n6: OK invalid stdio pointer is EFAULT
+n6: OK non-ELF file is ENOEXEC
+n6: OK image requires Execute
+n6: OK rejections leave no child
+n6: restricted child diagnostics OK
+n6: OK restricted child has only declared authority and passes argument ABI
+n6: OK parent and child share the input OFD offset
+n6: OK unmodified BusyBox cat consumes only stdio
+n6: OK both children share the output OFD offset
+n6: OK both launches produce the expected output bytes
+n6: DONE checks=15 fails=0
+n6: resources after frames=129474 procs=0 slots=0 ofds=2 entities=0
+n6: parent slots initial=8 exit=5
+n6: child status=0
+PANIC: restricted launch selftest failed
+FAIL: docs/v15/n6-raw/sensitivity

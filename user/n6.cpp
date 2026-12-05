@@ -97,17 +97,34 @@ bool grants_are_narrow() noexcept
         && usr::sys4(usr::Nr_fcntl, 0, 1, 0, 0) == 0;
 }
 
+bool transfer_is_denied() noexcept
+{
+    u32 pair[2]{};
+    if (usr::sys4(usr::Nr_socketpair, 1, 0, 0, address(pair)) != 0) { return false; }
+    // cmsghdr 小端布局，附带 fd 1。消息头的控制数据字段从偏移 32 开始。
+    const u64 control[]{20, 1 | (1ull << 32), 1};
+    const char payload = 'x';
+    const u64 iov[]{address(&payload), 1};
+    const u64 msg[]{0, 0, address(iov), 1, address(control), 20, 0};
+    const auto sent = usr::sys3(usr::Nr_sendmsg, pair[0], address(msg), 0);
+    close(pair[0]);
+    close(pair[1]);
+    return sent == -1;
+}
+
 int restricted(long argc, char** argv, char** env) noexcept
 {
     if (argc != 2 || !same(argv[1], "child") || !env[0] || !same(env[0], "N6=explicit") || env[1]) {
         return 10;
     }
     if (!cwd_is_root() || !paths_are_denied()) { return 11; }
-    if (!grants_are_narrow()) { return 12; }
+    if (!grants_are_narrow() || !transfer_is_denied()) { return 12; }
     const char* echo[]{"/bin/echo", nullptr};
     if (usr::sys3(usr::Nr_execve, address(echo[0]), address(echo), 0) != -13) { return 13; }
     const u64 stdio[]{0, 1, 2};
-    if (usr::sys0(usr::Nr_clone) != -1 || launch(0, echo, stdio) != -1) { return 14; }
+    const auto parent = static_cast<u64>(usr::sys0(usr::Nr_getppid));
+    if (usr::sys0(usr::Nr_clone) != -1 || launch(0, echo, stdio) != -1
+        || usr::sys2(usr::Nr_kill, parent, usr::SIGTERM) != -3) { return 14; }
     char buf[sizeof(Payload)]{};
     if (read(0, buf, Payload_size) != static_cast<i64>(Payload_size) || !same(buf, Payload)) { return 15; }
     if (write(1, buf, Payload_size) != static_cast<i64>(Payload_size)) { return 16; }
@@ -131,6 +148,30 @@ void check_rejection(u64 image, u64 input, u64 output) noexcept
     close(static_cast<u64>(narrowed));
     check(usr::sys4(usr::Nr_wait4, static_cast<u64>(-1), 0, 1, 0) == -10,
           "rejections leave no child");
+}
+
+void check_launch_pressure(u64 image, u64 input, u64 output) noexcept
+{
+    const char* args[]{"/bin/n6", "exit", nullptr};
+    const u64 stdio[]{input, output, 2};
+    i64 pids[32]{};
+    u64 count = 0;
+    i64 failure = 0;
+    for (; count < sizeof(pids) / sizeof(pids[0]); ++count) {
+        const auto pid = launch(image, args, stdio);
+        if (pid <= 0) { failure = pid; break; }
+        pids[count] = pid;
+    }
+    check(count > 0 && failure == -11, "bounded launch returns EAGAIN at capacity");
+
+    bool drained = true;
+    for (u64 i = 0; i < count; ++i) { drained = waited(pids[i], 0) && drained; }
+    check(drained && usr::sys4(usr::Nr_wait4, static_cast<u64>(-1), 0, 1, 0) == -10,
+          "all successful children are reaped and failed launch leaves no child");
+
+    bool reused = true;
+    for (unsigned i = 0; i < 32; ++i) { reused = waited(launch(image, args, stdio), 0) && reused; }
+    check(reused, "32 launches and waits succeed after capacity is released");
 }
 
 void check_launches(u64 image, u64 input, u64 output) noexcept
@@ -167,6 +208,7 @@ int parent() noexcept
     const auto output = open(Output, 0x241);
     check(image >= 3 && input >= 3 && output >= 3, "parent prepares regular files");
     if (failures != 0) { return 1; }
+    check_launch_pressure(static_cast<u64>(image), static_cast<u64>(input), static_cast<u64>(output));
     check_rejection(static_cast<u64>(image), static_cast<u64>(input), static_cast<u64>(output));
     check_launches(static_cast<u64>(image), static_cast<u64>(input), static_cast<u64>(output));
     close(static_cast<u64>(input));
@@ -183,7 +225,8 @@ int parent() noexcept
 
 extern "C" void _start(long argc, char** argv, char** env) noexcept
 {
-    const int code = argc == 0 ? parent() : restricted(argc, argv, env);
+    const bool pressure_child = argc == 2 && same(argv[1], "exit");
+    const int code = argc == 0 ? parent() : (pressure_child ? 0 : restricted(argc, argv, env));
     (void)usr::sys1(usr::Nr_exit_group, static_cast<u64>(code));
     for (;;) {}
 }

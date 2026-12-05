@@ -381,6 +381,7 @@ void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
     if (!task.has_value()) { proc::abandon(pid); return out; }
     proc::bind(task.value(), pid);
 
+    out.initial_slots = proc::live_slots(pid);
     arch::arm_timer_interrupt(100'000); // 10 ms：用户态与 idle 的等待时钟。
     out.ok = sched::run_all();
     out.ok = out.ok && sched::wait_stats().active == 0;
@@ -391,8 +392,58 @@ void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
     out.exit_code = fin.has_value() ? fin.value().exit_code : 0;
     lib::kprintf("[m0] %s: pid=%u exit=%u\n", name,
                  static_cast<unsigned long>(pid), static_cast<unsigned long>(out.exit_code));
+    out.exit_slots = proc::live_slots(pid);
     proc::reap(pid);                       // 释放用户页、trap 栈
     return out;
+}
+
+namespace {
+
+struct Launch_resources {
+    lib::usize frames;
+    lib::usize processes = 0;
+    lib::usize slots = 0;
+    lib::usize ofds;
+    lib::usize entities;
+
+    bool operator==(const Launch_resources&) const noexcept = default;
+};
+
+[[nodiscard]] Launch_resources launch_resources(const char* label) noexcept
+{
+    Launch_resources res{vm::frames_free(), 0, 0, proc::ofds_in_use(), sched::entities_in_use()};
+    for (proc::Pid pid = 1; pid <= proc::Max_procs; ++pid) {
+        if (proc::get(pid).has_value()) { ++res.processes; }
+        res.slots += proc::live_slots(pid);
+    }
+    lib::kprintf("n6: resources %s frames=%u procs=%u slots=%u ofds=%u entities=%u\n", label,
+                 static_cast<unsigned long>(res.frames), static_cast<unsigned long>(res.processes),
+                 static_cast<unsigned long>(res.slots), static_cast<unsigned long>(res.ofds),
+                 static_cast<unsigned long>(res.entities));
+    return res;
+}
+
+// 留一个不对应用户进程的执行体，使调度容量先于进程容量耗尽。
+// 如先被调度，它让出一次，留到用户探针开始等待子进程后才退出。
+void occupy_launch_slot() noexcept { sched::yield(); }
+
+} // namespace
+
+bool verify_restricted_launch() noexcept
+{
+    const auto before = launch_resources("before");
+    if (!sched::spawn(&occupy_launch_slot, "launch-slot").has_value()) { return false; }
+    const auto launch = run_user_image("/bin/n6", "n6-launch");
+    const auto after = launch_resources("after");
+    // 根探针退出会关闭它原先的三个 console fd，其余起始槽位应保持原数量。
+    const bool slots_ok = launch.exit_slots + 3 == launch.initial_slots;
+    lib::kprintf("n6: parent slots initial=%u exit=%u\n",
+                 static_cast<unsigned long>(launch.initial_slots),
+                 static_cast<unsigned long>(launch.exit_slots));
+    lib::kprintf("n6: child status=%u\n", launch.exit_code);
+    if (!launch.ok || launch.exit_code != 0 || !slots_ok || !(before == after)) { return false; }
+    lib::puts("n6: resource accounting OK\n");
+    return true;
 }
 
 } // namespace kernel::syscall

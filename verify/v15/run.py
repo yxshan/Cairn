@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=180)
     args = parser.parse_args()
     stage = args.stage
+    finished = "n6: resource accounting OK" if stage == "n6" else f"{stage}: child status="
     if args.timeout <= 0:
         parser.error("timeout must be positive")
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
@@ -68,7 +69,7 @@ def main():
             deadline = time.monotonic() + args.timeout
             while time.monotonic() < deadline:
                 log = logfile.read_text(errors="replace")
-                if f"{stage}: child status=" in log or "PANIC" in log or process.poll() is not None:
+                if finished in log or "PANIC" in log or process.poll() is not None:
                     break
                 time.sleep(0.1)
         finally:
@@ -82,7 +83,7 @@ def main():
     for line in log.splitlines():
         if f"{stage}:" in line or "N2 waits:" in line or "lifecycle FAIL" in line or "PANIC" in line:
             print(line)
-    ok = bool(re.search(rf"{stage}: DONE checks=[1-9][0-9]* fails=0\r?$", log, re.M))
+    ok = finished in log and bool(re.search(rf"{stage}: DONE checks=[1-9][0-9]* fails=0\r?$", log, re.M))
     ok = ok and bool(re.search(rf"^{stage}: child status=0\r?$", log, re.M)) and "PANIC" not in log
     if stage == "n2":
         ok = ok and bool(re.search(r"N2 waits: .*active=0 timer-switches=[1-4]\r?$", log, re.M))

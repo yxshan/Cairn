@@ -1,0 +1,15 @@
+{
+  "expected_observation": "Name survives directory sync, but output bytes are absent on restart",
+  "mutated_source": "verify/v15/data_volume.py",
+  "source_before": "bac8a1888cfb38c1af85a2b6ecfb69e1e73ae1a8573929791ea50b8ec56f66ef",
+  "source_after": "091c14e8c7e6ae58d3fa2a65df0c6e2768a28cd445c1dadb0fcb7a2295abaeea",
+  "qemu_exit_observed_by_probe": 1,
+  "command": [
+    "python3",
+    "verify/v15/data_volume.py",
+    "sensitivity",
+    "--restricted"
+  ],
+  "kernel_sha256": "27d9295a5635806e31fc2a21ab4f122ecd2dd7a2ae8766c3cbdf6f579d2e95ba",
+  "archive_sha256": "2c31625885564c9107b4b95d7da58aaa35c1be56890959b4e8ed561f0a2c7682"
+}
