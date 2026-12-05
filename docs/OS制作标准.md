@@ -1,7 +1,7 @@
 # OS 制作标准
 
 > **性质**：工程与接口标准（Engineering and Interface Standard）。受[项目契约](项目契约.md)约束，保留既有 S/C/F 编号及细则。
-> **版本**：v3.4（2026-12-05，执行 [ADR-0032](adr/0032-单串口终端属性与交互入口.md)：终端属性与 BusyBox 交互入口）。
+> **版本**：v3.5（2026-12-05，执行 [ADR-0033](adr/0033-单终端前台进程组与SIGINT.md)：前台进程组与串口 SIGINT）。
 > **状态**：生效
 > **范围**：只涉及本系统的制作。技术选型的外部调研与思想谱系见随附参考文档，不进入本标准。
 
@@ -74,6 +74,7 @@
 | v3.0 | 2026-12-04 | ADR-0028：建立上位项目契约，分离工程规则、当前进度与历史证据；纠正 C4/C6 的过度保证表述、说明引导创建范围及 v1 syscall 最小集口径；纯文档采用专项验证，保留代码和接口的全量回归要求 |
 | v3.3 | 2026-12-05 | ADR-0031：引导终端 fd 各持独立 CharDevice 能力，串口原始字节经组合根通知 N2 等待 |
 | v3.4 | 2026-12-05 | ADR-0032：读取终端输入的能力也授权设置输入模式，落实 36 字节 `termios` 子集与交互启动入口 |
+| v3.5 | 2026-12-05 | ADR-0033：单终端显式绑定、CharDevice Foreground、组范围 SIGINT 和交互 U 态中断返回投递 |
 | v3.2 | 2026-12-04 | ADR-0030：Blocked 等待状态、事件序号防丢失、时钟与信号取消；IPC/proc 经钩子通知，保持依赖方向 |
 | v3.1 | 2026-12-04 | ADR-0029：共享打开描述及消息引用、create_child 成功消费/失败保留、复制页保持权限；保留目录游标与状态标志的兼容边界 |
 
@@ -315,7 +316,7 @@ docs/verify/                          验收记录
 - `Duplicate`：在本能力空间内**复制**（对应 `dup`）—— **v1 设计上不执行**（ADR-0025 §2.3：同一主体的复制不产生新权威；要求它只会让收窄过通用位的 fd 不能 `dup`/`fork`）
 - `Transfer`：交给**其他主体**（对应 `SCM_RIGHTS`）—— **已执行**：`src/ipc/channel.cpp` 的 `send_at` 在把能力放进消息之前查它，缺则 `sendmsg` 回 **`-EPERM`**（ADR-0025）
 
-#### S3.7.2 带权利的对象类型（7 个，共 **26** 个专属权利）
+#### S3.7.2 带权利的对象类型（7 个，共 **27** 个专属权利）
 
 | 对象类型 | 实现模块 | 专属权利 |
 |---|---|---|
@@ -325,11 +326,13 @@ docs/verify/                          验收记录
 | `Dir` | `fs` | `Lookup` `Read` `Create` `Unlink` `RenameSource` `RenameTarget` **`Write`** |
 | `File` | `fs` | `Read` `Write` `Seek` `Truncate` `GetAttr` `Execute` |
 | `BlockDevice` | `dev` | `Read` `Write` |
-| `CharDevice` | `dev` | `Read` `Write` |
+| `CharDevice` | `dev` | `Read` `Write` `Foreground` |
 
 首个串口对象由引导明确授予。fd 0 持 Read，fd 1、2 各持独立 Write，均无 Transfer。fd 关闭、复制、继承和权利查询沿用已有槽位规则。原始接收启动配置和等待协议见 [ADR-0031](adr/0031-串口对象与输入等待.md)。
 
 按 [ADR-0032](adr/0032-单串口终端属性与交互入口.md)，Read 授权消费该串口输入并配置其输入模式；Read 或 Write 授权查询终端属性及尺寸。
+
+按 [ADR-0033](adr/0033-单终端前台进程组与SIGINT.md)，交互 Shell 的 fd 2 额外持 Foreground，可被复制、继承或收窄。该权利允许选择同会话前台组。控制终端读输入同时要求调用者属于前台组。
 
 #### S3.7.3 无权利的对象类型（2 个）
 
@@ -784,9 +787,10 @@ tools/gen-syscalls.sh   →   docs/abi/riscv64-syscalls.tsv   （纳入版本控
 | `getcwd` `chdir` | 工作目录 | — |
 | `brk` `mmap` `munmap` `mprotect` | 内存 | `mprotect` 是附录 D.2 冲突 2 的依赖 |
 | `clone` `execve` `exit` `exit_group` `wait4` `getpid` `getppid` `set_tid_address` | 进程生命周期 | **riscv64 无 `fork`**，落到 `clone` |
+| `getpgid` `setpgid` | 前台进程组 | 仅同会话，按自己或直接子进程的能力解析，见 [ADR-0033](adr/0033-单终端前台进程组与SIGINT.md) |
 | `rt_sigaction` `rt_sigprocmask` `rt_sigreturn` `kill` `tkill` | 信号 | `rt_sigreturn` 是信号返回的**唯一**路径 |
 | `pipe2` `dup` `dup3` | 管道与复制 | `pipe`/`dup2` 落到 `pipe2`/`dup3` |
-| `ioctl` | 设备控制（**仅白名单项**） | 终端属性使用 36 字节 RISC-V `termios` 子集，仅真实终端 fd 可用，按 Read/Write 检查。支持范围与失败规则见 [ADR-0032](adr/0032-单串口终端属性与交互入口.md) |
+| `ioctl` | 设备控制（**仅白名单项**） | 终端属性经 Read/Write 检查，见 [ADR-0032](adr/0032-单串口终端属性与交互入口.md)。前台查询及换组见 [ADR-0033](adr/0033-单终端前台进程组与SIGINT.md)，换组需要 Foreground |
 | **`sendmsg` `recvmsg`** | **能力的通道传递（`SCM_RIGHTS`）** | **V13 的承载接口**；附带的能力缺 `Transfer` ⇒ **`-EPERM`**（不压成 `-EAGAIN`），拒绝后源 fd 与源槽位不变（ADR-0025）|
 | `clock_gettime` `nanosleep` | 时间 | — |
 
@@ -798,7 +802,7 @@ tools/gen-syscalls.sh   →   docs/abi/riscv64-syscalls.tsv   （纳入版本控
 
 | 调用 | 口径 |
 |---|---|
-| `kill` / `wait4` | **`pid` 只在该调用者已持有的 `Cap<Process>` 中解析**；非子进程 → `ESRCH`；`kill(-1, sig)` = 对持有 `Signal` 权利者广播（ADR-0013） |
+| `kill` / `wait4` | `kill` 按持有的 Signal 能力向自身或直接子进程送信号，`wait4` 按既有子进程授权收尸。组范围和广播不属于当前 syscall 子集。控制终端的组 SIGINT 走 [ADR-0033](adr/0033-单终端前台进程组与SIGINT.md) |
 | `chmod` / `chown` / `seteuid` 等改变身份的调用 | 能力模型中没有原生对应物 → **`EPERM`**（"这个模型里没有对应权力"比"未实现"更诚实）。`st_mode` 的合成规则见附录 D.2 |
 | `mprotect` | 权利基线归 `AddressSpace` 对象；**不得放大**（附录 D.2 冲突 2） |
 

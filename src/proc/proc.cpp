@@ -35,7 +35,15 @@ struct Proc {
     cap::Space caps{};            // 每个进程一张能力表
     File_desc fds[Max_fds]{};     // 0/1/2 可以是真表项（重定向）；其余按需分配
     tcb::Id entity = tcb::No_id;
+    Pid session = No_pid;
+    Pid group = No_pid;
+    bool execed = false;
     bool      used = false;
+};
+
+struct Terminal_binding {
+    Pid session = No_pid;
+    Pid group = No_pid;
 };
 
 //  单一命名的所有者：进程表只能经本文件的接口改动。
@@ -56,6 +64,37 @@ cap::Space::Inherit_stat g_last_inherit_stat{};   // 最近一次继承复制了
 }
 
 Event_hook& event_hook() noexcept { static Event_hook hook = nullptr; return hook; }
+
+Terminal_binding& terminal_binding() noexcept
+{
+    static Terminal_binding binding{};
+    return binding;
+}
+
+bool group_exists(Pid session, Pid group, bool live_only = false) noexcept
+{
+    if (group == No_pid) { return false; }
+    for (const auto& p : g_procs) {
+        if (p.used && p.session == session && p.group == group
+            && (!live_only || p.snap.state == State::Live)) { return true; }
+    }
+    return false;
+}
+
+void clear_empty_foreground() noexcept
+{
+    auto& binding = terminal_binding();
+    if (!group_exists(binding.session, binding.group)) { binding.group = No_pid; }
+}
+
+bool pid_reserved(Pid id) noexcept
+{
+    // 组长或会话首进程退出后，仍被引用的编号不能标记另一个进程。
+    for (const auto& p : g_procs) {
+        if (p.used && (p.group == id || p.session == id || p.snap.parent == id)) { return true; }
+    }
+    return false;
+}
 
 } // namespace
 
@@ -98,7 +137,8 @@ Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u6
                   u64 trap_stack_pa, cap::Space* seed) noexcept
 {
     for (usize i = 0; i < Max_procs; ++i) {
-        if (g_procs[i].used) { continue; }
+        const auto id = static_cast<Pid>(i + 1);
+        if (g_procs[i].used || pid_reserved(id)) { continue; }
 
         g_procs[i].used = true;
         g_procs[i].entity = tcb::No_id;
@@ -106,7 +146,10 @@ Pid create_common(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u6
         if (seed != nullptr) { g_procs[i].caps = *seed; }
 
         g_procs[i].snap = Snapshot{};
-        g_procs[i].snap.pid = static_cast<Pid>(i + 1);
+        g_procs[i].snap.pid = id;
+        g_procs[i].session = id;
+        g_procs[i].group = id;
+        g_procs[i].execed = false;
         g_procs[i].snap.parent = parent;
         g_procs[i].snap.state = State::Live;
         g_procs[i].snap.entry = entry;
@@ -167,6 +210,8 @@ Pid create_child(Pid parent, vm::Address_space as, u64 entry, u64 stack_top, u64
         return No_pid;
     }
     chi->snap.parent_cap = c.value().id();
+    chi->session = par->session;
+    chi->group = par->group;
     chi->snap.as = as;
     chi->snap.trap_stack_pa = trap_stack_pa;
     return child;
@@ -237,11 +282,10 @@ bool has_children(Pid parent) noexcept
 }
 
 namespace {
-template <dev::Console::R right>
+template <dev::Console::Spec rights>
 bool grant_console(Proc& p, usize fd) noexcept
 {
-    const auto grant = p.caps.create<dev::Console, lib::GNone,
-                                     dev::Console::only(right)>(dev::Console_object);
+    const auto grant = p.caps.create<dev::Console, lib::GNone, rights>(dev::Console_object);
     if (!grant.has_value()) { return false; }
     File_desc entry{};
     entry.used = true;
@@ -252,27 +296,95 @@ bool grant_console(Proc& p, usize fd) noexcept
     return true;
 }
 
-bool seed_stdio(Proc& p) noexcept
+bool seed_stdio(Proc& p, Root_terminal terminal) noexcept
 {
-    return grant_console<dev::Console::R::Read>(p, 0)
-        && grant_console<dev::Console::R::Write>(p, 1)
-        && grant_console<dev::Console::R::Write>(p, 2);
+    constexpr auto read = dev::Console::only(dev::Console::R::Read);
+    constexpr auto write = dev::Console::only(dev::Console::R::Write);
+    constexpr auto foreground = dev::Console::only(dev::Console::R::Foreground);
+    constexpr dev::Console::Spec controller{static_cast<lib::u16>(write.mask | foreground.mask)};
+    if (!grant_console<read>(p, 0) || !grant_console<write>(p, 1)) { return false; }
+    return terminal == Root_terminal::Controlling ? grant_console<controller>(p, 2)
+                                                 : grant_console<write>(p, 2);
 }
 } // namespace
 
 Pid create_root(vm::Address_space as, u64 entry, u64 stack_top, u64 frame_va, u64 trap_stack_pa,
-                cap::Space& caps) noexcept
+                cap::Space& caps, Root_terminal terminal) noexcept
 {
+    auto& binding = terminal_binding();
+    if (terminal == Root_terminal::Controlling && binding.session != No_pid) { return No_pid; }
     const Pid pid = create_common(No_pid, vm::Address_space{}, entry, stack_top, frame_va, 0, &caps);
     auto* p = at(pid);
     if (p == nullptr) { return No_pid; }
-    if (!seed_stdio(*p)) {
+    if (!seed_stdio(*p, terminal)) {
         abandon(pid);
         return No_pid;
     }
     p->snap.as = as;
     p->snap.trap_stack_pa = trap_stack_pa;
+    if (terminal == Root_terminal::Controlling) { binding = {pid, pid}; }
     return pid;
+}
+
+Pid group_of(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    return p == nullptr ? No_pid : p->group;
+}
+
+Group_error set_group(Pid asker, Pid target, Pid group) noexcept
+{
+    const auto* owner = at(asker);
+    auto* p = at(target);
+    if (owner == nullptr || p == nullptr || p->snap.state != State::Live) { return Group_error::No_process; }
+    if (owner->session != p->session) { return Group_error::Permission; }
+    if (asker != target && p->execed) { return Group_error::After_exec; }
+    if (p->group == group) { return Group_error::None; }
+    if (p->session == target || (group != target && !group_exists(p->session, group))) {
+        return Group_error::Permission;
+    }
+    p->group = group;
+    clear_empty_foreground();
+    return Group_error::None;
+}
+
+void note_exec(Pid pid) noexcept
+{
+    auto* p = at(pid);
+    if (p != nullptr) { p->execed = true; }
+}
+
+bool has_controlling_terminal(Pid pid) noexcept
+{
+    const auto* p = at(pid);
+    return p != nullptr && p->session == terminal_binding().session;
+}
+
+Pid terminal_group() noexcept { return terminal_binding().group; }
+
+bool set_terminal_group(Pid asker, Pid group) noexcept
+{
+    auto& binding = terminal_binding();
+    if (!has_controlling_terminal(asker) || !group_exists(binding.session, group, true)) { return false; }
+    binding.group = group;
+    return true;
+}
+
+bool terminal_can_read(Pid pid) noexcept
+{
+    const auto& binding = terminal_binding();
+    return binding.session == No_pid || (has_controlling_terminal(pid) && group_of(pid) == binding.group);
+}
+
+void interrupt_terminal_group() noexcept
+{
+    const auto& binding = terminal_binding();
+    if (binding.group == No_pid) { return; }
+    for (const auto& p : g_procs) {
+        if (p.used && p.snap.state == State::Live && p.session == binding.session && p.group == binding.group) {
+            (void)raise_signal(p.snap.pid, 2); // SIGINT 来自终端，由组范围限定。
+        }
+    }
 }
 
 //  继承在这里兑现：继承（跨主语途之一）不要求 Transfer 权利。
@@ -613,6 +725,8 @@ void release_process(Proc& p) noexcept
     if (p.snap.trap_stack_pa != 0) {
         vm::free_frame_run(vm::Phys_addr{ p.snap.trap_stack_pa }, Trap_stack_pages);
     }
+    auto& binding = terminal_binding();
+    if (p.snap.pid == binding.session) { binding = {}; }
     p.snap = Snapshot{};
     p.caps.clear();          // 原地清空（不能整体赋值，栈上装不下那份临时对象）
     for (auto& fd : p.fds) {
@@ -621,6 +735,7 @@ void release_process(Proc& p) noexcept
     }
     // used 最后清：它一旦为假，这个槽位就允许被下一个进程复用了。
     p.used = false;
+    clear_empty_foreground();
 }
 
 } // namespace

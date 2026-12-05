@@ -1,0 +1,7 @@
+2026-12-05 14:12:31 +0800
+QEMU emulator version 11.0.0
+Homebrew clang version 22.1.6
+GNU ld (GNU Binutils) 2.46.0.20260210
+Python 3.14.5
+GNU Make 3.81
+8ab4863abdfdb5b997fc770ee57a8e03e2f5f957af82013c8275b4d5fe568481  user/busybox

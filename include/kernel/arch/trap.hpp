@@ -117,6 +117,8 @@ using Ecall_hook = void (*)(Trap_frame&);
  *       所以用返回值把"覆盖"变成显式失败。
  */
 [[nodiscard]] bool register_timer_hook(Hook fn) noexcept;
+// 完成中断处理后，仅从 U 态进入的陷入才调用；此时该进程的用户帧可写。
+[[nodiscard]] bool register_interrupt_resume_hook(Hook fn) noexcept;
 [[nodiscard]] bool register_external_hook(Hook fn) noexcept;
 [[nodiscard]] bool register_ecall_hook(Ecall_hook fn) noexcept;
 

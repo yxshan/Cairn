@@ -13,6 +13,7 @@
 #define KERNEL_SYSCALL_BOOT_INTERNAL_HPP
 
 #include <kernel/lib/types.hpp>
+#include <kernel/proc/proc.hpp>
 #include <kernel/vm/addr.hpp>
 #include <kernel/vm/phys.hpp>
 
@@ -31,7 +32,8 @@ struct User_run {
 };
 
 //  跑一个用户程序（`/init`、`/bin/echo` 这些路径）。实现在 `boot_selftest_proc.cpp`。
-[[nodiscard]] User_run run_user_image(const char* path, const char* name) noexcept;
+[[nodiscard]] User_run run_user_image(const char* path, const char* name,
+    proc::Root_terminal terminal = proc::Root_terminal::Standard) noexcept;
 
 [[nodiscard]] bool verify_waits() noexcept;
 void install_effects() noexcept;
@@ -47,6 +49,7 @@ void print_hex(const char* label, u64 v) noexcept;
 [[nodiscard]] bool verify_fs() noexcept;
 [[nodiscard]] bool verify_user_mode() noexcept;
 [[nodiscard]] bool verify_console_grant_lifecycle() noexcept;
+[[nodiscard]] bool verify_foreground_lifecycle() noexcept;
 [[nodiscard]] bool verify_clone_lifecycle() noexcept;
 [[nodiscard]] bool verify_processes() noexcept;
 [[nodiscard]] bool verify_channel() noexcept;

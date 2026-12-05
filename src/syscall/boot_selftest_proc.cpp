@@ -169,6 +169,7 @@ void preemptive_b() noexcept
 static void tick_and_console() noexcept
 {
     if (dev::console_sample()) { sched::notify({sched::Wait_kind::Console, dev::Console_object}); }
+    if (dev::console_take_interrupt()) { proc::interrupt_terminal_group(); }
     sched::on_tick();
 }
 
@@ -338,10 +339,11 @@ void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
 /* 第 4 步：登记成进程（能力空间以引导空间为种子），并为它铸造根目录能力（7 个权利全给）。
  * 子进程走能力继承，拿到的是逐字镜像的槽位与代数，所以 `openat` 直接
  * 凭快照里的 `root_dir_cap` 检查权利，不需要另一张查找表。 */
-[[nodiscard]] proc::Pid user_process_create(const User_image& img, const User_frame& fr) noexcept
+[[nodiscard]] proc::Pid user_process_create(const User_image& img, const User_frame& fr,
+                                           proc::Root_terminal terminal) noexcept
 {
     const auto pid = proc::create_root(img.as, img.loaded.entry, img.stop,
-                                       fr.frame_va, fr.tstack_raw, cap::boot_space());
+                                       fr.frame_va, fr.tstack_raw, cap::boot_space(), terminal);
     if (pid == proc::No_pid) { return proc::No_pid; }
 
     auto& sp = proc::space_of(pid);
@@ -355,7 +357,7 @@ void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
     return pid;
 }
 
-[[nodiscard]] User_run run_user_image(const char* path, const char* name) noexcept
+[[nodiscard]] User_run run_user_image(const char* path, const char* name, proc::Root_terminal terminal) noexcept
 {
     User_run out{};
 
@@ -368,7 +370,7 @@ void user_frame_fill(lib::u64 frame_va, lib::u64 stop, lib::u64 entry) noexcept
 
     user_frame_fill(fr.value().frame_va, img.value().stop, img.value().loaded.entry);
 
-    const proc::Pid pid = user_process_create(img.value(), fr.value());
+    const proc::Pid pid = user_process_create(img.value(), fr.value(), terminal);
     if (pid == proc::No_pid) {
         proc::free_user_pages(img.value().as);
         vm::free_frame_run(vm::Phys_addr{fr.value().tstack_raw}, proc::Trap_stack_pages);

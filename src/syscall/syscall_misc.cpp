@@ -99,10 +99,12 @@ namespace {
 // RISC-V Linux asm-generic termios，字段顺序参见 ADR-0032。
 constexpr lib::usize Termios_size = 36;
 constexpr lib::u32 Icrnl = 0x100;
+constexpr lib::u32 Isig = 0x01;
 constexpr lib::u32 Icanon = 0x02;
 constexpr lib::u32 Echo = 0x08;
 constexpr lib::u32 Echoe = 0x10;
-constexpr lib::u32 Local_flags = Icanon | Echo | Echoe;
+constexpr lib::u32 Local_flags = Isig | Icanon | Echo | Echoe;
+constexpr lib::usize Vintr = 17;
 constexpr lib::usize Verase = 19;
 constexpr lib::usize Veof = 21;
 constexpr lib::usize Vmin = 23;
@@ -113,8 +115,9 @@ lib::i64 ioctl_tcgets(lib::u64 address) noexcept
     const auto state = dev::console_settings();
     lib::u8 bytes[Termios_size]{};
     wr_le32(bytes, state.cr_to_nl ? Icrnl : 0);
-    wr_le32(bytes + 12, (state.canonical ? Icanon : 0)
+    wr_le32(bytes + 12, (state.signals ? Isig : 0) | (state.canonical ? Icanon : 0)
         | (state.echo ? Echo : 0) | (state.echo_erase ? Echoe : 0));
+    bytes[Vintr] = state.interrupt;
     bytes[Verase] = state.erase;
     bytes[Veof] = state.eof;
     bytes[Vmin] = 1;
@@ -125,7 +128,7 @@ lib::i64 ioctl_tcgets(lib::u64 address) noexcept
 bool supported_cc(const lib::u8 (&bytes)[Termios_size]) noexcept
 {
     for (lib::usize i = 16; i < Termios_size; ++i) {
-        if (i == Verase || i == Veof || i == Vmin) { continue; }
+        if (i == Vintr || i == Verase || i == Veof || i == Vmin) { continue; }
         if (bytes[i] != 0) { return false; }
     }
     return bytes[Vmin] == 1;
@@ -145,7 +148,8 @@ lib::i64 ioctl_tcsets(lib::u64 address) noexcept
     const bool was_ready = dev::console_readable();
     dev::console_set_settings({.canonical = (local & Icanon) != 0,
         .echo = (local & Echo) != 0, .echo_erase = (local & Echoe) != 0,
-        .cr_to_nl = (input & Icrnl) != 0, .erase = bytes[Verase], .eof = bytes[Veof]});
+        .cr_to_nl = (input & Icrnl) != 0, .erase = bytes[Verase], .eof = bytes[Veof],
+        .signals = (local & Isig) != 0, .interrupt = bytes[Vintr]});
     if (!was_ready && dev::console_readable()) { sched::notify({sched::Wait_kind::Console, dev::Console_object}); }
     return 0;
 }
@@ -171,6 +175,29 @@ lib::i64 ioctl_terminal(proc::Pid me, const proc::File_desc& fd,
     if (req == 0x5404u) { return -95; } // TCSETSF 还需真实的输入清空语义。
     return ioctl_tcsets(address);
 }
+
+lib::i64 ioctl_foreground(proc::Pid me, const proc::File_desc& fd,
+                         bool change, lib::u64 address) noexcept
+{
+    if (fd.kind != proc::Fd_kind_console || !proc::has_controlling_terminal(me)) { return -25; }
+    if (change && !console_permits(me, fd, dev::Console::R::Foreground)) { return -1; }
+    if (!change && !console_permits(me, fd, dev::Console::R::Read)
+        && !console_permits(me, fd, dev::Console::R::Write)
+        && !console_permits(me, fd, dev::Console::R::Foreground)) { return -1; }
+    if (!vm::user_ok(address, 4, !change)) { return -14; }
+    lib::u8 value[4]{};
+    if (!change) {
+        wr_le32(value, proc::terminal_group());
+        arch::copy_to_user(address, value, sizeof(value));
+        return 0;
+    }
+    arch::copy_from_user(value, address, sizeof(value));
+    const auto group = static_cast<lib::i32>(rd_le32(value));
+    if (group <= 0) { return -22; }
+    if (!proc::set_terminal_group(me, static_cast<proc::Pid>(group))) { return -1; }
+    sched::notify({sched::Wait_kind::Console, dev::Console_object});
+    return 0;
+}
 } // namespace
 
 [[nodiscard]] lib::i64 do_ioctl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept
@@ -189,11 +216,11 @@ lib::i64 ioctl_terminal(proc::Pid me, const proc::File_desc& fd,
     case 0x5404u: // TCSETSF
     case 0x5413u: // TIOCGWINSZ
         return ioctl_terminal(me, d.value(), req, a2);
-    case 0x540Fu: return ioctl_pgrp(me, a2);        // TIOCGPGRP：前台进程组 = 自己
-    case 0x5410u:                                   // TIOCSPGRP：接受（无会话模型）
+    case 0x540Fu: return ioctl_foreground(me, d.value(), false, a2); // TIOCGPGRP
+    case 0x5410u: return ioctl_foreground(me, d.value(), true, a2);  // TIOCSPGRP
     case 0x540Eu:                                   // TIOCSCTTY
     case 0x5422u:                                   // TIOCNOTTY
-        return static_cast<lib::i64>(0);
+        return d.value().kind == proc::Fd_kind_console ? -95 : -25;
     case 0x541Bu: return ioctl_fionread(a2);        // FIONREAD：v1 不报告可读字节数
     default:
         lib::kprintf("[m0] ioctl: fd=%u req=0x%x -> ENOTTY\n",
@@ -201,16 +228,6 @@ lib::i64 ioctl_terminal(proc::Pid me, const proc::File_desc& fd,
         return static_cast<lib::i64>(-25);
     }
     return 0;   // 不可达：上面每条路径都已 return
-}
-
-
-[[nodiscard]] lib::i64 ioctl_pgrp(proc::Pid me, lib::u64 a2) noexcept
-{
-    if (!vm::user_ok(a2, 4, true)) { return static_cast<lib::i64>(-14); }
-    lib::u8 pg[4]{};
-    wr_le32(pg, static_cast<lib::u32>(me));
-    arch::copy_to_user(a2, pg, sizeof(pg));
-    return static_cast<lib::i64>(0);
 }
 
 

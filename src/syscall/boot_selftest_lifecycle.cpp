@@ -287,4 +287,27 @@ bool verify_console_grant_lifecycle() noexcept
     return full && missing && reaped && copied && clean;
 }
 
+bool verify_foreground_lifecycle() noexcept
+{
+    using proc::No_pid;
+    const auto parent = proc::create_root({}, 0, 0, 0, 0, cap::boot_space(), proc::Root_terminal::Controlling);
+    if (parent == No_pid) { return false; }
+    const auto leader = proc::create_child(parent, {}, 0, 0, 0, 0);
+    const auto member = proc::create_child(parent, {}, 0, 0, 0, 0);
+    const bool joined = proc::set_group(parent, leader, leader) == proc::Group_error::None
+        && proc::set_group(parent, member, leader) == proc::Group_error::None
+        && proc::set_terminal_group(parent, leader);
+    proc::abandon(leader);
+    const auto outsider = proc::create_child(parent, {}, 0, 0, 0, 0);
+    const bool held = outsider != No_pid && outsider != leader && proc::terminal_group() == leader;
+    proc::interrupt_terminal_group();
+    const bool scoped = proc::has_interrupting_signal(member) && !proc::has_interrupting_signal(parent)
+        && !proc::has_interrupting_signal(outsider);
+    proc::abandon(member);
+    const bool detached = proc::terminal_group() == No_pid;
+    proc::abandon(outsider);
+    proc::abandon(parent);
+    return joined && held && scoped && detached;
+}
+
 } // namespace kernel::syscall

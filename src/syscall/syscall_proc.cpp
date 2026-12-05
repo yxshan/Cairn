@@ -332,6 +332,50 @@ lib::i64 wait4_scan(proc::Pid me, proc::Pid target, bool nohang, lib::u64 status
 }
 
 
+namespace {
+lib::i64 process_group_access(proc::Pid me, proc::Pid target, proc::Process_obj::R right) noexcept
+{
+    const auto slot = target == me ? proc::self_signal_cap(me) : proc::signal_cap_for_child(me, target);
+    if (!slot.has_value()) { return -3; }
+    return proc::space_of(me).usable_raw(slot.value(), cap::Kind::Process, static_cast<lib::u16>(right), 0)
+        ? 0 : -1;
+}
+} // namespace
+
+lib::i64 do_getpgid(lib::u64 pid) noexcept
+{
+    const auto request = static_cast<lib::i32>(pid);
+    if (request < 0) { return -22; }
+    const auto me = proc::current();
+    const auto target = request == 0 ? me : static_cast<proc::Pid>(request);
+    if (target != me) {
+        const auto rc = process_group_access(me, target, proc::Process_obj::R::Wait);
+        if (rc != 0) { return rc; }
+    }
+    const auto group = proc::group_of(target);
+    return group == proc::No_pid ? -3 : static_cast<lib::i64>(group);
+}
+
+lib::i64 do_setpgid(lib::u64 pid, lib::u64 pgid) noexcept
+{
+    const auto request = static_cast<lib::i32>(pid);
+    const auto group = static_cast<lib::i32>(pgid);
+    if (request < 0 || group < 0) { return -22; }
+    const auto me = proc::current();
+    const auto target = request == 0 ? me : static_cast<proc::Pid>(request);
+    const auto rc = process_group_access(me, target, proc::Process_obj::R::Signal);
+    if (rc != 0) { return rc; }
+    switch (proc::set_group(me, target, group == 0 ? target : static_cast<proc::Pid>(group))) {
+    case proc::Group_error::None:
+        sched::notify({sched::Wait_kind::Console, dev::Console_object});
+        return 0;
+    case proc::Group_error::No_process: return -3;
+    case proc::Group_error::After_exec: return -13;
+    case proc::Group_error::Permission: return -1;
+    }
+    return -1;
+}
+
 [[nodiscard]] lib::i64 do_kill(lib::u64 a0, lib::u64 a1) noexcept
 {
     // kill(pid, sig) 也必须过能力（第 647 行的规则，参见 S5.3）：

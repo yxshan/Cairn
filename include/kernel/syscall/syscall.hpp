@@ -71,6 +71,8 @@ inline constexpr lib::u64 Nr_clock_gettime = 113;  // __NR_clock_gettime
  * 静态画像当时没找到这个位点（参见 t2）。 */
 inline constexpr lib::u64 Nr_nanosleep     = 101;  // __NR_nanosleep
 inline constexpr lib::u64 Nr_uname         = 160;  // __NR_uname
+inline constexpr lib::u64 Nr_setpgid       = 154;  // __NR_setpgid
+inline constexpr lib::u64 Nr_getpgid       = 155;  // __NR_getpgid
 inline constexpr lib::u64 Nr_getpid        = 172;  // __NR_getpid
 inline constexpr lib::u64 Nr_getppid       = 173;  // __NR_getppid
 inline constexpr lib::u64 Nr_utimensat     = 88;   // __NR_utimensat
@@ -102,6 +104,8 @@ inline constexpr lib::u64 Nr_ppoll        = 73;    // __NR_ppoll
  * @note 返回的是负 errno，而不是普通的失败标志 —— 这是系统调用的约定。
  */
 void on_user_ecall(arch::Trap_frame& f) noexcept;
+// 当前帧即将返回 U 态，允许投递待决信号。
+void on_user_resume() noexcept;
 
 /** @brief U 态无法处理的异常（页错误/非法指令/断点/访问故障）的落点。
  * @note 为什么需要它（参见 F1；阻塞点来自 t8）：

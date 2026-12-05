@@ -175,9 +175,23 @@ void bind(tcb::Id entity, Pid pid) noexcept;
 void update(Pid pid, Snapshot const& s) noexcept;
 
 /** @brief 建立引导进程与三个独立终端 fd。成功消费 as、trap 栈，失败由调用方保留。 */
+enum class Root_terminal { Standard, Controlling };
 [[nodiscard]] Pid create_root(vm::Address_space as, lib::u64 entry, lib::u64 stack_top,
                               lib::u64 frame_va, lib::u64 trap_stack_pa,
-                              cap::Space& caps) noexcept;
+                              cap::Space& caps, Root_terminal terminal = Root_terminal::Standard) noexcept;
+
+enum class Group_error { None, No_process, Permission, After_exec };
+// 查询和更改进程组前，由 syscall 层按目标进程能力授权。
+[[nodiscard]] Pid group_of(Pid pid) noexcept;
+[[nodiscard]] Group_error set_group(Pid asker, Pid target, Pid group) noexcept;
+void note_exec(Pid pid) noexcept;
+
+// 绑定仅来自 Controlling 引导。更换前台前由调用方验证终端 Foreground 能力。
+[[nodiscard]] bool has_controlling_terminal(Pid pid) noexcept;
+[[nodiscard]] Pid terminal_group() noexcept;
+[[nodiscard]] bool set_terminal_group(Pid asker, Pid group) noexcept;
+[[nodiscard]] bool terminal_can_read(Pid pid) noexcept;
+void interrupt_terminal_group() noexcept;
 
 /* ---- 继承：ADR-0012 的另一半（参见之）---- */
 

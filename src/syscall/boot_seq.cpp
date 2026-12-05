@@ -196,6 +196,8 @@ static void run_selftests_io_proc() noexcept
 
     if (!verify_console_grant_lifecycle()) { lib::panic("N3 console grant failed to roll back"); }
     lib::puts("[n3] grant lifecycle OK\n");
+    if (!verify_foreground_lifecycle()) { lib::panic("foreground group lifecycle failed"); }
+    lib::puts("[n3] foreground lifecycle OK\n");
     if (!verify_clone_lifecycle())   { lib::panic("clone resource ownership failed (N1)"); }
     lib::kprintf("[m0] N1 lifecycle OK\n");
     if (!verify_waits()) { lib::panic("wait protocol failed (N2)"); }
@@ -230,8 +232,11 @@ static void run_selftests_io_proc() noexcept
 [[maybe_unused]] static void run_interactive_shell() noexcept
 {
     if (!verify_fs()) { lib::panic("shell could not mount initramfs"); }
+    if (!arch::register_interrupt_resume_hook(&on_user_resume)) { lib::panic("user interrupt return hook busy"); }
     dev::console_set_input(dev::Console_input::Terminal);
-    const auto result = run_user_image("/bin/n3-shell", "cairn-shell");
+    sched::set_preempt(true);
+    const auto result = run_user_image("/bin/n3-shell", "cairn-shell", proc::Root_terminal::Controlling);
+    sched::set_preempt(false);
     dev::console_set_input(dev::Console_input::Disabled);
     if (!result.ok) { lib::panic("shell could not run"); }
     lib::kprintf("[cairn] shell exited (%u)\n", result.exit_code);

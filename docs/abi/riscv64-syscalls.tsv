@@ -8,7 +8,7 @@
 # 补充来源: riscv 私有号 258/259 —— musl 的 __NR_riscv_flush_icache=+15 / __NR_riscv_hwprobe=+14（基址 244）
 # 表头: 编号 <TAB> ABI 名 <TAB> 用途 <TAB> 在S5.3承诺集 <TAB> 备注
 # 说明: 已排除 __NR_syscalls（计数而非调用）；编号升序；编号唯一
-# S5.3 承诺集存在性: 38/38 存在，0 缺失
+# S5.3 承诺集存在性: 40/40 存在，0 缺失
 # A2 名字检查（S5.2/ADR-0013 记录的 POSIX 名，预期不存在）: 17 项按预期不存在，0 项意外存在
 #   MISSING	fork	→ clone	220
 #   MISSING	open	→ openat	56
@@ -181,8 +181,8 @@
 151	setfsuid	范围外	no	—
 152	setfsgid	范围外	no	—
 153	times	范围外	no	—
-154	setpgid	范围外	no	—
-155	getpgid	范围外	no	—
+154	setpgid	前台进程组	yes	—
+155	getpgid	前台进程组	yes	—
 156	getsid	范围外	no	—
 157	setsid	范围外	no	—
 158	getgroups	范围外	no	—

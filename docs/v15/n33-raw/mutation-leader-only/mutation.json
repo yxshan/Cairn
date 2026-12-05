@@ -1,0 +1,8 @@
+{
+  "file": "src/proc/proc.cpp",
+  "before": "&& p.session == binding.session && p.group == binding.group) {",
+  "after": "&& p.session == binding.session && p.group == binding.group && p.snap.pid == binding.group) {",
+  "exit_code": 1,
+  "runner_stdout": "N3.2: missing b' terminated by signal 2 (default action)\\r\\n' from byte 7136\n",
+  "sigint_default_deaths": 1
+}

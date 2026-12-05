@@ -766,7 +766,8 @@ extern lib::u64 g_exit_code;
 [[nodiscard]] lib::i64 do_cap_rights_limit(lib::u64 a0, lib::u64 a1) noexcept;
 [[nodiscard]] lib::i64 do_cap_rights_get(lib::u64 a0) noexcept;
 [[nodiscard]] lib::i64 do_ioctl(lib::u64 a0, lib::u64 a1, lib::u64 a2) noexcept;
-[[nodiscard]] lib::i64 ioctl_pgrp(proc::Pid me, lib::u64 a2) noexcept;
+[[nodiscard]] lib::i64 do_getpgid(lib::u64 pid) noexcept;
+[[nodiscard]] lib::i64 do_setpgid(lib::u64 pid, lib::u64 pgid) noexcept;
 [[nodiscard]] lib::i64 ioctl_fionread(lib::u64 a2) noexcept;
 
 

@@ -21,6 +21,7 @@ lib::i64 read_console(proc::Pid me, const proc::File_desc& fd, u64 uva, u64 len)
     lib::u8 bytes[kChunk]{};
     const u64 limit = len < kChunk ? len : kChunk;
     for (;;) {
+        if (!proc::terminal_can_read(me)) { return -5; } // 后台读暂不产生 SIGTTIN。
         const auto epoch = sched::event_epoch();
         const auto done = dev::console_read({bytes, limit});
         if (done.has_value()) {
@@ -38,6 +39,7 @@ lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexc
     const bool read = console_permits(me, fd, dev::Console::R::Read);
     const bool write = console_permits(me, fd, dev::Console::R::Write);
     if (!read && !write) { return 0x20; } // POLLNVAL
+    if (read && (want & 1u) != 0 && !proc::terminal_can_read(me)) { return 8; } // POLLERR
     const bool readable = read && (!dev::console_input_enabled() || dev::console_readable());
     return static_cast<u16>(want & ((readable ? 1u : 0u) | (write ? 4u : 0u)));
 }

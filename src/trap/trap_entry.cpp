@@ -125,6 +125,7 @@ void user_entry_fn() noexcept
     const auto snap = proc::get(pid);
     if (!snap.has_value()) { return; }
     vm::install_user_space(snap.value().as);
+    on_user_resume();
     arch::arch_enter_user(snap.value().frame_va);   // 不返回
 }
 

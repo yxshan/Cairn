@@ -26,7 +26,7 @@ class Session:
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             data = self.log.read_bytes()
-            if b"PANIC" in data:
+            if b"PANIC" in data or b"n33: FAIL" in data:
                 break
             found = data.find(marker, self.offset)
             if found >= 0:
@@ -67,6 +67,53 @@ def check_shell(tty):
     tty.send(b"\x04")
     tty.expect(b"n32-read-eof\r\n")
     tty.expect(PROMPT)
+
+
+def expect_two_interrupts(tty):
+    processes = set()
+    for _ in range(2):
+        before = tty.expect(b" terminated by signal 2 (default action)\r\n")
+        match = re.search(rb"\[m0\] sig: pid=(\d+)$", before)
+        assert match is not None and match[1] != b"1", before
+        processes.add(match[1])
+    assert len(processes) == 2, processes
+    tty.expect(PROMPT)
+
+
+def check_foreground(tty):
+    tty.send(b"/bin/n3-job rights\r")
+    tty.expect(b"\r\nn33: rights OK\r\n")
+    tty.expect(PROMPT)
+    tty.send(b"/bin/n3-job background & /bin/busybox sleep 1\r")
+    tty.expect(b"\r\nn33: background read refused\r\n")
+    tty.expect(PROMPT)
+
+    tty.send(b"/bin/busybox sleep 30 | /bin/busybox cat\r")
+    for _ in range(2):
+        tty.expect(b" -> /bin/busybox (entry=")
+    time.sleep(0.2)  # 两段均进入自己的 sleep/read 后才发送键盘中断。
+    tty.send(b"\x03")
+    expect_two_interrupts(tty)
+    tty.send(b"echo n33-first-resumed\r")
+    tty.expect(b"\r\nn33-first-resumed\r\n")
+    tty.expect(PROMPT)
+
+    tty.send(b"/bin/busybox sleep 30 & bg=$!; /bin/n3-job spin | /bin/n3-job spin\r")
+    before = tty.expect(b" -> /bin/busybox (entry=")
+    background = re.search(rb"\[m0\] execve: pid=(\d+)$", before)
+    assert background is not None, before
+    for _ in range(2):
+        tty.expect(b"\r\nn33: spin ready\r\n")
+    # 先使一行可读，再测试 Ctrl-C 仍能进入不读 stdin 的前台程序。
+    tty.send(b"\r\x03")
+    expect_two_interrupts(tty)
+    tty.send(b'kill "$bg"; /bin/busybox sleep 1; echo n33-background-ok\r')
+    tty.expect(b"[m0] sig: pid=" + background[1] + b" terminated by signal 15 (default action)")
+    tty.expect(b"\r\nn33-background-ok\r\n")
+    tty.expect(PROMPT)
+
+
+def shutdown(tty):
     tty.send(b"\x04")
     tty.expect(b"[cairn] shell exited (0)")
     assert tty.guest.wait(timeout=5) == 0
@@ -84,10 +131,12 @@ def source_hashes():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
+    parser.add_argument("--foreground", action="store_true", help="同时验证前台进程组与 Ctrl-C")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
         parser.error("label must contain only letters, digits, _ or -")
-    raw = ROOT / "docs/v15/n32-raw" / args.label
+    name = "n33-raw" if args.foreground else "n32-raw"
+    raw = ROOT / "docs/v15" / name / args.label
     raw.mkdir(parents=True, exist_ok=False)
 
     make = ["make", "--no-print-directory", f"BUILD={BUILD}", "FAST=1", "N3_SERIAL=2"]
@@ -112,6 +161,10 @@ def main():
         tty = Session(guest, log)
         try:
             check_shell(tty)
+            if args.foreground:
+                check_foreground(tty)
+                print("N3.3: foreground authority, both pipelines, background isolation and shell recovery OK")
+            shutdown(tty)
             print("N3.2: prompt, command, shell edit, canonical read, both EOF paths OK")
             result = 0
         except (AssertionError, BrokenPipeError, subprocess.TimeoutExpired) as error:

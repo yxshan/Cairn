@@ -3,3 +3,4 @@ docs/v15/n1-raw/**/*.log -text -whitespace
 docs/v15/n2-raw/**/*.log -text -whitespace
 docs/v15/n3-raw/**/*.log -text -whitespace
 docs/v15/n32-raw/**/*.log -text -whitespace
+docs/v15/n33-raw/**/*.log -text -whitespace

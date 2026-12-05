@@ -107,6 +107,19 @@ void handle_interrupt(lib::u64 code) noexcept
     }
 }
 
+Hook& interrupt_resume_hook() noexcept
+{
+    static Hook hook = nullptr;
+    return hook;
+}
+
+void dispatch_interrupt(lib::u64 scause, const Trap_frame& frame) noexcept
+{
+    handle_interrupt(scause & ~(1ull << 63));
+    const auto resume = interrupt_resume_hook();
+    if (((frame.sstatus >> 8) & 1) == 0 && resume != nullptr) { resume(); }
+}
+
 } // namespace
 
 /**
@@ -125,6 +138,8 @@ void install_trap_vector() noexcept
 
 /** @brief 注册时钟中断钩子。只允许注册一次；重复注册（或传空）返回 false。 */
 bool register_timer_hook(Hook fn) noexcept { return register_once(g_timer_hook, fn); }
+
+bool register_interrupt_resume_hook(Hook fn) noexcept { return register_once(interrupt_resume_hook(), fn); }
 
 /** @brief 注册外部中断（PLIC）钩子。只允许注册一次；重复注册（或传空）返回 false。 */
 bool register_external_hook(Hook fn) noexcept { return register_once(g_external_hook, fn); }
@@ -216,7 +231,7 @@ extern "C" void arch_dispatch_trap(Trap_frame* frame) noexcept
 
 
     if ((scause >> 63) != 0) {          // 中断
-        handle_interrupt(scause & ~(1ull << 63));
+        dispatch_interrupt(scause, *frame);
     } else if (scause == 8) {
         /* U 态 ecall = 系统调用 */
         ++g_ecalls;

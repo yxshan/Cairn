@@ -8,7 +8,7 @@
 
 extern "C" void _start(long, char**) noexcept
 {
-    const char* const args[]{"sh", "-i", "+m", nullptr};
+    const char* const args[]{"sh", "-i", nullptr};
     const char* const env[]{"PATH=/bin", "TERM=vt100", "PS1=cairn$ ", nullptr};
     (void)usr::sys3(usr::Nr_execve, reinterpret_cast<u64>("/bin/busybox"),
                     reinterpret_cast<u64>(args), reinterpret_cast<u64>(env));

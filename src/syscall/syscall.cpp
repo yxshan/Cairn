@@ -221,6 +221,7 @@ constinit char g_env_store[Max_args][Arg_max_len]{};
     case 131: return "tgkill";
     case 153: return "times";
     case 154: return "setpgid";
+    case 155: return "getpgid";
     case 157: return "setsid";
     case 160: return "uname";
     case 163: return "getrlimit";
@@ -1209,6 +1210,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
         }
 
         if (!exec_into(span.value(), f, args, envs)) { f.x[10] = static_cast<u64>(-8); break; }
+        proc::note_exec(proc::current());
         // 兑现 `FD_CLOEXEC`（POSIX）：只在成功之后。
         // 失败路径不关任何 fd —— 与 Linux 一致，否则一次失败的 exec 会带走调用者的 fd。
         close_cloexec_fds(proc::current());
@@ -1217,6 +1219,7 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
                      static_cast<unsigned long>(proc::current()), path,
                      static_cast<unsigned long>(f.sepc),
                      static_cast<unsigned long>(args.count));
+        on_user_resume();
         return;                                     // 成功：sepc/sp 已改，正常 sret
     }
 
@@ -1278,6 +1281,10 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     case Nr_kill: {
         f.x[10] = static_cast<u64>(do_kill(a0, a1)); break;
     }
+    case Nr_getpgid:
+        f.x[10] = static_cast<u64>(do_getpgid(a0)); break;
+    case Nr_setpgid:
+        f.x[10] = static_cast<u64>(do_setpgid(a0, a1)); break;
     case Nr_rt_sigaction: {
         f.x[10] = static_cast<u64>(do_rt_sigaction(a0, a1, a2, a3)); break;
     }
@@ -1491,14 +1498,12 @@ void on_user_ecall(arch::Trap_frame& f) noexcept
     /* `ecall` 是 4 字节指令：不推进 `sepc` 就会原地打转 */
     f.sepc += 4;
 
-    //  信号的唯一投递点：系统调用的收尾，且在所有 `f.x[…]` 写入之后。
-    //
-    // 为什么不能放在调度切换钩子里（M0-17 实测踩到）：被投递的进程当时正停在系统调用中间，
-    // 它被换回来后会继续跑完收尾，那里写 `f.x[10] = <返回值>` —— 把刚设好的
-    // `a0 = 信号号` 覆盖掉。症状是处理器收到的信号号变成系统调用的返回值（实测为 0）。
-    //
-    // 放这里就同时覆盖两种情况：自送信号（同一次系统调用内），
-    // 以及被别的进程在挂起期间杀掉（它下次从系统调用返回时在此投递）。
+    // 所有 syscall 返回值写完才可投递，否则会覆盖处理器接收的信号号。
+    on_user_resume();
+}
+
+void on_user_resume() noexcept
+{
     if (!deliver_signal(proc::current())) {
         sched::exit_current();          // 不返回
     }

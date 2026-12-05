@@ -18,31 +18,51 @@ constexpr lib::u8 Tx_empty = 0x20;
 constexpr lib::usize Rx_capacity = 256;
 constexpr lib::usize Tick_budget = 16;
 
+enum class Boundary : lib::u8 { None, Line, Eof };
+struct Input_cell {
+    lib::u8 byte = 0;
+    Boundary boundary = Boundary::None;
+};
+
 struct Receiver {
-    lib::u8 bytes[Rx_capacity]{};
+    Input_cell cells[Rx_capacity]{};
     lib::usize head = 0;
     lib::usize count = 0;
+    lib::usize committed = 0;
     Console_input input = Console_input::Disabled;
     Console_settings settings{};
-    bool line_ready = false;
+    bool interrupted = false;
     lib::u8 echo[3]{};
     lib::usize echo_pos = 0;
     lib::usize echo_end = 0;
 
     [[nodiscard]] bool ready() const noexcept
     {
-        return echo_pos == echo_end && (settings.canonical ? line_ready : count != 0);
+        return echo_pos == echo_end && committed != 0;
     }
 
     [[nodiscard]] bool can_sample() const noexcept
     {
-        return settings.canonical ? !line_ready : count < Rx_capacity;
+        return count < Rx_capacity || settings.signals;
     }
 
-    void push(lib::u8 byte) noexcept
+    void push(lib::u8 byte, Boundary boundary = Boundary::None) noexcept
     {
-        bytes[(head + count) % Rx_capacity] = byte;
+        cells[(head + count) % Rx_capacity] = {byte, boundary};
         ++count;
+    }
+
+    void pop() noexcept
+    {
+        head = (head + 1) % Rx_capacity;
+        --count;
+        --committed;
+    }
+
+    void commit_pending() noexcept
+    {
+        if (count != committed) { cells[(head + count - 1) % Rx_capacity].boundary = Boundary::Line; }
+        committed = count;
     }
 
     void queue_echo(lib::u8 byte) noexcept
@@ -64,11 +84,12 @@ Receiver& receiver() noexcept
 void accept_canonical(Receiver& rx, lib::u8 byte) noexcept
 {
     if (rx.settings.eof != 0 && byte == rx.settings.eof) {
-        rx.line_ready = true;
+        if (rx.count == rx.committed && rx.count < Rx_capacity) { rx.push(0, Boundary::Eof); ++rx.committed; }
+        else { rx.commit_pending(); }
         return;
     }
     if (rx.settings.erase != 0 && byte == rx.settings.erase) {
-        if (rx.count == 0) { return; }
+        if (rx.count == rx.committed) { return; }
         --rx.count;
         if (rx.settings.echo && rx.settings.echo_erase) {
             rx.echo[0] = '\b';
@@ -80,17 +101,27 @@ void accept_canonical(Receiver& rx, lib::u8 byte) noexcept
         return;
     }
     // 保留一个槽给换行。行满时仍处理擦除和 EOF。
-    if (byte != '\n' && rx.count >= Rx_capacity - 1) { return; }
+    const auto limit = byte == '\n' ? Rx_capacity : Rx_capacity - 1;
+    if (rx.count >= limit) { return; }
     rx.push(byte);
-    rx.line_ready = byte == '\n';
+    if (byte == '\n') { rx.commit_pending(); }
     rx.queue_echo(byte);
 }
 
 void accept_byte(Receiver& rx, lib::u8 byte) noexcept
 {
+    if (rx.settings.signals && rx.settings.interrupt != 0 && byte == rx.settings.interrupt) {
+        rx.head = 0;
+        rx.count = 0;
+        rx.committed = 0;
+        rx.interrupted = true;
+        return;
+    }
     if (rx.settings.cr_to_nl && byte == '\r') { byte = '\n'; }
     if (rx.settings.canonical) { accept_canonical(rx, byte); return; }
+    if (rx.count == Rx_capacity) { return; }
     rx.push(byte);
+    ++rx.committed;
     rx.queue_echo(byte);
 }
 
@@ -110,7 +141,8 @@ void console_set_input(Console_input input) noexcept
     auto& rx = receiver();
     rx.head = 0;
     rx.count = 0;
-    rx.line_ready = false;
+    rx.committed = 0;
+    rx.interrupted = false;
     rx.echo_pos = 0;
     rx.echo_end = 0;
     rx.input = input;
@@ -118,6 +150,10 @@ void console_set_input(Console_input input) noexcept
     if (input == Console_input::Raw) {
         rx.settings = Console_settings{.canonical = false, .echo = false,
                                        .echo_erase = false, .cr_to_nl = false};
+    }
+    if (input == Console_input::Terminal) {
+        rx.settings.signals = true;
+        rx.settings.interrupt = 3;
     }
 }
 
@@ -128,9 +164,14 @@ Console_settings console_settings() noexcept { return receiver().settings; }
 void console_set_settings(Console_settings settings) noexcept
 {
     auto& rx = receiver();
-    // 模式切换不重读已接收的字节。启用行模式时已有的原始字节作为一批可读数据。
-    if (settings.canonical != rx.settings.canonical) { rx.line_ready = rx.count != 0; }
+    // 模式切换不重新解释已经接收的字节。保留行界和已经排队的 EOF。
+    const bool mode_changed = settings.canonical != rx.settings.canonical;
     rx.settings = settings;
+    if (!mode_changed) { return; }
+    rx.commit_pending();
+    if (!settings.canonical || rx.count == 0) { return; }
+    auto& last = rx.cells[(rx.head + rx.count - 1) % Rx_capacity].boundary;
+    if (last == Boundary::None) { last = Boundary::Line; }
 }
 
 bool console_sample() noexcept
@@ -149,15 +190,27 @@ bool console_sample() noexcept
 
 bool console_readable() noexcept { return receiver().ready(); }
 
+bool console_take_interrupt() noexcept
+{
+    auto& rx = receiver();
+    const bool found = rx.interrupted;
+    rx.interrupted = false;
+    return found;
+}
+
 lib::Optional<lib::usize> console_read(lib::Span<lib::u8> out) noexcept
 {
     auto& rx = receiver();
     if (!rx.ready()) { return {}; }
-    const auto count = out.size() < rx.count ? out.size() : rx.count;
-    for (lib::usize i = 0; i < count; ++i) { out[i] = rx.bytes[(rx.head + i) % Rx_capacity]; }
-    rx.head = (rx.head + count) % Rx_capacity;
-    rx.count -= count;
-    if (rx.count == 0) { rx.line_ready = false; }
+    if (rx.cells[rx.head].boundary == Boundary::Eof) { rx.pop(); return {0}; }
+    lib::usize count = 0;
+    while (count < out.size() && rx.committed != 0) {
+        const auto cell = rx.cells[rx.head];
+        if (cell.boundary == Boundary::Eof) { break; }
+        out[count++] = cell.byte;
+        rx.pop();
+        if (rx.settings.canonical && cell.boundary == Boundary::Line) { break; }
+    }
     return {count};
 }
 } // namespace kernel::dev

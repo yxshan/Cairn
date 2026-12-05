@@ -1,0 +1,8 @@
+{
+  "file": "src/syscall/boot_seq.cpp",
+  "before": "    if (!arch::register_interrupt_resume_hook(&on_user_resume)) { lib::panic(\"user interrupt return hook busy\"); }",
+  "after": "    (void)0; // isolated mutation",
+  "exit_code": 1,
+  "runner_stdout": "N3.2: missing b' terminated by signal 2 (default action)\\r\\n' from byte 8023\n",
+  "sigint_default_deaths": 2
+}

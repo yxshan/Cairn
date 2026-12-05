@@ -38,6 +38,8 @@ inline constexpr u64 Nr_kill        = 129;
 inline constexpr u64 Nr_rt_sigaction  = 134;
 inline constexpr u64 Nr_rt_sigprocmask = 135;
 inline constexpr u64 Nr_rt_sigreturn  = 139;
+inline constexpr u64 Nr_setpgid       = 154;
+inline constexpr u64 Nr_getpgid       = 155;
 // 下面这批编号的来源：让 busybox 自己报 `ENOSYS nr=N`，那个 N 就是下一个要补的调用 —— 不预先猜缺什么。
 // V14/B3-1：由真实 busybox 的 ENOSYS 报告驱动补上的那一批（@see docs/v1/子代理-v14-B3-任务单.md）。
 inline constexpr u64 Nr_getcwd         = 17;

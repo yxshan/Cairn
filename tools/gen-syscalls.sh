@@ -460,6 +460,8 @@ execve	进程生命周期
 exit	进程生命周期
 exit_group	进程生命周期
 wait4	进程生命周期
+getpgid	前台进程组
+setpgid	前台进程组
 getpid	进程生命周期
 getppid	进程生命周期
 set_tid_address	进程生命周期
