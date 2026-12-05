@@ -1,0 +1,13 @@
+{
+  "changed_source": "user/cairn_workspace.cpp",
+  "source_before": "4e475aee059b8f077f0deff772954512e5af978c0fd682532813786d9a5b8db5",
+  "source_after": "c6d08d995a03045932460f0a5bfac0e196b4bfe96d54eb75ea4b967982be3475",
+  "kernel_sha256": "1eabede33d230a10c868d53c44cb3a2c314bd56d85c0757f4c23f400bd0c14d8",
+  "probe": [
+    "python3",
+    "verify/v16/workspace.py",
+    "consent-negative"
+  ],
+  "probe_exit_code": 1,
+  "observed": "A valid confirmation was denied, and the expected result marker was absent."
+}

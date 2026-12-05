@@ -28,8 +28,8 @@ def n52_probe(tty, probe):
     tty.expect(PROMPT)
 
 
-def boot(raw, image, name, probe, marker, configuration=None):
-    command = volume.qemu_arguments(image)
+def boot(raw, image, name, probe, marker, configuration=None, *, build=volume.BUILD):
+    command = volume.qemu_arguments(image, build)
     index = command.index("-nographic")
     command[index:index+1] = ["-display", "none", "-monitor", "none", "-serial", "stdio"]
     drive = command.index("-drive") + 1

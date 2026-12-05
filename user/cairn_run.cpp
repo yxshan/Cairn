@@ -4,7 +4,7 @@
  * @nonresp 文件重定向和持久化由调用者管理。
  * @onfail 诊断写入 fd 2，启动失败返回 125。
  */
-#include "sys.hpp"
+#include "restricted_launch.hpp"
 
 namespace {
 
@@ -26,18 +26,12 @@ int run(long argc, char** argv) noexcept
     constexpr u64 cwd = static_cast<u64>(-100);
     const auto image = usr::sys4(usr::Nr_openat, cwd, address(argv[1]), 0, 0);
     if (image < 0) { diagnostic("cairn-run: cannot open image\n"); return 125; }
-    const u64 stdio[]{0, 1, 2};
-    const auto pid = usr::sys4(usr::Nr_spawn_fds, static_cast<u64>(image), address(argv + 1),
-                              0, address(stdio));
+    const auto pid = usr::spawn_with_stdio(static_cast<u64>(image), argv + 1, {0, 1, 2});
     (void)usr::sys1(usr::Nr_close, static_cast<u64>(image));
     if (pid < 0) { diagnostic("cairn-run: launch rejected (check image and stdio grants)\n"); return 125; }
-    int status = 0;
-    i64 waited = -4;
-    while (waited == -4) {
-        waited = usr::sys4(usr::Nr_wait4, static_cast<u64>(pid), address(&status), 0, 0);
-    }
-    if (waited != pid) { diagnostic("cairn-run: wait failed\n"); return 125; }
-    return (status & 127) != 0 ? 128 + (status & 127) : (status >> 8) & 255;
+    const auto status = usr::wait_for_exit(pid);
+    if (status < 0) { diagnostic("cairn-run: wait failed\n"); return 125; }
+    return static_cast<int>(status);
 }
 
 } // namespace

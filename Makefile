@@ -104,7 +104,7 @@ CORES    := $(shell find src -name 'core_*.cpp' | sort)
 # 少了这一步，改头文件不会触发重编译，症状是"改了看不到效果"，
 # 或者更糟：链接到旧的函数签名（M0-17 实测踩到）。这也是前面几次
 # "陈旧二进制导致追不存在的 bug"的根因之一。
-DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d $(BUILD)/user_n1.d $(BUILD)/user_n2.d $(BUILD)/user_n3_serial.d $(BUILD)/user_n3_shell.d $(BUILD)/user_n3_job.d $(BUILD)/user_n4.d $(BUILD)/user_n52.d $(BUILD)/user_n6.d $(BUILD)/user_cairn_run.d $(BUILD)/user_cairn_sync.d
+DEPS     := $(OBJS:.o=.d) $(BUILD)/user_rt.d $(BUILD)/user_memtest.d $(BUILD)/user_init.d $(BUILD)/user_echo.d $(BUILD)/user_ls.d $(BUILD)/user_chain.d $(BUILD)/user_fp.d $(BUILD)/user_b3.d $(BUILD)/user_fault.d $(BUILD)/user_cloexec.d $(BUILD)/user_n1.d $(BUILD)/user_n2.d $(BUILD)/user_n3_serial.d $(BUILD)/user_n3_shell.d $(BUILD)/user_n3_job.d $(BUILD)/user_n4.d $(BUILD)/user_n52.d $(BUILD)/user_n6.d $(BUILD)/user_cairn_run.d $(BUILD)/user_cairn_sync.d $(BUILD)/user_cairn_workspace.d
 -include $(DEPS)
 
 QEMU     := qemu-system-riscv64
@@ -162,7 +162,7 @@ $(ELF): $(OBJS) linker.ld
 # 它不认 `-Bstatic` 之类的 RISC-V 选项（M0-12 实测踩到）。
 # 用户程序走同一条流水线：先编译，再用 riscv64-elf-ld 链接，最后内嵌进内核镜像。
 # `chain` 是"同一进程连续 execve 两次"的最小载体（参见 t6 的 trap 栈越界判据）。
-USER_PROGS := memtest init echo ls chain fp b3 fault cloexec n1 n2 n3_serial n3_shell n3_job n4 n52 n6 cairn_run cairn_sync
+USER_PROGS := memtest init echo ls chain fp b3 fault cloexec n1 n2 n3_serial n3_shell n3_job n4 n52 n6 cairn_run cairn_sync cairn_workspace
 
 $(BUILD)/user_%.elf: $(BUILD)/user_%.o $(BUILD)/user_rt.o user/user.ld
 	$(LD) -T user/user.ld -nostdlib --no-relax -o $@ 	  $(BUILD)/user_$*.o $(BUILD)/user_rt.o
@@ -201,7 +201,7 @@ INITRAMFS_ITEMS := /init=$(BUILD)/user_init.elf /bin/echo=$(BUILD)/user_echo.elf
                    /bin/n3-serial=$(BUILD)/user_n3_serial.elf /bin/n3-shell=$(BUILD)/user_n3_shell.elf \
                    /bin/n3-job=$(BUILD)/user_n3_job.elf /bin/n4=$(BUILD)/user_n4.elf \
                    /bin/n6=$(BUILD)/user_n6.elf /bin/cairn-run=$(BUILD)/user_cairn_run.elf \
-                   /bin/cairn-sync=$(BUILD)/user_cairn_sync.elf \
+                   /bin/cairn-sync=$(BUILD)/user_cairn_sync.elf /bin/cairn-workspace=$(BUILD)/user_cairn_workspace.elf \
                    /bin/n52=$(BUILD)/user_n52.elf \
                    /bin/n2=$(BUILD)/user_n2.elf /bin/n1=$(BUILD)/user_n1.elf /bin/busybox=user/busybox@755 \
                    /memtest=$(BUILD)/user_memtest.elf /hello.txt=user/hello.txt

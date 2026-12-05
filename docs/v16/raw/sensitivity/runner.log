@@ -1,0 +1,21 @@
+Traceback (most recent call last):
+  File "/private/tmp/cairn-v161-sensitivity-z9y66daw/verify/v16/workspace.py", line 182, in <module>
+    main()
+    ~~~~^^
+  File "/private/tmp/cairn-v161-sensitivity-z9y66daw/verify/v16/workspace.py", line 173, in main
+    result = boot(raw, image, "workspace", exercise, b"[data] mounted /data", build=BUILD)
+  File "/private/tmp/cairn-v161-sensitivity-z9y66daw/verify/v15/data_volume.py", line 54, in boot
+    probe(tty)
+    ~~~~~^^^^^
+  File "/private/tmp/cairn-v161-sensitivity-z9y66daw/verify/v16/workspace.py", line 153, in exercise
+    check_results(tty)
+    ~~~~~~~~~~~~~^^^^^
+  File "/private/tmp/cairn-v161-sensitivity-z9y66daw/verify/v16/workspace.py", line 85, in check_results
+    invoke(tty, config, b"result.txt", b"yes\r", b'Result written "' + directory + b'/result.txt"')
+    ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/cairn-v161-sensitivity-z9y66daw/verify/v16/workspace.py", line 71, in invoke
+    tty.expect(observed)
+    ~~~~~~~~~~^^^^^^^^^^
+  File "/private/tmp/cairn-v161-sensitivity-z9y66daw/verify/v15/interactive.py", line 39, in expect
+    raise AssertionError(f"missing {marker!r} from byte {self.offset}")
+AssertionError: missing b'Result written "/data/a/results/result.txt"' from byte 8987
