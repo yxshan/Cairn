@@ -136,31 +136,21 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
 }
 
 
-[[nodiscard]] lib::i64 openat_truncate(lib::u64 entry) noexcept
+static lib::u64 install_file_fd(proc::Pid me, const Openat_req& req, lib::u64 entry,
+                                    lib::u64 offset) noexcept
 {
-    const auto t = fs::overlay_truncate(entry);
-    return t.has_value() ? 0 : -5;                                       // -EIO
-}
-
-
-[[nodiscard]] Openat_entry openat_file_entry(const Openat_where& w, const Openat_req& req,
-                                                    const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept
-{
-    Openat_entry r;
-    if (!ov.has_value()) {
-        const auto e = fs::open(w.full);
-        if (!e.has_value()) { r.err = -2; return r; }
-        r.entry = e.value();
-        return r;
+    // 授权按本次访问模式裁定，打开描述只保存共享状态。
+    if (req.acc == kAcc_read_only) {
+        return install_fd<fs::File_obj, kGrant_read_only>(me, proc::Fd_kind_file, entry,
+                                                        req.o_cloexec, offset, true);
     }
-    r.entry = ov.value();
-    if (req.want_trunc) {
-        const lib::i64 e = openat_truncate(r.entry);
-        if (e != 0) { r.err = e; }
+    if (req.acc == kAcc_write_only) {
+        return install_fd<fs::File_obj, kGrant_write_only>(me, proc::Fd_kind_file, entry,
+                                                         req.o_cloexec, offset, true);
     }
-    return r;
+    return install_fd<fs::File_obj, kGrant_read_write>(me, proc::Fd_kind_file, entry,
+                                                      req.o_cloexec, offset, true);
 }
-
 
 [[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w,
                                                   const Openat_req& req) noexcept
@@ -173,7 +163,7 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     auto& sp = proc::space_of(me);
     const auto src = sp.mask_of(w.dir_cap);
     lib::u64 did = 0;
-    if (!dir_id_of(w.full, &did)) { return -2; }
+    if (!fs::dir_id(w.full, did)) { return -2; }
     const lib::u64 fd = install_fd<fs::Dir_obj, fs::Dir_obj::full()>(
         me, proc::Fd_kind_dir, did, req.o_cloexec, 0, false);
     if (fd == 0) { return -24; }                                          // -EMFILE
@@ -206,26 +196,20 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
         // 而不是先给一个看起来能写的 fd、等 write 时才失败。
         if (req.wr || req.want_trunc) { return -30; }
     }
-    const auto got = openat_file_entry(w, req, ov);
-    if (got.err != 0) { return got.err; }
-    const lib::u64 entry = got.entry;
-
-    lib::u64 init_off = 0;
-    if (req.want_append) {
-        const auto sz = fs::size_of(entry);
-        if (sz.has_value()) { init_off = sz.value(); }
+    const auto got = ov.has_value() ? ov : fs::open(w.full);
+    if (!got.has_value()) { return -2; }
+    const auto entry = got.value();
+    lib::u64 offset = 0;
+    if (req.want_append && !req.want_trunc) {
+        const auto size = fs::size_of(entry);
+        if (size.has_value()) { offset = size.value(); }
     }
-    /*  授予 = 派生上限 ∩ 请求的访问模式（参见 ADR-0026）。上限只说"最多能给什么"，
-     * 实际授予还要按调用方申请的读/写模式收窄 —— 否则 `open(O_RDONLY)` 会拿到可写能力。 */
-    const lib::u64 fd = (req.acc == kAcc_read_only)
-        ? install_fd<fs::File_obj, kGrant_read_only>(me, proc::Fd_kind_file, entry,
-                                                     req.o_cloexec, init_off, true)
-        : (req.acc == kAcc_write_only)
-            ? install_fd<fs::File_obj, kGrant_write_only>(me, proc::Fd_kind_file, entry,
-                                                          req.o_cloexec, init_off, true)
-            : install_fd<fs::File_obj, kGrant_read_write>(me, proc::Fd_kind_file, entry,
-                                                          req.o_cloexec, init_off, true);
+    const auto fd = install_file_fd(me, req, entry, offset);
     if (fd == 0) { return -24; }
+    if (req.want_trunc && !fs::overlay_truncate(entry).has_value()) {
+        close_fd(me, fd);
+        return -5;
+    }
     return static_cast<lib::i64>(fd);
 }
 
@@ -253,17 +237,11 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept
     if (!made.has_value()) {
         return (made.error() == fs::Fs_err::No_space) ? -28 : -5;         // -ENOSPC / -EIO
     }
-    /*  新建的对象先拿"该类型的全部权利"作为上限（派生基线里唯一不受上限约束的一行），
-     * 再与请求的访问模式取交集 —— 新建时也不该给多了（参见 ADR-0026）。 */
-    const lib::u64 fd = (req.acc == kAcc_read_only)
-        ? install_fd<fs::File_obj, kGrant_read_only>(me, proc::Fd_kind_file, made.value(),
-                                                     req.o_cloexec, 0, true)
-        : (req.acc == kAcc_write_only)
-            ? install_fd<fs::File_obj, kGrant_write_only>(me, proc::Fd_kind_file, made.value(),
-                                                          req.o_cloexec, 0, true)
-            : install_fd<fs::File_obj, kGrant_read_write>(me, proc::Fd_kind_file, made.value(),
-                                                          req.o_cloexec, 0, true);
-    if (fd == 0) { return -24; }
+    const auto fd = install_file_fd(me, req, made.value(), 0);
+    if (fd == 0) {
+        (void)fs::overlay_unlink(w.full);
+        return -24;
+    }
     return static_cast<lib::i64>(fd);
 }
 
@@ -635,16 +613,6 @@ struct Join_pos { lib::usize w = 0; bool ok = true; };
     for (lib::usize i = 0; i < blen; ++i) { base[i] = abs[cut + i]; }
     base[blen] = 0;
     return true;
-}
-
-
-[[nodiscard]] bool dir_id_of(const char* path, lib::u64* out) noexcept
-{
-    char d[fs::Cpio_max_name]{};
-    for (lib::u64 k = 0; fs::dir_path(k, d, sizeof(d)); ++k) {
-        if (str_eq(d, path)) { *out = k; return true; }
-    }
-    return false;
 }
 
 

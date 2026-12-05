@@ -256,6 +256,10 @@ extern "C" void kernel_main() noexcept
     if constexpr (CAIRN_N3_SERIAL == 2) { run_interactive_shell(); }
     run_selftests_io_proc();
 
+    const auto identity = run_user_image("/bin/n4", "n4-identity");
+    lib::kprintf("n4: child status=%u\n", identity.exit_code);
+    if (!identity.ok || identity.exit_code != 0) { lib::panic("file identity selftest failed"); }
+
     lib::puts("[m0] V0 reached. halting.\n");
     arch::halt();
 }

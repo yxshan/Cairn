@@ -79,3 +79,6 @@ v15-clone	high	v15-N1	src/proc/proc.cpp:unknown	create_child失败消费调用�
 v15-copy-access	high	v15-N1	src/proc/proc.cpp:unknown	复制execute-only用户页意外添加Read权限	closed	unknown	../v15/N1.md:11
 v15-recv-discard	medium	v15-N1	src/syscall/syscall_ipc.cpp:unknown	无控制缓冲接收遗留临时能力；消息引用需完整丢弃协议	closed	unknown	../v15/N1.md:12
 v15-poll-readiness	medium	v15-N2	src/syscall/syscall_fd.cpp:unknown	空管道仍有活写端且无数据，零超时ppoll误报可读	closed	unknown	../v15/N2.md:34
+v15-ram-file-identity	high	v15-N4	src/fs/overlay.cpp:unknown	删名后旧普通文件描述可指向同名替代文件	closed	unknown	../v15/N4.1-文件身份与打开句柄.md:16
+v15-ram-dir-identity	high	v15-N4	src/fs/fs.cpp:unknown	目录枚举变化会使已打开目录的名字解析改指其他目录	closed	unknown	../v15/N4.1-文件身份与打开句柄.md:17
+v15-open-atomic	medium	v15-N4	src/syscall/syscall_fs.cpp:unknown	fd 表满时打开失败仍先创建或截断	closed	unknown	../v15/N4.1-文件身份与打开句柄.md:18

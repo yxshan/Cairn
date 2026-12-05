@@ -185,6 +185,12 @@ void mount(lib::Span<const lib::u8> archive) noexcept;
  * `size_of`/`read_at`/`entry_span` 这些入口。 */
 [[nodiscard]] lib::Result<lib::u64, Fs_err> open(const char* path) noexcept;
 
+// 在首次安装 OFD 时保留一份普通文件引用，最后一份 OFD 引用释放时归还。
+// 名字解除链接后，身份和内容仍有效，直到该文件的最后一份打开描述回收。
+[[nodiscard]] bool hold_file(lib::u64 entry) noexcept;
+void drop_file(lib::u64 entry) noexcept;
+[[nodiscard]] lib::u64 file_links(lib::u64 entry) noexcept;
+
 /**
  * @brief 条目的大小（字节）。
  * @param[in] entry `open` 或 `overlay_open` 给出的条目编号。
@@ -249,10 +255,9 @@ struct Dir_item {
 /** @brief 第 `n` 个直接子项（已去重）。`valid == false` 表示没有第 n 个。 */
 [[nodiscard]] Dir_item dir_item(const char* dir, lib::u64 n) noexcept;
 
-/** @brief 去重后的目录集合：`0` 号恒为 `/`。
- * fd 里存的是目录号（`u64`），所以 `File_desc` 不必装路径字符串。 */
+/** @brief 目录身份解析。根目录恒为 0，已删除目录返回失败。 */
+[[nodiscard]] bool dir_id(const char* path, lib::u64& id) noexcept;
 [[nodiscard]] bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept;
-[[nodiscard]] lib::u64 dir_total() noexcept;
 
 //  ---- 可写覆盖层（RAM overlay）----
 //
@@ -362,7 +367,10 @@ overlay_mkdir(const char* path, lib::u32 mode, lib::u32 now) noexcept;
 overlay_rename(const char* from, const char* to) noexcept;
 
 /** @brief 覆盖层里显式建过的目录：第 `n` 个的名字（与 `overlay_name_at` 同口径）。 */
-[[nodiscard]] bool overlay_dir_at(lib::u64 n, char* out, lib::usize cap) noexcept;
+[[nodiscard]] bool overlay_dir_path(lib::u64 entry, char* out, lib::usize cap) noexcept;
+[[nodiscard]] bool overlay_hold_file(lib::u64 entry) noexcept;
+void overlay_drop_file(lib::u64 entry) noexcept;
+[[nodiscard]] bool overlay_linked(lib::u64 entry) noexcept;
 
 /** @brief 重建整张表（进程表复位时调用，避免上一轮的条目漏到下一轮）。 */
 void overlay_reset() noexcept;

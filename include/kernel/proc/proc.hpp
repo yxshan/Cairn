@@ -109,8 +109,9 @@ struct File_desc {
 
 /* ---- 普通文件的共享打开描述（内核全局有界池）---- */
 
-/** @brief 分配一份打开描述的拥有引用；耗尽返回 0。安装到 fd 后需释放临时引用。 */
-[[nodiscard]] lib::u64 ofd_alloc() noexcept;
+/** @brief 分配一份打开描述。成功接管文件引用，最后释放时调用 drop；失败仍由调用方持有。 */
+using File_drop = void (*)(lib::u64) noexcept;
+[[nodiscard]] lib::u64 ofd_alloc(lib::u64 file = 0, File_drop drop = nullptr) noexcept;
 /** @brief 读取共享偏移副本；无效或陈旧 ID 返回空，不授予文件操作权。 */
 [[nodiscard]] lib::Optional<Ofd> ofd_get(lib::u64 id) noexcept;
 /// @brief 写回有效描述的偏移；调用者须持有引用，当前在无让出的 syscall 内串行使用。

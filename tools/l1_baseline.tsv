@@ -13,7 +13,6 @@ F11	src/fs/fs.cpp	dir_path	nest	4	存量越线函数，只准变短
 F11	src/fs/fs.cpp	name_at	nest	4	存量越线函数，只准变短
 F11	src/fs/fs.cpp	open	nest	4	存量越线函数，只准变短
 F11	src/fs/overlay.cpp	find_index	nest	4	存量越线函数，只准变短
-F11	src/fs/overlay.cpp	overlay_dir_at	nest	4	存量越线函数，只准变短
 F11	src/fs/overlay.cpp	overlay_name_at	nest	4	存量越线函数，只准变短
 F11	src/fs/overlay.cpp	overlay_unlink	nest	4	存量越线函数，只准变短
 F11	src/ipc/channel.cpp	send_at	lines	48	存量越线函数，只准变短

@@ -200,6 +200,23 @@ lib::Result<lib::usize, Fs_err> read_at(u64 entry, u64 off, void* dst, lib::usiz
     return lib::Result<lib::usize, Fs_err>{ static_cast<lib::usize>(want) };
 }
 
+bool hold_file(u64 entry) noexcept
+{
+    if (overlay_is(entry)) { return overlay_hold_file(entry); }
+    const auto mode = mode_of(entry);
+    return mode.has_value() && cpio_is_regular(mode.value());
+}
+
+void drop_file(u64 entry) noexcept
+{
+    if (overlay_is(entry)) { overlay_drop_file(entry); }
+}
+
+u64 file_links(u64 entry) noexcept
+{
+    return overlay_is(entry) && !overlay_linked(entry) ? 0 : 1;
+}
+
 //  逐个条目取名字（按归档顺序），把编号 i 的名字拷进 out。
 // 越界、未装载、名字太长都返回 false；截断时保证 out 仍以 NUL 结尾。
 bool name_at(lib::usize i, char* out, lib::usize cap) noexcept
@@ -400,13 +417,13 @@ Dir_item dir_item(const char* dir, lib::u64 n) noexcept
     return out;
 }
 
-//  反查：目录编号对应哪个路径。编号规则必须与 dir_item 的遍历顺序一致，
-// 否则同一目录会在两个视图里拿到不同的号。
+// 归档目录由不可变的路径顺序标识。RAM 目录用自己的带代数身份。
 bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
 {
     // cap < 2 时连根目录的 "/" 加 NUL 都放不下。
     if (!g_mounted || cap < 2) { return false; }
     if (id == 0) { out[0] = '/'; out[1] = 0; return true; }   // 根
+    if (overlay_is(id)) { return overlay_dir_path(id, out, cap); }
 
     lib::u64 seen = 1;
     char buf[Cpio_max_name]{};
@@ -436,32 +453,24 @@ bool dir_path(lib::u64 id, char* out, lib::usize cap) noexcept
         }
     }
 
-    //  归档扫完之后：覆盖层里显式建过的目录继续占号。
-    // 归档里已经数过的（同一个前缀目录）跳过 —— 否则同一个目录会有两个号，
-    // dir_id_of 与 dir_item 就指不到一起。
-    char dname[Cpio_max_name]{};
-    for (lib::u64 k = 0; overlay_dir_at(k, dname, sizeof(dname)); ++k) {
-        const lib::usize dlen2 = norm_len(dname);
-        // 归档里已有这个前缀目录就不重复占号 —— 同上，号必须唯一。
-        if (archive_dir(dname, dlen2)) { continue; }
-        if (seen == id) {
-            for (lib::usize i = 0; i < dlen2 && i + 1 < cap; ++i) { out[i] = dname[i]; }
-            out[dlen2 < cap ? dlen2 : cap - 1] = 0;
-            return true;
-        }
-        ++seen;
-    }
     return false;
 }
 
-//  目录总数 = 一直枚举到 dir_path 失败为止；64 是防御上界，
-// 与归档条目数的上界同一量级。
-lib::u64 dir_total() noexcept
+bool dir_id(const char* path, lib::u64& id) noexcept
 {
-    lib::u64 n = 0;
-    char buf[Cpio_max_name]{};
-    while (n < 64 && dir_path(n, buf, sizeof(buf))) { ++n; }
-    return n;
+    if (path == nullptr || !g_mounted) { return false; }
+    const auto size = norm_len(path);
+    char candidate[Cpio_max_name]{};
+    for (lib::u64 i = 0; dir_path(i, candidate, sizeof(candidate)); ++i) {
+        if (!starts_with(candidate, str_len(candidate), path, size) || candidate[size] != 0) { continue; }
+        id = i;
+        return true;
+    }
+    if (!overlay_is_dir(path)) { return false; }
+    const auto opened = overlay_open(path);
+    if (!opened.has_value()) { return false; }
+    id = opened.value();
+    return true;
 }
 
 } // namespace kernel::fs

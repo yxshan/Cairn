@@ -34,7 +34,13 @@ struct Slot {
     lib::u64 size  = 0;
     lib::u32 mode  = 0;
     lib::u32 mtime = 0;
+    lib::u32 generation = 0;
+    lib::u32 open_count = 0;
+
+    [[nodiscard]] bool linked() const noexcept { return used && name[0] != 0; }
 };
+
+constexpr lib::u32 Last_generation = 0x7FFF'FFFFu;
 
 constinit Slot g_slots[Max_overlay]{};
 constinit lib::u8 g_data[Max_overlay * Overlay_max_size]{};
@@ -77,8 +83,8 @@ constinit lib::u8 g_data[Max_overlay * Overlay_max_size]{};
 {
     for (lib::u64 i = 0; i < Max_overlay; ++i) {
         if (path == nullptr) {
-            if (!g_slots[i].used) { return i; }
-        } else if (g_slots[i].used && name_eq(g_slots[i].name, path)) {
+            if (!g_slots[i].used && g_slots[i].generation != Last_generation) { return i; }
+        } else if (g_slots[i].linked() && name_eq(g_slots[i].name, path)) {
             return i;
         }
     }
@@ -87,12 +93,49 @@ constinit lib::u8 g_data[Max_overlay * Overlay_max_size]{};
 
 [[nodiscard]] lib::u64 index_of_entry(lib::u64 entry) noexcept
 {
-    return entry & (Overlay_tag - 1);
+    const lib::u64 idx = entry & 0xFFFF'FFFFull;
+    if (!overlay_is(entry) || !index_ok(idx) || !g_slots[idx].used) { return Max_overlay; }
+    const auto generation = static_cast<lib::u32>((entry & ~Overlay_tag) >> 32);
+    return generation == g_slots[idx].generation ? idx : Max_overlay;
+}
+
+lib::u64 entry_of_index(lib::u64 idx) noexcept
+{
+    return Overlay_tag | (static_cast<lib::u64>(g_slots[idx].generation) << 32) | idx;
+}
+
+void unlink_slot(Slot& slot) noexcept
+{
+    slot.name[0] = 0;
+    if (slot.open_count == 0) { slot.used = false; }
 }
 
 } // namespace
 
 bool overlay_is(lib::u64 entry) noexcept { return (entry & Overlay_tag) != 0; }
+
+bool overlay_hold_file(lib::u64 entry) noexcept
+{
+    const auto idx = index_of_entry(entry);
+    if (!index_ok(idx) || g_slots[idx].is_dir) { return false; }
+    ++g_slots[idx].open_count;
+    return true;
+}
+
+void overlay_drop_file(lib::u64 entry) noexcept
+{
+    const auto idx = index_of_entry(entry);
+    if (!index_ok(idx) || g_slots[idx].open_count == 0) { return; }
+    auto& slot = g_slots[idx];
+    --slot.open_count;
+    if (!slot.linked() && slot.open_count == 0) { slot.used = false; }
+}
+
+bool overlay_linked(lib::u64 entry) noexcept
+{
+    const auto idx = index_of_entry(entry);
+    return index_ok(idx) && g_slots[idx].linked();
+}
 
 bool overlay_lookup(const char* path, Overlay_info* out) noexcept
 {
@@ -114,7 +157,7 @@ lib::Result<lib::u64, Fs_err> overlay_open(const char* path) noexcept
     if (path == nullptr) { return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
     const lib::u64 idx = find_index(path);
     if (!index_ok(idx)) { return lib::Result<lib::u64, Fs_err>{ lib::unexpected(Fs_err::No_entry) }; }
-    return lib::Result<lib::u64, Fs_err>{ Overlay_tag | idx };
+    return lib::Result<lib::u64, Fs_err>{ entry_of_index(idx) };
 }
 
 lib::Span<const lib::u8> overlay_span(lib::u64 entry) noexcept
@@ -166,6 +209,7 @@ lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, li
     }
 
     Slot& s = g_slots[idx];
+    ++s.generation;
     s.used = true;
     s.is_dir = false;
     for (lib::usize i = 0; i < n; ++i) { s.name[i] = path[i]; }
@@ -176,7 +220,7 @@ lib::Result<lib::u64, Fs_err> overlay_create(const char* path, lib::u32 mode, li
     s.mode  = Overlay_file_mode | (mode & 0o777 & ~Fixed_umask);
     s.mtime = now;
 
-    return lib::Result<lib::u64, Fs_err>{ Overlay_tag | idx };
+    return lib::Result<lib::u64, Fs_err>{ entry_of_index(idx) };
 }
 
 lib::Result<lib::u64, Fs_err> overlay_mkdir(const char* path, lib::u32 mode, lib::u32 now) noexcept
@@ -196,6 +240,7 @@ lib::Result<lib::u64, Fs_err> overlay_mkdir(const char* path, lib::u32 mode, lib
     }
 
     Slot& s = g_slots[idx];
+    ++s.generation;
     s.used = true;
     s.is_dir = true;
     for (lib::usize i = 0; i < n; ++i) { s.name[i] = path[i]; }
@@ -203,7 +248,7 @@ lib::Result<lib::u64, Fs_err> overlay_mkdir(const char* path, lib::u32 mode, lib
     s.size  = 0;
     s.mode  = 0o040000u | (mode & 0o777 & ~Fixed_umask);
     s.mtime = now;
-    return lib::Result<lib::u64, Fs_err>{ Overlay_tag | idx };
+    return lib::Result<lib::u64, Fs_err>{ entry_of_index(idx) };
 }
 
 lib::Result<lib::Unit, Fs_err> overlay_unlink(const char* path) noexcept
@@ -219,7 +264,7 @@ lib::Result<lib::Unit, Fs_err> overlay_unlink(const char* path) noexcept
         char child[Cpio_max_name]{};
         const lib::usize plen = norm_len(path);
         for (lib::u64 k = 0; k < Max_overlay; ++k) {
-            if (!g_slots[k].used || k == idx) { continue; }
+            if (!g_slots[k].linked() || k == idx) { continue; }
             const lib::usize clen = norm_len(g_slots[k].name);
             if (clen <= plen + 1) { continue; }
             bool same = true;
@@ -232,13 +277,7 @@ lib::Result<lib::Unit, Fs_err> overlay_unlink(const char* path) noexcept
             return lib::Result<lib::Unit, Fs_err>{ lib::unexpected(Fs_err::No_space) };
         }
     }
-    Slot& s = g_slots[idx];
-    s.used = false;
-    s.is_dir = false;
-    s.size = 0;
-    s.mode = 0;
-    s.mtime = 0;
-    s.name[0] = 0;
+    unlink_slot(g_slots[idx]);
     return lib::Result<lib::Unit, Fs_err>{ lib::Unit{} };
 }
 
@@ -267,21 +306,16 @@ lib::Result<lib::Unit, Fs_err> overlay_rename(const char* from, const char* to) 
     return lib::Result<lib::Unit, Fs_err>{ lib::Unit{} };
 }
 
-bool overlay_dir_at(lib::u64 n, char* out, lib::usize cap) noexcept
+bool overlay_dir_path(lib::u64 entry, char* out, lib::usize cap) noexcept
 {
     if (out == nullptr || cap == 0) { return false; }
-    lib::u64 seen = 0;
-    for (lib::u64 i = 0; i < Max_overlay; ++i) {
-        if (!g_slots[i].used || !g_slots[i].is_dir) { continue; }
-        if (seen == n) {
-            lib::usize w = 0;
-            for (; g_slots[i].name[w] != 0 && w + 1 < cap; ++w) { out[w] = g_slots[i].name[w]; }
-            out[w] = 0;
-            return true;
-        }
-        ++seen;
-    }
-    return false;
+    const auto idx = index_of_entry(entry);
+    if (!index_ok(idx) || !g_slots[idx].is_dir || !g_slots[idx].linked()) { return false; }
+    const auto& name = g_slots[idx].name;
+    lib::usize w = 0;
+    for (; w + 1 < cap && name[w] != 0; ++w) { out[w] = name[w]; }
+    out[w] = 0;
+    return true;
 }
 
 lib::Result<lib::usize, Fs_err>
@@ -366,20 +400,13 @@ lib::Result<lib::Unit, Fs_err> overlay_set_size(lib::u64 entry, lib::u64 size) n
 
 void overlay_reset() noexcept
 {
-    for (lib::u64 i = 0; i < Max_overlay; ++i) {
-        g_slots[i].used  = false;
-        g_slots[i].size  = 0;
-        g_slots[i].mode  = 0;
-        g_slots[i].mtime = 0;
-        g_slots[i].name[0] = 0;
-        g_slots[i].is_dir = false;
-    }
+    for (auto& slot : g_slots) { unlink_slot(slot); }
 }
 
 lib::u64 overlay_total() noexcept
 {
     lib::u64 n = 0;
-    for (lib::u64 i = 0; i < Max_overlay; ++i) { if (g_slots[i].used) { ++n; } }
+    for (const auto& slot : g_slots) { if (slot.linked()) { ++n; } }
     return n;
 }
 
@@ -388,7 +415,7 @@ bool overlay_name_at(lib::u64 n, char* out, lib::usize cap) noexcept
     if (out == nullptr || cap == 0) { return false; }
     lib::u64 seen = 0;
     for (lib::u64 i = 0; i < Max_overlay; ++i) {
-        if (!g_slots[i].used) { continue; }
+        if (!g_slots[i].linked()) { continue; }
         if (seen == n) {
             lib::usize w = 0;
             for (; g_slots[i].name[w] != 0 && w + 1 < cap; ++w) { out[w] = g_slots[i].name[w]; }

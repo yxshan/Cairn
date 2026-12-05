@@ -1,0 +1,6 @@
+{
+  "file": "src/proc/ofd.cpp",
+  "before": "    if (slot->refs == 0 && slot->drop != nullptr) { slot->drop(slot->file); }",
+  "exit_code": 1,
+  "runner_stdout": "[m0] N2 waits: parks=66 events=1 timeouts=1 interrupts=64 active=0 timer-switches=2\nn4: FAIL last close recovers detached file capacity\nn4: DONE checks=27 fails=1\nn4: child status=1\nPANIC: file identity selftest failed\nFAIL: docs/v15/n4-raw/mutation-no-file-drop\n"
+}

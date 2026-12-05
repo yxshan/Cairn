@@ -63,8 +63,13 @@ template <class T, auto S>
     nd.offset  = init_offset;
 
     if (use_ofd) {
-        const lib::u64 od = proc::ofd_alloc();
-        if (od == 0) { (void)sp.release(minted.value().id()); return 0; }
+        if (!fs::hold_file(object)) { (void)sp.release(minted.value().id()); return 0; }
+        const lib::u64 od = proc::ofd_alloc(object, &fs::drop_file);
+        if (od == 0) {
+            fs::drop_file(object);
+            (void)sp.release(minted.value().id());
+            return 0;
+        }
         nd.ofd = od;
         proc::ofd_set(od, proc::Ofd{ true, init_offset });
     }
@@ -189,10 +194,6 @@ struct Openat_cwd {                    // 相对路径的起点（cwd）与"是�
     bool derived = false;
 };
 
-struct Openat_entry {
-    lib::u64 entry = 0;
-    lib::i64 err = 0;
-};
 
 struct Dent_where {
     char path[fs::Cpio_max_name];
@@ -777,8 +778,6 @@ void openat_copy_dir(char* dst, lib::usize cap, const char* src) noexcept;
 [[nodiscard]] Openat_cwd openat_cwd_base(proc::Pid me, const char* rel) noexcept;
 [[nodiscard]] Openat_where openat_where(proc::Pid me, lib::u64 a0, const char* rel) noexcept;
 [[nodiscard]] Openat_perm openat_perm_of(proc::Pid me, const Openat_where& w) noexcept;
-[[nodiscard]] lib::i64 openat_truncate(lib::u64 entry) noexcept;
-[[nodiscard]] Openat_entry openat_file_entry(const Openat_where& w, const Openat_req& req, const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept;
 [[nodiscard]] lib::i64 openat_existing_dir(proc::Pid me, const Openat_where& w, const Openat_req& req) noexcept;
 [[nodiscard]] lib::i64 openat_existing(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, bool target_is_dir, const lib::Result<lib::u64, fs::Fs_err>& ov) noexcept;
 [[nodiscard]] lib::i64 openat_create(proc::Pid me, const Openat_where& w, const Openat_req& req, const Openat_perm& p, lib::u64 mode) noexcept;
@@ -797,7 +796,6 @@ lib::i64 utimens_apply(lib::u64 entry, bool want_time, lib::u64 mtime_sec) noexc
 [[nodiscard]] bool path_norm(const char* src, char* dst, lib::usize cap) noexcept;
 [[nodiscard]] bool path_join(const char* dir, const char* rel, char* dst, lib::usize cap) noexcept;
 [[nodiscard]] bool path_split(const char* abs, char* parent, lib::usize pcap, char* base, lib::usize bcap) noexcept;
-[[nodiscard]] bool dir_id_of(const char* path, lib::u64* out) noexcept;
 
 
 /* ---- proc ---- */

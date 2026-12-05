@@ -540,8 +540,9 @@ lib::u16 file_events(proc::Pid me, proc::File_desc d, lib::u16 want) noexcept
             return static_cast<lib::i64>(-13);                              // -EACCES
         }
         const auto sz = fs::size_of(d.value().object);
-        fill_stat(st, d.value().object, 0o100644u, 1,
-                  sz.has_value() ? sz.value() : 0, fs::mtime_of(d.value().object));
+        if (!sz.has_value()) { return -9; }
+        fill_stat(st, d.value().object, 0o100644u, fs::file_links(d.value().object),
+                  sz.value(), fs::mtime_of(d.value().object));
     } else if (d.value().kind == 3) {                        // 目录
         fill_stat(st, d.value().object, 0o040755u, 1, 0, now);
     } else if (d.value().kind == 4) {                        // 控制台（字符设备）

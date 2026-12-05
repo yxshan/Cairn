@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""N1/N2 的聚焦反馈入口，使用真实构建和 syscall 程序。
+"""v15 的聚焦反馈入口，使用真实构建和 syscall 程序。
 
 @resp 构建镜像，从 Makefile 取得 QEMU 参数，以私有测试盘运行并检查所选阶段结果。
 @nonresp 不替代完整 make test，不改写默认测试盘或历史证据。
@@ -21,7 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
     parser.add_argument("--fast", action="store_true")
-    parser.add_argument("--stage", choices=["n1", "n2"], default="n1")
+    parser.add_argument("--stage", choices=["n1", "n2", "n4"], default="n1")
     parser.add_argument("--timeout", type=float, default=180)
     args = parser.parse_args()
     stage = args.stage

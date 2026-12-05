@@ -14,6 +14,8 @@ struct Entry {
     lib::u32 generation = 0;
     lib::u32 refs = 0;
     lib::u64 offset = 0;
+    lib::u64 file = 0;
+    File_drop drop = nullptr;
 };
 
 struct Pool { Entry slots[Ofd_capacity]{}; };
@@ -35,7 +37,7 @@ Pool& pool() noexcept
 
 } // namespace
 
-lib::u64 ofd_alloc() noexcept
+lib::u64 ofd_alloc(lib::u64 file, File_drop drop) noexcept
 {
     for (lib::u64 i = 0; i < Ofd_capacity; ++i) {
         auto& slot = pool().slots[i];
@@ -43,6 +45,8 @@ lib::u64 ofd_alloc() noexcept
         ++slot.generation;
         slot.refs = 1;
         slot.offset = 0;
+        slot.file = file;
+        slot.drop = drop;
         return (static_cast<lib::u64>(slot.generation) << 32) | (i + 1);
     }
     return 0;
@@ -74,6 +78,7 @@ void ofd_release(lib::u64 id) noexcept
     auto* slot = lookup(id);
     KASSERT(slot != nullptr);
     --slot->refs;
+    if (slot->refs == 0 && slot->drop != nullptr) { slot->drop(slot->file); }
 }
 
 lib::usize ofds_in_use() noexcept
