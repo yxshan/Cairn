@@ -1,0 +1,13 @@
+{
+  "changed_source": "user/cairn_workspace.cpp",
+  "omitted_sync": "directory",
+  "source_before": "3feae9cc9d8d0766b7dc43f4f9f42626b724f8ce432b04e47727e7ec72f530b0",
+  "source_after": "c8b3ef0c2ee70d7ea7612526b2f1d7bea0572dfbb7e52fcef900d2db99c0df50",
+  "kernel_sha256": "fb1e6dbf92543f7b708942408c82fd56237a944f376d25030bf786a594cdda53",
+  "probe": [
+    "python3",
+    "verify/v16/workspace.py",
+    "mutation"
+  ],
+  "probe_exit_code": 1
+}

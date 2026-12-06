@@ -1,0 +1,29 @@
+PASS: workspace
+Traceback (most recent call last):
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 289, in <module>
+    main()
+    ~~~~^^
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 280, in main
+    results = run_probes(raw, Path(directory))
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 242, in run_probes
+    reopened = start(image, "reopen", reopen)
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 234, in start
+    return boot(raw, disk, name, probe, b"[data] mounted /data", configuration, build=BUILD)
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v15/data_volume.py", line 54, in boot
+    probe(tty)
+    ~~~~~^^^^^
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 180, in reopen
+    original_results(tty)
+    ~~~~~~~~~~~~~~~~^^^^^
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 173, in original_results
+    output_bytes(tty, A_RESULTS + b"/result.txt", b"apple")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 84, in output_bytes
+    command(tty, b"/bin/busybox cat " + path, b"\r\n" + contents + b"\r\n")
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v16/workspace.py", line 58, in command
+    tty.expect(observed)
+    ~~~~~~~~~~^^^^^^^^^^
+  File "/private/tmp/cairn-v162-omit-directory-nra1gh3d/verify/v15/interactive.py", line 39, in expect
+    raise AssertionError(f"missing {marker!r} from byte {self.offset}")
+AssertionError: missing b'\r\napple\r\n' from byte 6225

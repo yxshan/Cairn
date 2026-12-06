@@ -1,0 +1,7 @@
+PASS: workspace
+PASS: reopen
+PASS: read-saved
+PASS: file-sync-error
+PASS: file-sync-restart
+PASS: dir-sync-error
+PASS: dir-sync-restart

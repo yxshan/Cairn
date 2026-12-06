@@ -26,9 +26,9 @@ running on QEMU `virt` with OpenSBI. Core idea: **everything is a capability**.
 - `src/` 行数：**16116**
 - `include/` 行数：**5193**
 - `src/` + `include/` 行数（这是「源码」的默认口径）：**21309**
-- 再加 `user/`：**27605**
+- 再加 `user/`：**27619**
 - `test/` + `verify/` 行数：**9836**
-- 全部 `.cpp/.hpp/.h/.S` 行数：**38122**
+- 全部 `.cpp/.hpp/.h/.S` 行数：**38136**
 - F11 基线行数：**32**
 - F4 基线行数：**49**
 - 基线数据行数（不含注释头）：**81**

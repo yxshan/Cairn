@@ -1,0 +1,605 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+
+[m0] v1 kernel: boot ok
+[m0] sbi spec = 0x3000000
+[m0] pc = 0xffffffe08020dfa8
+[m0] satp = 0x8000000000080631
+[m0] stvec = 0xffffffe0802198d0
+[m0] higher-half OK
+[m0] pte root[256]: asm=0xe7 cpp=0xe7
+[m0] pte l1_boot[1]: asm=0x200800ef cpp=0x200800ef
+[m0] pte l1_ram[0]: asm=0x200000ef cpp=0x200000ef
+[m0] pte asm<->cpp agreement OK
+[m0] decompose(KERNEL_VMA) = vpn2=386 vpn1=1 vpn0=0 off=0
+[m0] vm core OK
+[m0] lib::to_dec(1234567) -> ok (7 位)
+[m0] lib core OK
+[m0] frames total=131072 reserved=1592 free=129480 (kernel_end=0x80638000)
+[m0] alloc/free 256 frames -> free=129480 (expect 129480)
+[m0] phys frames OK
+[m0] cap: create/derive/release OK, live=0 (was 2)
+[m0] cap table OK
+[m0] stimecmp: wrote=0x1234567890abcdef read=0x1234567890abcdef restored=0x0 -> MATCH
+[m0] sstc OK
+[m0] direct map: RAM 最后一个字 (pa=0x9ffffff8, va=0xffffffe09ffffff8) -> MATCH
+[m0] direct map OK
+[m0] vm: va=0xffffffe400000000 -> pa=0x80638000  wrote=0xdeadbeefcafef00d read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: user va=0x20000000 (SUM on) read=0xdeadbeefcafef00d -> MATCH
+[m0] vm: high-va map/rw/unmap OK; independent AS OK; user page outside window REJECTED
+[m0] vm map OK
+[m0] timer: ticks 0 -> 5, traps=5 timer_irq=5 period=100000
+[m0] timer OK
+[m0] B0
+[m0] A0
+[m0] B1
+[m0] A1
+[m0] B2
+[m0] A2
+[m0] sched: cooperative ok, switches=9
+[m0] PB0
+[m0] PB1
+[m0] PA0
+[m0] PA1
+[m0] sched: preemptive ok, switches=22 (was 9), ticks=5
+[m0] sched OK
+[m0] fs: initramfs 1241172 bytes, 22 entries, mounted=1
+[m0] fs: entries = /init /bin/echo /bin/ls /bin/chain /bin/fp /bin/b3 /bin/fault /bin/cloexec /bin/n3-serial /bin/n3-shell /bin/n3-job /bin/n4 /bin/n6 /bin/cairn-run /bin/cairn-sync /bin/cairn-workspace /bin/n52 /bin/n2 /bin/n1 /bin/busybox /memtest /hello.txt
+[m0] fs: /hello.txt (25 bytes) = "hello from the initramfs
+"
+[data] mounted /data
+[m0] cairn-shell: /bin/n3-shell -> ELF 5208 bytes, entry=0x10000 end=0x11000
+[m0] execve: pid=1 -> /bin/busybox (entry=0x101d4 argc=2)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+cairn$ [6n/bin/busybox mkdir /data/a /data/b /data/a/results /data/b/results; if [ 
+$? -eq 0 ]; then echo dirs-ready; fi
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=6)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: exit(0), ecalls=423, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+dirs-ready
+cairn$ [6nprintf 'apple\n' > /data/a/input.txt; if [ $? -eq 0 ]; then echo fixture-
+ready; fi
+fixture-ready
+cairn$ [6nprintf 'banana\n' > /data/b/input.txt; if [ $? -eq 0 ]; then echo fixture
+-ready; fi
+fixture-ready
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\n' > /data/a/copy.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/b/input.txt\noutput_dir=/data/b
+/results' > /data/b/copy.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-sync /data/a/input.txt && /bin/cairn-sync /data/a/copy.ws && /
+bin/cairn-sync -d /data/a; if [ $? -eq 0 ]; then echo workspace-fixture-synced; 
+fi
+[m0] execve: pid=2 -> /bin/cairn-sync (entry=0x10000 argc=2)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: exit(0), ecalls=2408, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] execve: pid=2 -> /bin/cairn-sync (entry=0x10000 argc=2)
+[m0] user: exit(0), ecalls=2429, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] execve: pid=2 -> /bin/cairn-sync (entry=0x10000 argc=3)
+[m0] user: exit(0), ecalls=2454, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+workspace-fixture-synced
+cairn$ [6n/bin/cairn-sync /data/b/input.txt && /bin/cairn-sync /data/b/copy.ws && /
+bin/cairn-sync -d /data/b; if [ $? -eq 0 ]; then echo workspace-fixture-synced; 
+fi
+[m0] execve: pid=2 -> /bin/cairn-sync (entry=0x10000 argc=2)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: exit(0), ecalls=2963, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] execve: pid=2 -> /bin/cairn-sync (entry=0x10000 argc=2)
+[m0] user: exit(0), ecalls=2984, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] execve: pid=2 -> /bin/cairn-sync (entry=0x10000 argc=3)
+[m0] user: exit(0), ecalls=3009, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+workspace-fixture-synced
+cairn$ [6n/bin/cairn-sync -d /data; if [ $? -eq 0 ]; then echo root-synced; fi
+[m0] execve: pid=2 -> /bin/cairn-sync (entry=0x10000 argc=3)
+[m0] user: exit(0), ecalls=3253, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+root-synced
+cairn$ [6n/bin/cairn-workspace inspect /data/a/copy.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+[m0] user: exit(0), ecalls=3431, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n/bin/cairn-workspace inspect /data/b/copy.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Tool /bin/busybox cat
+Input (read) "/data/b/input.txt"
+Output directory "/data/b/results"
+Diagnostics (write) fd 2
+[m0] user: exit(0), ecalls=3608, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest -z "$(/bin/busybox ls -A /data/a/results)" && test -z "$(/bin/busybo
+x ls -A /data/b/results)"; if [ $? -eq 0 ]; then echo previews-unmodified; fi
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=4123, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: exit(0), ecalls=4172, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 2）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+previews-unmodified
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws result.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/result.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=4404, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+Result saved "/data/a/results/result.txt"
+[m0] user: exit(0), ecalls=4413, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n/bin/busybox cat /data/a/results/result.txt
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+apple
+[m0] user: exit(0), ecalls=4597, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n/bin/cairn-workspace run /data/b/copy.ws result.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+Tool /bin/busybox cat
+Input (read) "/data/b/input.txt"
+Output directory "/data/b/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/b/results/result.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=4826, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+Result saved "/data/b/results/result.txt"
+[m0] user: exit(0), ecalls=4835, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n/bin/busybox cat /data/b/results/result.txt
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+banana
+[m0] user: exit(0), ecalls=5019, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n/bin/cairn-run /bin/busybox cat /data/b/input.txt < /data/a/input.txt > /
+v161-denied
+[m0] execve: pid=2 -> /bin/cairn-run (entry=0x10000 argc=4)
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+cat: can't open '/data/b/input.txt': Permission denied
+[m0] user: exit(1), ecalls=5328, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+[m0] user: exit(1), ecalls=5335, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -s /v161-denied; if [ $? -eq 0 ]; then echo foreign-input-denied; 
+fi
+foreign-input-denied
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws declined.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/declined.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: [m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+n
+
+Run cancelled
+[m0] user: exit(1), ecalls=5800, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/results/declined.txt; if [ $? -eq 0 ]; then echo absent
+; fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws inexact.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/inexact.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes again
+
+Run cancelled
+[m0] user: exit(1), ecalls=6264, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/results/inexact.txt; if [ $? -eq 0 ]; then echo absent;
+ fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws eof.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/eof.txt"
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+Save syncs the result and pending entries in its output directory.
+Type yes to run: 
+Run cancelled
+[m0] user: exit(1), ecalls=6713, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/results/eof.txt; if [ $? -eq 0 ]; then echo absent; fi
+absent
+cairn$ [6nprintf 'yes\n' | /bin/cairn-workspace run /data/a/copy.ws pipe.txt
+[m0] user: exit(0), ecalls=7180, exceptions=0
+[m0] execve: pid=3 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Run requires a foreground console
+[m0] user: exit(1), ecalls=7209, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 2 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/results/pipe.txt; if [ $? -eq 0 ]; then echo absent; fi
+absent
+cairn$ [6nprintf 'yes\n' > /v161-reply
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws redirected.txt < /v161-reply
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+Run requires a foreground console
+[m0] user: exit(1), ecalls=7812, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/results/redirected.txt; if [ $? -eq 0 ]; then echo abse
+nt; fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws ../outside.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Invalid result name or path
+[m0] user: exit(2), ecalls=8274, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/outside.txt; if [ $? -eq 0 ]; then echo absent; fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws result.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/result.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: [m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+yes
+Result already exists
+[m0] user: exit(1), ecalls=8721, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n/bin/busybox cat /data/a/results/result.txt
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+apple
+[m0] user: exit(0), ecalls=8907, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=2\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=9530, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\nversion=1' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; f
+i
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=10191, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\nflags=extra' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready;
+ fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=10858, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\n\000hidden' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; 
+fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=11522, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input\033.txt\noutput_dir=/da
+ta/a/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=12163, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=input.txt\noutput_dir=/data/a/results
+' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=12765, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=arbitrary\ninput=/data/a/input.txt\noutput_dir=/d
+ata/a/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=13401, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy' > /data/bad.ws; if [ $? -eq 0 ]; then echo 
+fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=13861, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/' > /data/bad.ws; if [ $? -eq 0 ]; t
+hen echo fixture-ready; fi
+fixture-ready
+cairn$ [6nfor i in 1 2 3; do printf ppppppppppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp >> /da
+ta/bad.ws; done; if [ $? -eq 0 ]; then echo long-field; fi
+long-field
+cairn$ [6nprintf '\noutput_dir=/data/a/results\n' >> /data/bad.ws; if [ $? -eq 0 ];
+ then echo tail; fi
+tail
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=3)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=15329, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6nfor i in 1 2 3 4 5 6 7 8 9; do printf ppppppppppppppppppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+ppppp >> /data/bad.ws; done; if [ $? -eq 0 ]; then echo long-file; fi
+long-file
+cairn$ [6n/bin/cairn-workspace run /data/bad.ws invalid.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Invalid workspace manifest
+[m0] user: exit(2), ecalls=16757, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/results/invalid.txt; if [ $? -eq 0 ]; then echo absent;
+ fi
+absent
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/missing\noutput_dir=/data/a/r
+esults' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace run /data/bad.ws missing.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Cannot open regular input file
+[m0] user: exit(1), ecalls=17653, exceptions=0
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest ! -e /data/a/results/missing.txt; if [ $? -eq 0 ]; then echo absent;
+ fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws launch-fails.txt 2>&-
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/launch-fails.txt"
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+Launch failed. Result left at "/data/a/results/launch-fails.txt"
+[m0] user: exit(125), ecalls=18158, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest -f /data/a/results/launch-fails.txt && test ! -s /data/a/results/lau
+nch-fails.txt; if [ $? -eq 0 ]; then echo empty-after-launch-failure; fi
+empty-after-launch-failure
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/bin/busybox\noutput_dir=/data/a/resu
+lts' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace run /data/bad.ws tool-fails.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Tool /bin/busybox cat
+Input (read) "/bin/busybox"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/tool-fails.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: [m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+yes
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+cat: write error: File too large
+[m0] user: exit(1), ecalls=19295, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+Tool failed. Partial result may remain at "/data/a/results/tool-fails.txt"
+[m0] user: exit(1), ecalls=19302, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6ntest -s /data/a/results/tool-fails.txt; if [ $? -eq 0 ]; then echo partia
+l-after-tool-failure; fi
+partial-after-tool-failure
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws after-failure.txt
+[m0] execve: pid=2 -> /bin/cairn-workspace (entry=0x10000 argc=4)
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/after-failure.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: [m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+yes
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+[m0] user: exit(0), ecalls=19863, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 2/16，峰值 3）
+Result saved "/data/a/results/after-failure.txt"
+[m0] user: exit(0), ecalls=19872, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n/bin/busybox cat /data/a/results/after-failure.txt
+[m0] execve: pid=2 -> /bin/busybox (entry=0x101d4 argc=3)
+[m0] wait4: options=0x2（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+[m0] user: ENOSYS nr=174 (getuid)
+[m0] user: ENOSYS nr=176 (getgid)
+[m0] user: ENOSYS nr=71 (sendfile)
+apple
+[m0] user: exit(0), ecalls=20080, exceptions=0
+[m0] sched: 回收 1 个已死执行体（在册 1/16，峰值 3）
+[m0] wait4: options=0x3（WUNTRACED/WCONTINUED：v1 从不停止子进程 ⇒ 无可报告的状态变化，按等价语义处理）
+cairn$ [6n
+[m0] user: exit(0), ecalls=20103, exceptions=0
+[m0] cairn-shell: pid=1 exit=0
+[cairn] shell exited (0)

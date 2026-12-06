@@ -1,7 +1,7 @@
 /**
  * @brief 预览工作空间清单并以明确的标准句柄运行固定工具。
- * @resp 校验清单、显示资源、确认授权、独占创建结果并等待程序退出。
- * @nonresp 授权与引用回收由现有进程和文件接口执行。结果同步由调用者处理。
+ * @resp 校验清单、显示资源、确认授权、独占创建结果并在工具成功后同步。
+ * @nonresp 授权、同步与引用回收由现有进程和文件接口执行。
  * @onfail 准备和确认失败时不创建结果。创建后的失败报告保留的新结果。
  */
 #include "restricted_launch.hpp"
@@ -212,6 +212,19 @@ int error(const char* message, int status = 1) noexcept
     return status;
 }
 
+int save_result(const Open_fd& output, const Open_fd& directory, const char* path) noexcept
+{
+    if (usr::sys1(usr::Nr_fsync, output.number()) != 0) {
+        (void)print_path(1, "File sync failed. Result left at ", path);
+        return 1;
+    }
+    if (usr::sys1(usr::Nr_fsync, directory.number()) != 0) {
+        (void)print_path(1, "Directory sync failed after file sync. Result left at ", path);
+        return 1;
+    }
+    return print_path(1, "Result saved ", path) ? 0 : 1;
+}
+
 int launch_result(const Open_fd& image, const Open_fd& input, const Open_fd& directory,
                   const char* name, const char* path) noexcept
 {
@@ -235,7 +248,7 @@ int launch_result(const Open_fd& image, const Open_fd& input, const Open_fd& dir
         (void)print_path(1, "Tool failed. Partial result may remain at ", path);
         return static_cast<int>(status);
     }
-    return print_path(1, "Result written ", path) ? 0 : 1;
+    return save_result(output, directory, path);
 }
 
 int run(const Workspace& workspace, const char* name) noexcept
@@ -250,6 +263,7 @@ int run(const Workspace& workspace, const char* name) noexcept
     const Open_fd directory(workspace.output_dir, Open_directory);
     if (!directory.opened()) { return error("Cannot open output directory\n"); }
     if (!preview(workspace) || !print_path(1, "Requested result (write) ", target)
+        || !print(1, "Save syncs the result and pending entries in its output directory.\n")
         || !print(1, "Type yes to run: ")) { return error("Cannot display confirmation\n"); }
     if (!confirm()) { (void)print(1, "\nRun cancelled\n"); return 1; }
     return launch_result(image, input, directory, name, target);

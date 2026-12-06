@@ -1,0 +1,12 @@
+{
+  "images_sha256": {
+    "kernel.bin": "6db05855a1089d4f7c6dee4c0e7e3794b06cab2c3646b57fa35628dd3cf6a743",
+    "initramfs.cpio": "a810de7afa3e084a401535eabdd60981e0c87acaf8748c48b1840fe2f8b44835"
+  },
+  "same_as_default_make_test_build": true,
+  "build_command": [
+    "make",
+    "-j8",
+    "all"
+  ]
+}

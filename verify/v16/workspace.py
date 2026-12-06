@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run the v16.1 workspace probes from a real QEMU serial shell."""
+"""Run the v16.2 workspace and restart probes from a real QEMU serial shell."""
 
 import argparse
 import json
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,13 @@ def prepare(tty):
     write(tty, B_CONFIG, manifest(B + b"/input.txt", B_RESULTS))
 
 
+def sync_fixture(tty):
+    for directory, config in ((A, A_CONFIG), (B, B_CONFIG)):
+        confirm(tty, b"/bin/cairn-sync " + directory + b"/input.txt && /bin/cairn-sync " + config
+                + b" && /bin/cairn-sync -d " + directory, b"workspace-fixture-synced")
+    confirm(tty, b"/bin/cairn-sync -d /data", b"root-synced")
+
+
 def command(tty, command_bytes, observed):
     tty.send(command_bytes + b"\r")
     tty.expect(observed)
@@ -76,14 +84,19 @@ def output_bytes(tty, path, contents):
     command(tty, b"/bin/busybox cat " + path, b"\r\n" + contents + b"\r\n")
 
 
+def save(tty, config, directory, name, contents):
+    path = directory + b"/" + name
+    invoke(tty, config, name, b"yes\r", b'Result saved "' + path + b'"')
+    output_bytes(tty, path, contents)
+
+
 def check_results(tty):
     inspect(tty, A_CONFIG, A, A_RESULTS)
     inspect(tty, B_CONFIG, B, B_RESULTS)
     confirm(tty, b'test -z "$(/bin/busybox ls -A ' + A_RESULTS + b')" && test -z "$(/bin/busybox ls -A '
             + B_RESULTS + b')"', b"previews-unmodified")
     for config, directory, contents in ((A_CONFIG, A_RESULTS, b"apple"), (B_CONFIG, B_RESULTS, b"banana")):
-        invoke(tty, config, b"result.txt", b"yes\r", b'Result written "' + directory + b'/result.txt"')
-        output_bytes(tty, directory + b"/result.txt", contents)
+        save(tty, config, directory, b"result.txt", contents)
     command(tty, b"/bin/cairn-run /bin/busybox cat " + B + b"/input.txt < " + A + b"/input.txt > /v161-denied",
             b"can't open '/data/b/input.txt': Permission denied")
     confirm(tty, b"test ! -s /v161-denied", b"foreign-input-denied")
@@ -144,16 +157,112 @@ def check_launch_failures(tty):
     invoke(tty, BAD, b"tool-fails.txt", b"yes\r",
            b'Tool failed. Partial result may remain at "/data/a/results/tool-fails.txt"')
     confirm(tty, b"test -s " + A_RESULTS + b"/tool-fails.txt", b"partial-after-tool-failure")
-    invoke(tty, A_CONFIG, b"after-failure.txt", b"yes\r", b'Result written "/data/a/results/after-failure.txt"')
-    output_bytes(tty, A_RESULTS + b"/after-failure.txt", b"apple")
+    save(tty, A_CONFIG, A_RESULTS, b"after-failure.txt", b"apple")
 
 
 def exercise(tty):
     prepare(tty)
+    sync_fixture(tty)
     check_results(tty)
     check_confirmation(tty)
     check_manifest_errors(tty)
     check_launch_failures(tty)
+
+
+def original_results(tty):
+    output_bytes(tty, A_RESULTS + b"/result.txt", b"apple")
+    output_bytes(tty, B_RESULTS + b"/result.txt", b"banana")
+
+
+def reopen(tty):
+    inspect(tty, A_CONFIG, A, A_RESULTS)
+    inspect(tty, B_CONFIG, B, B_RESULTS)
+    original_results(tty)
+    # 同一个清单再次运行时，路径解析到当前创建的输入对象。
+    confirm(tty, b"/bin/busybox mv /data/a/input.txt /data/a/previous.txt", b"input-moved")
+    write(tty, A + b"/input.txt", b"new-apple\\n")
+    save(tty, A_CONFIG, A_RESULTS, b"again.txt", b"new-apple")
+    save(tty, B_CONFIG, B_RESULTS, b"again.txt", b"banana")
+    confirm(tty, b"/bin/busybox rm -f /data/a/input.txt", b"input-removed")
+    command(tty, WORKSPACE + b" run " + A_CONFIG + b" unavailable.txt", b"Cannot open regular input file")
+    absent(tty, A_RESULTS + b"/unavailable.txt")
+    original_results(tty)
+
+
+def read_saved(tty):
+    original_results(tty)
+    output_bytes(tty, A + b"/input.txt", b"apple")
+    output_bytes(tty, A_RESULTS + b"/again.txt", b"new-apple")
+    output_bytes(tty, B_RESULTS + b"/again.txt", b"banana")
+
+
+def file_sync_error(tty):
+    target = A_RESULTS + b"/file-sync.txt"
+    invoke(tty, A_CONFIG, b"file-sync.txt", b"yes\r", b'File sync failed. Result left at "' + target + b'"')
+    confirm(tty, b'test "$?" -eq 1', b"file-sync-refused")
+    output_bytes(tty, target, b"apple")
+    original_results(tty)
+
+
+def directory_sync_error(tty):
+    # 待提交的跨目录改名会使目标目录的 fsync 返回 EAGAIN。
+    confirm(tty, b"/bin/busybox mv /data/b/results/result.txt /data/a/results/pending-move.txt",
+            b"cross-directory-move-pending")
+    target = A_RESULTS + b"/dir-sync.txt"
+    invoke(tty, A_CONFIG, b"dir-sync.txt", b"yes\r",
+           b'Directory sync failed after file sync. Result left at "' + target + b'"')
+    confirm(tty, b'test "$?" -eq 1', b"directory-sync-incomplete")
+    output_bytes(tty, target, b"apple")
+    output_bytes(tty, A_RESULTS + b"/result.txt", b"apple")
+
+
+def read_file_error_disk(tty):
+    original_results(tty)
+    absent(tty, A_RESULTS + b"/file-sync.txt")
+
+
+def read_directory_error_disk(tty):
+    original_results(tty)
+    output_bytes(tty, A_RESULTS + b"/dir-sync.txt", b"apple")
+    absent(tty, A_RESULTS + b"/pending-move.txt")
+
+
+def run_probes(raw, workspace):
+    image = workspace / "workspace.img"
+    volume.create(image)
+    def start(disk, name, probe, configuration=None):
+        return boot(raw, disk, name, probe, b"[data] mounted /data", configuration, build=BUILD)
+
+    first = start(image, "workspace", exercise)
+    file_error = workspace / "file-error.img"
+    directory_error = workspace / "directory-error.img"
+    for disk in (file_error, directory_error):
+        shutil.copy2(image, disk)
+
+    reopened = start(image, "reopen", reopen)
+    verified = start(image, "read-saved", read_saved)
+    assert first["image_before"] != first["image_after"] == reopened["image_before"]
+    assert reopened["image_before"] != reopened["image_after"]
+    assert reopened["image_after"] == verified["image_before"] == verified["image_after"]
+
+    fault = raw / "file-flush.conf"
+    fault.write_text("""[set-state]
+event = "write_aio"
+state = "1"
+new_state = "2"
+
+[inject-error]
+event = "flush_to_disk"
+state = "2"
+errno = "5"
+immediately = "on"
+once = "on"
+""")
+    return {"workspace": first, "reopen": reopened, "read-saved": verified,
+            "file-sync-error": start(file_error, "file-sync-error", file_sync_error, fault),
+            "file-sync-restart": start(file_error, "file-sync-restart", read_file_error_disk),
+            "dir-sync-error": start(directory_error, "dir-sync-error", directory_sync_error),
+            "dir-sync-restart": start(directory_error, "dir-sync-restart", read_directory_error_disk)}
 
 
 def main():
@@ -167,14 +276,12 @@ def main():
     build = volume.build_arguments(BUILD) + ["all"]
     with (raw / "build.log").open("w") as out:
         subprocess.run(build, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, check=True)
-    with tempfile.TemporaryDirectory(prefix="cairn-v161-") as directory:
-        image = Path(directory) / "workspace.img"
-        volume.create(image)
-        result = boot(raw, image, "workspace", exercise, b"[data] mounted /data", build=BUILD)
+    with tempfile.TemporaryDirectory(prefix="cairn-v162-") as directory:
+        results = run_probes(raw, Path(directory))
     report = {"build": build, "source_sha256": source_hashes(),
               "kernel_sha256": digest(ROOT / BUILD / "kernel.bin"),
               "archive_sha256": digest(ROOT / BUILD / "initramfs.cpio"),
-              "boot": result}
+              "boots": results}
     (raw / "manifest.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
