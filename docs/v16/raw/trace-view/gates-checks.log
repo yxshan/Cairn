@@ -1,0 +1,302 @@
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/arch/riscv64/layout.cpp -o /tmp/cairn-debug-gates/arch/riscv64/layout.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/arch/riscv64/console.cpp -o /tmp/cairn-debug-gates/arch/riscv64/console.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/arch/riscv64/mem.cpp -o /tmp/cairn-debug-gates/arch/riscv64/mem.cpp.o
+  -- F1：纯核心不得出现效果（volatile / asm / arch::调用(除 constexpr 谓词) / 分配）--
+     ✓ src/cap/core_rights.cpp
+     ✓ src/cap/core_slot.cpp
+     ✓ src/dev/core_blk.cpp
+     ✓ src/dev/core_trace.cpp
+     ✓ src/fs/core_cpio.cpp
+     ✓ src/fs/core_data.cpp
+     ✓ src/lib/core_fmt.cpp
+     ✓ src/lib/core_mem.cpp
+     ✓ src/vm/core_argblock.cpp
+     ✓ src/vm/core_elf.cpp
+     ✓ src/vm/core_map.cpp
+     ✓ src/vm/core_phys.cpp
+     ✓ src/vm/core_vaddr.cpp
+     ✓ include/kernel/dev/core_trace.hpp
+     ✓ include/kernel/lib/core_bitmap.hpp
+     ✓ include/kernel/lib/core_cap.hpp
+     ✓ include/kernel/lib/core_fmt.hpp
+     ✓ include/kernel/lib/core_mem.hpp
+     ✓ include/kernel/lib/core_optional.hpp
+     ✓ include/kernel/lib/core_result.hpp
+     ✓ include/kernel/lib/core_span.hpp
+     ✓ include/kernel/vm/core_argblock.hpp
+     ✓ include/kernel/vm/core_vaddr.hpp
+  -- F2：每个**含定义的** core_* 文件至少一条 static_assert（纯粹性证明）--
+     ✓ src/cap/core_rights.cpp  18 条
+     ✓ src/cap/core_slot.cpp  11 条
+     ✓ src/dev/core_blk.cpp  18 条
+     ✓ src/dev/core_trace.cpp  42 条
+     ✓ src/fs/core_cpio.cpp  16 条
+     ✓ src/fs/core_data.cpp  3 条
+     ✓ src/lib/core_fmt.cpp  15 条
+     ✓ src/lib/core_mem.cpp  7 条
+     ✓ src/vm/core_argblock.cpp  2 条
+     ✓ src/vm/core_elf.cpp  13 条
+     ✓ src/vm/core_map.cpp  11 条
+     ✓ src/vm/core_phys.cpp  12 条
+     ✓ src/vm/core_vaddr.cpp  33 条
+     ✓ include/kernel/dev/core_trace.hpp  2 条
+     ✓ include/kernel/lib/core_bitmap.hpp  5 条
+     ✓ include/kernel/lib/core_cap.hpp  23 条
+     – include/kernel/lib/core_fmt.hpp  仅声明（无函数体），免检
+     – include/kernel/lib/core_mem.hpp  仅声明（无函数体），免检
+     ✓ include/kernel/lib/core_optional.hpp  8 条
+     ✓ include/kernel/lib/core_result.hpp  13 条
+     ✓ include/kernel/lib/core_span.hpp  10 条
+     – include/kernel/vm/core_argblock.hpp  仅声明（无函数体），免检
+     – include/kernel/vm/core_vaddr.hpp  仅声明（无函数体），免检
+     合计 262 条（范围：src/**/core_*.cpp + include/**/core_*.hpp）
+  -- F4：命名空间作用域的可变对象（词法级近似）--
+     ✓ 未发现未标 const / constexpr / constinit 的顶层变量
+  -- C4/ADR-0015：`reinterpret_cast` 只准出现在 `src/arch/`（豁免清单制）--
+     ✓ arch 之外 0 处；arch 内 21 处（登记在 ADR-0015 §1.5）
+  S4.9 注释规范（ADR-0021）—— 棘轮门禁
+     ✓ 无文件超过基线（存量 B1=0 B2B3=0 B4=0，仅要求不增加）
+  -- K6：源码树不得留 *.bak / *.orig / *.rej / *~ / *.swp / *.tmp（变异备份）--
+     ✓ 无残留备份文件（含被 .gitignore 挡住的那些）
+
+  ✓ 门禁通过
+
+  ⚠️ 以下仍**未被任何门禁覆盖**（如实列出，不假装做到了）：
+       · F1 的两种情形：通过函数指针变量调用、以及被内联展开的 arch:: 函数
+       · 头文件里声明了但没有任何人调用的效果函数（没有符号，查不出来）
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/arch/riscv64/timer.cpp -o /tmp/cairn-debug-gates/arch/riscv64/timer.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/arch/riscv64/trap.cpp -o /tmp/cairn-debug-gates/arch/riscv64/trap.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/cap/core_rights.cpp -o /tmp/cairn-debug-gates/cap/core_rights.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/cap/core_slot.cpp -o /tmp/cairn-debug-gates/cap/core_slot.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/cap/space.cpp -o /tmp/cairn-debug-gates/cap/space.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/dev/console.cpp -o /tmp/cairn-debug-gates/dev/console.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/dev/core_blk.cpp -o /tmp/cairn-debug-gates/dev/core_blk.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/dev/core_trace.cpp -o /tmp/cairn-debug-gates/dev/core_trace.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/dev/trace.cpp -o /tmp/cairn-debug-gates/dev/trace.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/dev/virtio_blk.cpp -o /tmp/cairn-debug-gates/dev/virtio_blk.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/fs/core_cpio.cpp -o /tmp/cairn-debug-gates/fs/core_cpio.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/fs/core_data.cpp -o /tmp/cairn-debug-gates/fs/core_data.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/fs/data.cpp -o /tmp/cairn-debug-gates/fs/data.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/fs/fs.cpp -o /tmp/cairn-debug-gates/fs/fs.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/fs/overlay.cpp -o /tmp/cairn-debug-gates/fs/overlay.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/ipc/channel.cpp -o /tmp/cairn-debug-gates/ipc/channel.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/lib/console.cpp -o /tmp/cairn-debug-gates/lib/console.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/lib/core_fmt.cpp -o /tmp/cairn-debug-gates/lib/core_fmt.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/lib/core_mem.cpp -o /tmp/cairn-debug-gates/lib/core_mem.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/proc/ofd.cpp -o /tmp/cairn-debug-gates/proc/ofd.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/proc/proc.cpp -o /tmp/cairn-debug-gates/proc/proc.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/sched/sched.cpp -o /tmp/cairn-debug-gates/sched/sched.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/sched/wait.cpp -o /tmp/cairn-debug-gates/sched/wait.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/boot_selftest_fs.cpp -o /tmp/cairn-debug-gates/syscall/boot_selftest_fs.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/boot_selftest_lifecycle.cpp -o /tmp/cairn-debug-gates/syscall/boot_selftest_lifecycle.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/boot_selftest_misc.cpp -o /tmp/cairn-debug-gates/syscall/boot_selftest_misc.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/boot_selftest_proc.cpp -o /tmp/cairn-debug-gates/syscall/boot_selftest_proc.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/boot_selftest_vm.cpp -o /tmp/cairn-debug-gates/syscall/boot_selftest_vm.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/boot_selftest_wait.cpp -o /tmp/cairn-debug-gates/syscall/boot_selftest_wait.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/syscall.cpp -o /tmp/cairn-debug-gates/syscall/syscall.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/syscall_fd.cpp -o /tmp/cairn-debug-gates/syscall/syscall_fd.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/syscall_fs.cpp -o /tmp/cairn-debug-gates/syscall/syscall_fs.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/syscall_ipc.cpp -o /tmp/cairn-debug-gates/syscall/syscall_ipc.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/syscall_misc.cpp -o /tmp/cairn-debug-gates/syscall/syscall_misc.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/syscall_proc.cpp -o /tmp/cairn-debug-gates/syscall/syscall_proc.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/syscall_wait.cpp -o /tmp/cairn-debug-gates/syscall/syscall_wait.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/tcb/tcb.cpp -o /tmp/cairn-debug-gates/tcb/tcb.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/trap/trap_entry.cpp -o /tmp/cairn-debug-gates/trap/trap_entry.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/address_space.cpp -o /tmp/cairn-debug-gates/vm/address_space.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/core_argblock.cpp -o /tmp/cairn-debug-gates/vm/core_argblock.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/core_elf.cpp -o /tmp/cairn-debug-gates/vm/core_elf.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/core_map.cpp -o /tmp/cairn-debug-gates/vm/core_map.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/core_phys.cpp -o /tmp/cairn-debug-gates/vm/core_phys.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/core_vaddr.cpp -o /tmp/cairn-debug-gates/vm/core_vaddr.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/elf.cpp -o /tmp/cairn-debug-gates/vm/elf.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/vm/phys.cpp -o /tmp/cairn-debug-gates/vm/phys.cpp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DCAIRN_RAM_MB=512 -DCAIRN_INITRAMFS_PATH='"/tmp/cairn-debug-gates/initramfs.cpio"' -c src/arch/riscv64/boot.S -o /tmp/cairn-debug-gates/arch/riscv64/boot.S.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DCAIRN_RAM_MB=512 -DCAIRN_INITRAMFS_PATH='"/tmp/cairn-debug-gates/initramfs.cpio"' -c src/arch/riscv64/trap.S -o /tmp/cairn-debug-gates/arch/riscv64/trap.S.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/rt.cpp -o /tmp/cairn-debug-gates/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/init.cpp -o /tmp/cairn-debug-gates/user_init.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/rt.cpp -o /tmp/cairn-debug-gates/user_rt.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/echo.cpp -o /tmp/cairn-debug-gates/user_echo.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/ls.cpp -o /tmp/cairn-debug-gates/user_ls.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/chain.cpp -o /tmp/cairn-debug-gates/user_chain.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/fp.cpp -o /tmp/cairn-debug-gates/user_fp.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/b3.cpp -o /tmp/cairn-debug-gates/user_b3.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/fault.cpp -o /tmp/cairn-debug-gates/user_fault.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/cloexec.cpp -o /tmp/cairn-debug-gates/user_cloexec.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n1.cpp -o /tmp/cairn-debug-gates/user_n1.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n2.cpp -o /tmp/cairn-debug-gates/user_n2.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n3_serial.cpp -o /tmp/cairn-debug-gates/user_n3_serial.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n3_shell.cpp -o /tmp/cairn-debug-gates/user_n3_shell.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n3_job.cpp -o /tmp/cairn-debug-gates/user_n3_job.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n4.cpp -o /tmp/cairn-debug-gates/user_n4.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n52.cpp -o /tmp/cairn-debug-gates/user_n52.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/n6.cpp -o /tmp/cairn-debug-gates/user_n6.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/cairn_run.cpp -o /tmp/cairn-debug-gates/user_cairn_run.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/cairn_sync.cpp -o /tmp/cairn-debug-gates/user_cairn_sync.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/cairn_workspace.cpp -o /tmp/cairn-debug-gates/user_cairn_workspace.o
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DCAIRN_RAM_MB=512 -DCAIRN_INITRAMFS_PATH='"/tmp/cairn-debug-gates/initramfs.cpio"' -c src/tcb/switch.S -o /tmp/cairn-debug-gates/tcb/switch.S.o
+  -- L3 源码级门禁（四条形状契约）--
+     ok Q1 崩溃路径不碰队列
+     ok Q2 先 emerg_wr 再 console
+     ok Q3 记录里不放字符串
+     ok Q4 事件记录 4 个 32 位字段
+     ok 四条形状契约全部成立
+     提示：代码审计-待修复问题-2026-12-04.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：复核-句柄权利衰减.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：检查系统-L1L4.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：检查系统-L3L2.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：检查系统-最终验证.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：调研-管道端能力.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+     提示：重构调研.md 不在本任务盘点的 42 份清单里，未纳入台账（要纳入就新增行并引用它）
+  -- L4：结构化 bug 台账 docs/v1/bug-ledger.tsv --
+     行数 85；被引用报告 28/42；零 finding 报告 14
+     closed    64 条
+     open      11 条
+     wonfixed  10 条
+     blocker    3 条
+     high      14 条
+     medium    18 条
+     low       30 条
+     unknown   20 条
+     修复提交为 unknown 的 82 条（报告里没写提交号就如实写 unknown，不猜）
+
+  ✓ L4 台账通过：形状合法、出处可追溯、编号对得上、42 份报告全覆盖
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdlib -nostdinc++ -Wall -Wextra -Werror -Wvla -Wframe-larger-than=4096 -Iinclude -O2 -g -ffunction-sections -fdata-sections -DCAIRN_RAM_MB=512 -DCAIRN_N3_SERIAL=0 -DCAIRN_ARCHIVE_MTIME=1600000000 -DCAIRN_DATA_BOOT=0 -DCAIRN_KERNEL_LOG=1 -MMD -MP -c src/syscall/boot_seq.cpp -o /tmp/cairn-debug-gates/syscall/boot_seq.cpp.o
+  -- G-A/G-B：53 个编号 / 53 个 case / 35 个名字 --
+     ✓ 四条全过（编号↔case 双向、编号不重复、已实现编号的名字与 Nr_ 后缀一致）
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdlib -nostdinc++ -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -MMD -MP -DCAIRN_MEMTEST_FAST=0 -c user/memtest.cpp -o /tmp/cairn-debug-gates/user_memtest.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_init.elf 	  /tmp/cairn-debug-gates/user_init.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/user_init.elf has a LOAD segment with RWX permissions
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_echo.elf 	  /tmp/cairn-debug-gates/user_echo.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_ls.elf 	  /tmp/cairn-debug-gates/user_ls.o /tmp/cairn-debug-gates/user_rt.o
+  ok 未绕圈：条数
+  ok 未绕圈：第一条
+  ok 未绕圈：最后一条
+  ok 绕圈：条数
+  ok 绕圈：最旧在槽位 1
+  ok 绕圈：最后一条是槽位 0
+  ok 分帧：帧数
+  ok 分帧：记录
+  ok 分帧：帧外是那条 ASCII 行
+  ok 分帧：零字节保留
+  ok 崩溃记录：可解码
+  ok 崩溃记录：scause
+  ok 崩溃记录：pid/tid
+  ok 崩溃记录：trap_count
+  ok 崩溃记录：魔数不对返回 None
+  解码器自检通过（0 项不成立）
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_chain.elf 	  /tmp/cairn-debug-gates/user_chain.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_fp.elf 	  /tmp/cairn-debug-gates/user_fp.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_b3.elf 	  /tmp/cairn-debug-gates/user_b3.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_fault.elf 	  /tmp/cairn-debug-gates/user_fault.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/user_b3.elf has a LOAD segment with RWX permissions
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_cloexec.elf 	  /tmp/cairn-debug-gates/user_cloexec.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/user_fault.elf has a LOAD segment with RWX permissions
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n1.elf 	  /tmp/cairn-debug-gates/user_n1.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n2.elf 	  /tmp/cairn-debug-gates/user_n2.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/user_n1.elf has a LOAD segment with RWX permissions
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n3_serial.elf 	  /tmp/cairn-debug-gates/user_n3_serial.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/user_n2.elf has a LOAD segment with RWX permissions
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n3_shell.elf 	  /tmp/cairn-debug-gates/user_n3_shell.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n3_job.elf 	  /tmp/cairn-debug-gates/user_n3_job.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n4.elf 	  /tmp/cairn-debug-gates/user_n4.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n52.elf 	  /tmp/cairn-debug-gates/user_n52.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/user_n4.elf has a LOAD segment with RWX permissions
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_n6.elf 	  /tmp/cairn-debug-gates/user_n6.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_cairn_run.elf 	  /tmp/cairn-debug-gates/user_cairn_run.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/user_n6.elf has a LOAD segment with RWX permissions
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_cairn_sync.elf 	  /tmp/cairn-debug-gates/user_cairn_sync.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_cairn_workspace.elf 	  /tmp/cairn-debug-gates/user_cairn_workspace.o /tmp/cairn-debug-gates/user_rt.o
+riscv64-elf-ld -T user/user.ld -nostdlib --no-relax -o /tmp/cairn-debug-gates/user_memtest.elf 	  /tmp/cairn-debug-gates/user_memtest.o /tmp/cairn-debug-gates/user_rt.o
+  ✓ initramfs：/tmp/cairn-debug-gates/initramfs.cpio（1241172 字节，22 个条目）
+/opt/homebrew/opt/llvm/bin/clang++ --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64 -mcmodel=medany -mno-relax -Iinclude -DCAIRN_RAM_MB=512 -DCAIRN_INITRAMFS_PATH='"/tmp/cairn-debug-gates/initramfs.cpio"' -c src/fs/initramfs.S -o /tmp/cairn-debug-gates/fs/initramfs.S.o
+riscv64-elf-ld -T linker.ld -nostdlib --no-relax -Map /tmp/cairn-debug-gates/kernel.map -o /tmp/cairn-debug-gates/kernel.elf /tmp/cairn-debug-gates/arch/riscv64/console.cpp.o /tmp/cairn-debug-gates/arch/riscv64/layout.cpp.o /tmp/cairn-debug-gates/arch/riscv64/mem.cpp.o /tmp/cairn-debug-gates/arch/riscv64/timer.cpp.o /tmp/cairn-debug-gates/arch/riscv64/trap.cpp.o /tmp/cairn-debug-gates/cap/core_rights.cpp.o /tmp/cairn-debug-gates/cap/core_slot.cpp.o /tmp/cairn-debug-gates/cap/space.cpp.o /tmp/cairn-debug-gates/dev/console.cpp.o /tmp/cairn-debug-gates/dev/core_blk.cpp.o /tmp/cairn-debug-gates/dev/core_trace.cpp.o /tmp/cairn-debug-gates/dev/trace.cpp.o /tmp/cairn-debug-gates/dev/virtio_blk.cpp.o /tmp/cairn-debug-gates/fs/core_cpio.cpp.o /tmp/cairn-debug-gates/fs/core_data.cpp.o /tmp/cairn-debug-gates/fs/data.cpp.o /tmp/cairn-debug-gates/fs/fs.cpp.o /tmp/cairn-debug-gates/fs/overlay.cpp.o /tmp/cairn-debug-gates/ipc/channel.cpp.o /tmp/cairn-debug-gates/lib/console.cpp.o /tmp/cairn-debug-gates/lib/core_fmt.cpp.o /tmp/cairn-debug-gates/lib/core_mem.cpp.o /tmp/cairn-debug-gates/proc/ofd.cpp.o /tmp/cairn-debug-gates/proc/proc.cpp.o /tmp/cairn-debug-gates/sched/sched.cpp.o /tmp/cairn-debug-gates/sched/wait.cpp.o /tmp/cairn-debug-gates/syscall/boot_selftest_fs.cpp.o /tmp/cairn-debug-gates/syscall/boot_selftest_lifecycle.cpp.o /tmp/cairn-debug-gates/syscall/boot_selftest_misc.cpp.o /tmp/cairn-debug-gates/syscall/boot_selftest_proc.cpp.o /tmp/cairn-debug-gates/syscall/boot_selftest_vm.cpp.o /tmp/cairn-debug-gates/syscall/boot_selftest_wait.cpp.o /tmp/cairn-debug-gates/syscall/boot_seq.cpp.o /tmp/cairn-debug-gates/syscall/syscall.cpp.o /tmp/cairn-debug-gates/syscall/syscall_fd.cpp.o /tmp/cairn-debug-gates/syscall/syscall_fs.cpp.o /tmp/cairn-debug-gates/syscall/syscall_ipc.cpp.o /tmp/cairn-debug-gates/syscall/syscall_misc.cpp.o /tmp/cairn-debug-gates/syscall/syscall_proc.cpp.o /tmp/cairn-debug-gates/syscall/syscall_wait.cpp.o /tmp/cairn-debug-gates/tcb/tcb.cpp.o /tmp/cairn-debug-gates/trap/trap_entry.cpp.o /tmp/cairn-debug-gates/vm/address_space.cpp.o /tmp/cairn-debug-gates/vm/core_argblock.cpp.o /tmp/cairn-debug-gates/vm/core_elf.cpp.o /tmp/cairn-debug-gates/vm/core_map.cpp.o /tmp/cairn-debug-gates/vm/core_phys.cpp.o /tmp/cairn-debug-gates/vm/core_vaddr.cpp.o /tmp/cairn-debug-gates/vm/elf.cpp.o /tmp/cairn-debug-gates/vm/phys.cpp.o /tmp/cairn-debug-gates/arch/riscv64/boot.S.o /tmp/cairn-debug-gates/arch/riscv64/trap.S.o /tmp/cairn-debug-gates/fs/initramfs.S.o /tmp/cairn-debug-gates/tcb/switch.S.o
+riscv64-elf-ld: warning: /tmp/cairn-debug-gates/kernel.elf has a LOAD segment with RWX permissions
+  ✓ 链接完成：/tmp/cairn-debug-gates/kernel.elf
+riscv64-elf-objcopy -O binary /tmp/cairn-debug-gates/kernel.elf /tmp/cairn-debug-gates/kernel.bin
+=== S4.2 二进制体检（三项均应为 0）===
+  ✓ 裸镜像：/tmp/cairn-debug-gates/kernel.bin（1554536 字节）
+  __cxa_* 符号     : 0
+  .eh_frame 段     : 0
+  未解析符号       : 0
+  ✓ 体检通过
+  -- F1（符号级）：13 个纯核心目标文件里不得有 arch::/dev:: 的未解析引用 --
+     ✓ 0 条（含 using 别名、模板实例、取地址后再调用）
+  -- L1/F11：函数 ≤40 行、嵌套 ≤3 层（clang-tidy readability-function-size，带存量基线棘轮）--
+     . src/arch/riscv64/trap.cpp:223  arch_dispatch_trap  (54 行)  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:233  init  (48 行)  已登记为存量偏离
+     . src/fs/core_cpio.cpp:69  parse_impl  (52 行)  已登记为存量偏离
+     . src/fs/fs.cpp:486  dir_item  (95 行，嵌套越级)  已登记为存量偏离
+     . src/fs/fs.cpp:585  dir_path  (嵌套越级)  已登记为存量偏离
+     . src/fs/fs.cpp:223  name_at  (嵌套越级)  已登记为存量偏离
+     . src/fs/overlay.cpp:82  find_index  (嵌套越级)  已登记为存量偏离
+     . src/fs/overlay.cpp:398  overlay_name_at  (嵌套越级)  已登记为存量偏离
+     . src/fs/overlay.cpp:239  overlay_unlink  (嵌套越级)  已登记为存量偏离
+     . src/ipc/channel.cpp:147  send_at  (46 行)  已登记为存量偏离
+     . src/lib/console.cpp:71  kprintf  (嵌套越级)  已登记为存量偏离
+     . src/proc/proc.cpp:612  copy_user_pages  (54 行，嵌套越级)  已登记为存量偏离
+     . src/proc/proc.cpp:136  create_common  (43 行，嵌套越级)  已登记为存量偏离
+     . src/proc/proc.cpp:674  free_user_pages  (41 行，嵌套越级)  已登记为存量偏离
+     . src/sched/sched.cpp:99  reclaim_dead  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:1150  on_user_ecall  (297 行，嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall.cpp:443  resolve_path  (46 行，嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall_ipc.cpp:34  channel_has_reader  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall_ipc.cpp:12  channel_has_writer  (嵌套越级)  已登记为存量偏离
+     . src/syscall/syscall_ipc.cpp:70  find_two_free_fds  (嵌套越级)  已登记为存量偏离
+     . src/vm/address_space.cpp:111  brk_set  (43 行，嵌套越级)  已登记为存量偏离
+     . src/vm/core_map.cpp:112  all_legal_are_leaves  (嵌套越级)  已登记为存量偏离
+     . src/vm/core_map.cpp:134  legal_count  (嵌套越级)  已登记为存量偏离
+     . src/vm/elf.cpp:43  load_elf  (120 行，嵌套越级)  已登记为存量偏离
+  -- L1/F4：命名空间作用域不得有可变对象（clang-tidy avoid-non-const-global-variables；内部链接的模块私有状态除外）--
+     . src/arch/riscv64/trap.cpp:33  g_ecall_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:37  g_ecalls  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:36  g_exceptions  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:32  g_external_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:30  g_fault_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:31  g_timer_hook  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:35  g_timer_irqs  已登记为存量偏离
+     . src/arch/riscv64/trap.cpp:34  g_trap_count  已登记为存量偏离
+     . src/cap/space.cpp:28  g_boot_space  已登记为存量偏离
+     . src/dev/trace.cpp:47  g_emerg_base  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:84  g_avail  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:80  g_base  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:81  g_cap  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:82  g_dma_pa  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:83  g_dma_va  已登记为存量偏离
+     . src/dev/virtio_blk.cpp:96  g_ready  已登记为存量偏离
+     . src/fs/fs.cpp:35  g_count  已登记为存量偏离
+     . src/fs/fs.cpp:33  g_img  已登记为存量偏离
+     . src/fs/fs.cpp:34  g_mounted  已登记为存量偏离
+     . src/fs/overlay.cpp:46  g_data  已登记为存量偏离
+     . src/fs/overlay.cpp:45  g_slots  已登记为存量偏离
+     . src/ipc/channel.cpp:61  g_hint  已登记为存量偏离
+     . src/ipc/channel.cpp:60  g_queues  已登记为存量偏离
+     . src/lib/console.cpp:27  g_console_sink  已登记为存量偏离
+     . src/lib/console.cpp:28  g_halt_sink  已登记为存量偏离
+     . src/lib/console.cpp:31  g_panic_sink  已登记为存量偏离
+     . src/proc/proc.cpp:54  g_last_inherit  已登记为存量偏离
+     . src/proc/proc.cpp:55  g_last_inherit_stat  已登记为存量偏离
+     . src/proc/proc.cpp:53  g_next_pid  已登记为存量偏离
+     . src/proc/proc.cpp:52  g_procs  已登记为存量偏离
+     . src/sched/sched.cpp:32  g_count  已登记为存量偏离
+     . src/sched/sched.cpp:33  g_cursor  已登记为存量偏离
+     . src/sched/sched.cpp:31  g_ents  已登记为存量偏离
+     . src/sched/sched.cpp:30  g_idle  已登记为存量偏离
+     . src/sched/sched.cpp:35  g_peak  已登记为存量偏离
+     . src/sched/sched.cpp:34  g_preempt  已登记为存量偏离
+     . src/sched/sched.cpp:36  g_switch_hook  已登记为存量偏离
+     . src/sched/sched.cpp:29  g_ticks  已登记为存量偏离
+     . src/syscall/syscall.cpp:118  g_arg_store  已登记为存量偏离
+     . src/syscall/syscall.cpp:119  g_env_store  已登记为存量偏离
+     . src/tcb/tcb.cpp:59  g_current  已登记为存量偏离
+     . src/tcb/tcb.cpp:60  g_switches  已登记为存量偏离
+     . src/tcb/tcb.cpp:58  g_tcbs  已登记为存量偏离
+     . src/trap/trap_entry.cpp:52  g_exit_code  已登记为存量偏离
+     . src/trap/trap_entry.cpp:51  g_exited  已登记为存量偏离
+     . src/vm/address_space.cpp:362  g_user  已登记为存量偏离
+     . src/vm/address_space.cpp:363  g_user_installed  已登记为存量偏离
+     . src/vm/phys.cpp:29  g_reserved  已登记为存量偏离
+     . src/vm/phys.cpp:28  g_used  已登记为存量偏离
+     基线：F11 24 项、F4 49 项（tools/l1_baseline.tsv；只准减少，见 docs/v1/检查系统-L1L4.md）
+
+  ✓ L1 门禁通过（无新增越线，无棘轮被撑大，无待收紧的基线行）
+rm /tmp/cairn-debug-gates/user_n3_job.o /tmp/cairn-debug-gates/user_n52.o /tmp/cairn-debug-gates/user_fault.o /tmp/cairn-debug-gates/user_n4.o /tmp/cairn-debug-gates/user_cairn_run.o /tmp/cairn-debug-gates/user_n2.o /tmp/cairn-debug-gates/user_n6.o /tmp/cairn-debug-gates/user_cairn_sync.o /tmp/cairn-debug-gates/user_cloexec.o /tmp/cairn-debug-gates/user_fp.o /tmp/cairn-debug-gates/user_n3_shell.o /tmp/cairn-debug-gates/user_init.o /tmp/cairn-debug-gates/user_cairn_workspace.o /tmp/cairn-debug-gates/user_chain.o /tmp/cairn-debug-gates/user_n1.o /tmp/cairn-debug-gates/user_ls.o /tmp/cairn-debug-gates/user_n3_serial.o /tmp/cairn-debug-gates/user_b3.o /tmp/cairn-debug-gates/user_echo.o

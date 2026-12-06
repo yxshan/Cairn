@@ -1,0 +1,6 @@
+    tick32  event    details
+   5431270  Switch   pid=2 tid=3
+   5456850  Switch   pid=3 tid=4
+   5466890  Switch   pid=1 tid=2
+   5468010  Switch   pid=2 tid=3
+   5480630  Switch   pid=1 tid=2

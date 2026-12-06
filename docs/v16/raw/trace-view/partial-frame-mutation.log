@@ -1,0 +1,21 @@
+.F
+======================================================================
+FAIL: test_follow_retains_partial_magic_and_record_at_eof (__main__.TraceViewTests.test_follow_retains_partial_magic_and_record_at_eof)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/cairn-debug-mutation.d330dWkv/verify/v16/trace_view_test.py", line 32, in test_follow_retains_partial_magic_and_record_at_eof
+    self.assertEqual(next(stream), (1, 1, 1, 42))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (2, 7, 3, 43) != (1, 1, 1, 42)
+
+First differing element 0:
+2
+1
+
+- (2, 7, 3, 43)
++ (1, 1, 1, 42)
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.087s
+
+FAILED (failures=1)

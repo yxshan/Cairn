@@ -1,0 +1,4 @@
+    tick32  event    details
+    335060  Boot     stage=1 trace_export=ready
+   5385850  Fault    scause=0xf stval_low32=0x0
+   5429260  Fault    scause=0x2 stval_low32=0x0

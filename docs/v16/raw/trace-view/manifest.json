@@ -1,0 +1,69 @@
+{
+  "baseline": "613c974f3d0cd59c8729babdda198ec2fe9b8d3e",
+  "source_sha256": {
+    "tools/trace_view.py": "39c0a94a2c2f7979f2770c32268832f8bb2888a04e9d233bcf57746bc986a7a1",
+    "tools/trace_dump.py": "dadfb522e03237a78a7a20b0bde210826ac06078055ea194f23e38bbf00ff82d",
+    "tools/data_volume.py": "f1cad7bd4ae65792a3cea1a15a927443355913b6f27f76120d2db0f42f73264f",
+    "Makefile": "e0ed80d7d7603b2a2000d79fa7d8163f53189951d1a9d820ad4a67bd28adec95",
+    "include/kernel/dev/core_trace.hpp": "46d79caca0837e5f64131375204f6794f6941dc0dfd13da6c0c2c869b85cb268",
+    "verify/v16/trace_view_test.py": "5e8f8795f097e8d9c1284974da38b8534f73dafd89f3bb0c8d1daf8f65c30ac0"
+  },
+  "qemu_debug_probe": {
+    "data_shell": "python3 tools/data_volume.py shell <private-image>",
+    "view_default": "python3 tools/trace_view.py build/data/trace.out --follow",
+    "view_switch": "python3 tools/trace_view.py build/data/trace.out --follow --event switch --limit 0",
+    "commands": [
+      "/bin/busybox cat /hello.txt",
+      "/bin/fault",
+      "echo console-still-responds"
+    ],
+    "snapshot": "python3 tools/trace_view.py build/data/trace.out --all --limit 5",
+    "data_shell_verbose": "python3 tools/data_volume.py shell <private-image> --verbose",
+    "private_image_sha256": "134424a3075218e4d12105420d5cc2824ae5cde8b6d0f197c38c17b220322cf9",
+    "viewer_and_guest_exit_codes": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "host_test": {
+    "args": [
+      "python3",
+      "verify/v16/trace_view_test.py"
+    ],
+    "exit_code": 0,
+    "partial_frame_drop_mutation_exit_code": 1
+  },
+  "gates_checks": {
+    "args": [
+      "make",
+      "-j4",
+      "BUILD=/tmp/cairn-debug-gates",
+      "gates",
+      "checks"
+    ],
+    "exit_code": 0
+  },
+  "gate_audit": {
+    "args": [
+      "make",
+      "gate-audit"
+    ],
+    "passed_patterns": 113,
+    "exit_code": 0
+  },
+  "clean_make_test": {
+    "args": [
+      "make",
+      "test"
+    ],
+    "boot_count": 2,
+    "seconds_per_boot": 180,
+    "exit_code": 0,
+    "image_sha256": {
+      "kernel.bin": "65a31c9c64b27b95aae8ce0427f2e74e2620adf850d88b83f21e28a05733f6e6",
+      "initramfs.cpio": "a810de7afa3e084a401535eabdd60981e0c87acaf8748c48b1840fe2f8b44835"
+    }
+  }
+}

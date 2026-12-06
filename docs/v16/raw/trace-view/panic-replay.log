@@ -1,0 +1,2 @@
+    tick32  event    details
+   1664020  Panic    scause_low32=0x5 trace_seq_low32=1
