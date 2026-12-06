@@ -128,6 +128,24 @@ def check_restricted(tty):
     tty.expect(PROMPT)
 
 
+def check_quiet_output(tty):
+    tty.send(b"printf '[m0] application output\\n'; printf 'app stderr\\n' >&2; "
+             b"/bin/busybox cat /missing-quiet-output\r")
+    tty.expect(b"\r\n[m0] application output\r\n")
+    tty.expect(b"app stderr\r\n")
+    tty.expect(b"cat: can't open '/missing-quiet-output': No such file or directory\r\n")
+    tty.expect(PROMPT)
+
+    tty.send(b"/bin/n3-job spin | /bin/n3-job spin\r")
+    for _ in range(2):
+        tty.expect(b"n33: spin ready\r\n")
+    tty.send(b"\x03")
+    tty.expect(PROMPT)
+    tty.send(b"echo shell-resumed\r")
+    tty.expect(b"\r\nshell-resumed\r\n")
+    tty.expect(PROMPT)
+
+
 def shutdown(tty):
     tty.send(b"\x04")
     tty.expect(b"[cairn] shell exited (0)")
@@ -146,7 +164,9 @@ def source_hashes():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label")
-    parser.add_argument("--foreground", action="store_true", help="同时验证前台进程组与 Ctrl-C")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--foreground", action="store_true", help="启用内核日志，验证前台进程组")
+    mode.add_argument("--quiet-output", action="store_true", help="验证默认终端输出与 Ctrl-C")
     parser.add_argument("--restricted", action="store_true", help="同时验证受限启动")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
@@ -155,9 +175,13 @@ def main():
     if args.restricted:
         name = "n6-raw"
     raw = ROOT / "docs/v15" / name / args.label
+    if args.quiet_output:
+        raw = ROOT / "docs/v16/raw" / args.label
     raw.mkdir(parents=True, exist_ok=False)
 
     make = ["make", "--no-print-directory", f"BUILD={BUILD}", "FAST=1", "N3_SERIAL=2"]
+    if args.foreground:
+        make.append("KERNEL_LOG=1")
     build = make + ["all", str(BUILD / "disk.img")]
     with (raw / "build.log").open("w") as output:
         subprocess.run(build, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=True)
@@ -185,7 +209,14 @@ def main():
             if args.restricted:
                 check_restricted(tty)
                 print("N6: BusyBox copies via granted stdio and cannot open the same file by path")
+            if args.quiet_output:
+                check_quiet_output(tty)
             shutdown(tty)
+            if args.quiet_output:
+                console = log.read_bytes().replace(b"[m0] application output", b"")
+                diagnostics = [line for line in console.splitlines() if b"[m0]" in line]
+                assert not diagnostics, f"unexpected kernel diagnostics: {diagnostics[:3]!r}"
+                print("Terminal: application stdout, stderr, failed command and Ctrl-C visible without kernel logs")
             print("N3.2: prompt, command, shell edit, canonical read, both EOF paths OK")
             result = 0
         except (AssertionError, BrokenPipeError, subprocess.TimeoutExpired) as error:

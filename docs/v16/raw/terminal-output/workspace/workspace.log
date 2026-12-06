@@ -1,0 +1,308 @@
+
+OpenSBI v1.7
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name               : riscv-virtio,qemu
+Platform Features           : medeleg
+Platform HART Count         : 1
+Platform IPI Device         : aclint-mswi
+Platform Timer Device       : aclint-mtimer @ 10000000Hz
+Platform Console Device     : uart8250
+Platform HSM Device         : ---
+Platform PMU Device         : ---
+Platform Reboot Device      : syscon-reboot
+Platform Shutdown Device    : syscon-poweroff
+Platform Suspend Device     : ---
+Platform CPPC Device        : ---
+Firmware Base               : 0x80000000
+Firmware Size               : 317 KB
+Firmware RW Offset          : 0x40000
+Firmware RW Size            : 61 KB
+Firmware Heap Offset        : 0x46000
+Firmware Heap Size          : 37 KB (total), 2 KB (reserved), 11 KB (used), 23 KB (free)
+Firmware Scratch Size       : 4096 B (total), 1400 B (used), 2696 B (free)
+Runtime SBI Version         : 3.0
+Standard SBI Extensions     : time,rfnc,ipi,base,hsm,srst,pmu,dbcn,fwft,legacy,dbtr,sse
+Experimental SBI Extensions : none
+
+Domain0 Name                : root
+Domain0 Boot HART           : 0
+Domain0 HARTs               : 0*
+Domain0 Region00            : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01            : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02            : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03            : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region04            : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05            : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06            : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07            : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address        : 0x0000000080200000
+Domain0 Next Arg1           : 0x000000009fe00000
+Domain0 Next Mode           : S-mode
+Domain0 SysReset            : yes
+Domain0 SysSuspend          : yes
+
+Boot HART ID                : 0
+Boot HART Domain            : root
+Boot HART Priv Version      : v1.12
+Boot HART Base ISA          : rv64imafdch
+Boot HART ISA Extensions    : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count         : 16
+Boot HART PMP Granularity   : 2 bits
+Boot HART PMP Address Bits  : 54
+Boot HART MHPM Info         : 16 (0x0007fff8)
+Boot HART Debug Triggers    : 2 triggers
+Boot HART MIDELEG           : 0x0000000000001666
+Boot HART MEDELEG           : 0x0000000000f4b509
+[data] mounted /data
+cairn$ [6n/bin/busybox mkdir /data/a /data/b /data/a/results /data/b/results; if [ 
+$? -eq 0 ]; then echo dirs-ready; fi
+dirs-ready
+cairn$ [6nprintf 'apple\n' > /data/a/input.txt; if [ $? -eq 0 ]; then echo fixture-
+ready; fi
+fixture-ready
+cairn$ [6nprintf 'banana\n' > /data/b/input.txt; if [ $? -eq 0 ]; then echo fixture
+-ready; fi
+fixture-ready
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\n' > /data/a/copy.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/b/input.txt\noutput_dir=/data/b
+/results' > /data/b/copy.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-sync /data/a/input.txt && /bin/cairn-sync /data/a/copy.ws && /
+bin/cairn-sync -d /data/a; if [ $? -eq 0 ]; then echo workspace-fixture-synced; 
+fi
+workspace-fixture-synced
+cairn$ [6n/bin/cairn-sync /data/b/input.txt && /bin/cairn-sync /data/b/copy.ws && /
+bin/cairn-sync -d /data/b; if [ $? -eq 0 ]; then echo workspace-fixture-synced; 
+fi
+workspace-fixture-synced
+cairn$ [6n/bin/cairn-sync -d /data; if [ $? -eq 0 ]; then echo root-synced; fi
+root-synced
+cairn$ [6n/bin/cairn-workspace inspect /data/a/copy.ws
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+cairn$ [6n/bin/cairn-workspace inspect /data/b/copy.ws
+Tool /bin/busybox cat
+Input (read) "/data/b/input.txt"
+Output directory "/data/b/results"
+Diagnostics (write) fd 2
+cairn$ [6ntest -z "$(/bin/busybox ls -A /data/a/results)" && test -z "$(/bin/busybo
+x ls -A /data/b/results)"; if [ $? -eq 0 ]; then echo previews-unmodified; fi
+previews-unmodified
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws result.txt
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/result.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+Result saved "/data/a/results/result.txt"
+cairn$ [6n/bin/busybox cat /data/a/results/result.txt
+apple
+cairn$ [6n/bin/cairn-workspace run /data/b/copy.ws result.txt
+Tool /bin/busybox cat
+Input (read) "/data/b/input.txt"
+Output directory "/data/b/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/b/results/result.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+Result saved "/data/b/results/result.txt"
+cairn$ [6n/bin/busybox cat /data/b/results/result.txt
+banana
+cairn$ [6n/bin/cairn-run /bin/busybox cat /data/b/input.txt < /data/a/input.txt > /
+v161-denied
+cat: can't open '/data/b/input.txt': Permission denied
+cairn$ [6ntest ! -s /v161-denied; if [ $? -eq 0 ]; then echo foreign-input-denied; 
+fi
+foreign-input-denied
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws declined.txt
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/declined.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: n
+
+Run cancelled
+cairn$ [6ntest ! -e /data/a/results/declined.txt; if [ $? -eq 0 ]; then echo absent
+; fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws inexact.txt
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/inexact.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes again
+
+Run cancelled
+cairn$ [6ntest ! -e /data/a/results/inexact.txt; if [ $? -eq 0 ]; then echo absent;
+ fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws eof.txt
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/eof.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: 
+Run cancelled
+cairn$ [6ntest ! -e /data/a/results/eof.txt; if [ $? -eq 0 ]; then echo absent; fi
+absent
+cairn$ [6nprintf 'yes\n' | /bin/cairn-workspace run /data/a/copy.ws pipe.txt
+Run requires a foreground console
+cairn$ [6ntest ! -e /data/a/results/pipe.txt; if [ $? -eq 0 ]; then echo absent; fi
+absent
+cairn$ [6nprintf 'yes\n' > /v161-reply
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws redirected.txt < /v161-reply
+Run requires a foreground console
+cairn$ [6ntest ! -e /data/a/results/redirected.txt; if [ $? -eq 0 ]; then echo abse
+nt; fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws ../outside.txt
+Invalid result name or path
+cairn$ [6ntest ! -e /data/a/outside.txt; if [ $? -eq 0 ]; then echo absent; fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws result.txt
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/result.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+Result already exists
+cairn$ [6n/bin/busybox cat /data/a/results/result.txt
+apple
+cairn$ [6nprintf 'version=2\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\nversion=1' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; f
+i
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\nflags=extra' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready;
+ fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results\n\000hidden' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; 
+fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input\033.txt\noutput_dir=/da
+ta/a/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=input.txt\noutput_dir=/data/a/results
+' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=arbitrary\ninput=/data/a/input.txt\noutput_dir=/d
+ata/a/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy' > /data/bad.ws; if [ $? -eq 0 ]; then echo 
+fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/' > /data/bad.ws; if [ $? -eq 0 ]; t
+hen echo fixture-ready; fi
+fixture-ready
+cairn$ [6nfor i in 1 2 3; do printf ppppppppppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp >> /da
+ta/bad.ws; done; if [ $? -eq 0 ]; then echo long-field; fi
+long-field
+cairn$ [6nprintf '\noutput_dir=/data/a/results\n' >> /data/bad.ws; if [ $? -eq 0 ];
+ then echo tail; fi
+tail
+cairn$ [6n/bin/cairn-workspace inspect /data/bad.ws
+Invalid workspace manifest
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/input.txt\noutput_dir=/data/a
+/results' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6nfor i in 1 2 3 4 5 6 7 8 9; do printf ppppppppppppppppppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+ppppp >> /data/bad.ws; done; if [ $? -eq 0 ]; then echo long-file; fi
+long-file
+cairn$ [6n/bin/cairn-workspace run /data/bad.ws invalid.txt
+Invalid workspace manifest
+cairn$ [6ntest ! -e /data/a/results/invalid.txt; if [ $? -eq 0 ]; then echo absent;
+ fi
+absent
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/data/a/missing\noutput_dir=/data/a/r
+esults' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace run /data/bad.ws missing.txt
+Cannot open regular input file
+cairn$ [6ntest ! -e /data/a/results/missing.txt; if [ $? -eq 0 ]; then echo absent;
+ fi
+absent
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws launch-fails.txt 2>&-
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/launch-fails.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+Launch failed. Result left at "/data/a/results/launch-fails.txt"
+cairn$ [6ntest -f /data/a/results/launch-fails.txt && test ! -s /data/a/results/lau
+nch-fails.txt; if [ $? -eq 0 ]; then echo empty-after-launch-failure; fi
+empty-after-launch-failure
+cairn$ [6nprintf 'version=1\ntool=copy\ninput=/bin/busybox\noutput_dir=/data/a/resu
+lts' > /data/bad.ws; if [ $? -eq 0 ]; then echo fixture-ready; fi
+fixture-ready
+cairn$ [6n/bin/cairn-workspace run /data/bad.ws tool-fails.txt
+Tool /bin/busybox cat
+Input (read) "/bin/busybox"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/tool-fails.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+cat: write error: File too large
+Tool failed. Partial result may remain at "/data/a/results/tool-fails.txt"
+cairn$ [6ntest -s /data/a/results/tool-fails.txt; if [ $? -eq 0 ]; then echo partia
+l-after-tool-failure; fi
+partial-after-tool-failure
+cairn$ [6n/bin/cairn-workspace run /data/a/copy.ws after-failure.txt
+Tool /bin/busybox cat
+Input (read) "/data/a/input.txt"
+Output directory "/data/a/results"
+Diagnostics (write) fd 2
+Requested result (write) "/data/a/results/after-failure.txt"
+Save syncs the result and pending entries in its output directory.
+Type yes to run: yes
+Result saved "/data/a/results/after-failure.txt"
+cairn$ [6n/bin/busybox cat /data/a/results/after-failure.txt
+apple
+cairn$ [6n
+[cairn] shell exited (0)

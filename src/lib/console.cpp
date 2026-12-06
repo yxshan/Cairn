@@ -49,8 +49,8 @@ void write_i64(i64 v) noexcept
 
 } // namespace
 
-//  安装副作用。由组合根在引导最早期调用，只调用一次；
-// 之所以用函数而不是让调用方直接写全局：写入点只有这一处可检索。
+//  组合根在引导时绑定输出，崩溃或终端退出时也可恢复控制台输出。
+// 写入点集中在这里，调用方不直接访问全局指针。
 void set_console_sink(void (*sink)(char)) noexcept { g_console_sink = sink; }
 void set_halt_sink(void (*sink)()) noexcept { g_halt_sink = sink; }
 void set_panic_sink(void (*sink)()) noexcept { g_panic_sink = sink; }

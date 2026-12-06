@@ -6,6 +6,7 @@
  * @note   单独成文件是为了消掉 `syscall.cpp` 的 Divergent Change（一个文件因多种无关原因被改）。
  */
 #include "syscall_internal.hpp"
+#include <kernel/arch/console.hpp>
 #include <kernel/dev/console.hpp>
 
 namespace kernel::syscall {
@@ -233,7 +234,7 @@ lib::u16 console_events(proc::Pid me, const proc::File_desc& fd, u16 want) noexc
     while (done < len) {
         const lib::u64 n = ((len - done) < kChunk) ? (len - done) : kChunk;
         arch::copy_from_user(chunk, uva + done, static_cast<lib::usize>(n));
-        for (lib::u64 k = 0; k < n; ++k) { lib::putc(static_cast<char>(chunk[k])); }
+        for (lib::u64 k = 0; k < n; ++k) { arch::console_putc(static_cast<char>(chunk[k])); }
         done += n;
     }
     return static_cast<lib::i64>(done);

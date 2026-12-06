@@ -47,12 +47,13 @@ def create(path):
         os.link(draft.name, path)
 
 
-def build_arguments(build=BUILD):
-    return ["make", "--no-print-directory", f"BUILD={build}", "FAST=1", "N3_SERIAL=2", "DATA_BOOT=1"]
+def build_arguments(build=BUILD, *, verbose=False):
+    return ["make", "--no-print-directory", f"BUILD={build}", "FAST=1", "N3_SERIAL=2", "DATA_BOOT=1",
+            f"KERNEL_LOG={int(verbose)}"]
 
 
-def qemu_arguments(image, build=BUILD):
-    command = build_arguments(build)
+def qemu_arguments(image, build=BUILD, *, verbose=False):
+    command = build_arguments(build, verbose=verbose)
     plan = subprocess.check_output(command + ["-n", "shell-run"], cwd=ROOT, text=True)
     argv = shlex.split(next(line for line in plan.splitlines() if line.startswith("exec qemu-")))[1:]
     drive = argv.index("-drive") + 1
@@ -64,6 +65,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["create", "shell"])
     parser.add_argument("image", type=Path)
+    parser.add_argument("--verbose", action="store_true", help="show kernel diagnostics in the shell")
     args = parser.parse_args()
     try:
         path = data_path(args.image)
@@ -73,9 +75,9 @@ def main():
         else:
             if not path.is_file():
                 parser.error(f"data image does not exist: {path}")
-            subprocess.run(build_arguments() + ["all"], cwd=ROOT, check=True)
+            subprocess.run(build_arguments(verbose=args.verbose) + ["--silent", "all"], cwd=ROOT, check=True)
             os.chdir(ROOT)
-            argv = qemu_arguments(path)
+            argv = qemu_arguments(path, verbose=args.verbose)
             os.execvp(argv[0], argv)
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         parser.exit(1, f"data volume: {err}\n")

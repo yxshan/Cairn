@@ -1,0 +1,7 @@
+  -- emerg_wr 分帧流：build/data/trace.out（104 字节）--
+     帧 2 条；帧外字节 64 字节（逐段原样列出，不做猜测）
+     帧外  64 字节：b'PANIC scause=0x8000000000000005 sepc=0xffffffe08020043a seq=0x1\n'
+     第一帧原始字节：43415254010000000100000001000000d6010500
+  -- 事件（最后 2 条，最旧的在前）--
+     slot=0   id=1  Boot    a=0x1        b=0x1        ts_lo=0x000501d6
+     slot=1   id=4  Panic   a=0x5        b=0x1        ts_lo=0x00196414

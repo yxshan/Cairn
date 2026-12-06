@@ -43,6 +43,7 @@ ARCHIVE_MTIME ?= 1600000000
 
 N3_SERIAL ?= 0
 DATA_BOOT ?= 0
+KERNEL_LOG ?= $(if $(filter 2,$(N3_SERIAL)),0,1)
 BUILD    := build
 
 CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
@@ -52,6 +53,7 @@ CXXFLAGS := $(ARCHFLAGS) -std=c++20 -ffreestanding \
             -Iinclude -O2 -g -ffunction-sections -fdata-sections \
             -DCAIRN_RAM_MB=$(RAM_MB) -DCAIRN_N3_SERIAL=$(N3_SERIAL) \
             -DCAIRN_ARCHIVE_MTIME=$(ARCHIVE_MTIME) -DCAIRN_DATA_BOOT=$(DATA_BOOT) \
+            -DCAIRN_KERNEL_LOG=$(KERNEL_LOG) \
 	            -MMD -MP
 
 ASFLAGS  := $(ARCHFLAGS) -Iinclude -DCAIRN_RAM_MB=$(RAM_MB) \
@@ -143,12 +145,12 @@ $(BUILD)/%.cpp.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/.n3-serial-$(N3_SERIAL)-data-$(DATA_BOOT):
+$(BUILD)/.n3-serial-$(N3_SERIAL)-data-$(DATA_BOOT)-log-$(KERNEL_LOG):
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/.n3-serial-*
 	@touch $@
 
-$(BUILD)/syscall/boot_seq.cpp.o: $(BUILD)/.n3-serial-$(N3_SERIAL)-data-$(DATA_BOOT)
+$(BUILD)/syscall/boot_seq.cpp.o: $(BUILD)/.n3-serial-$(N3_SERIAL)-data-$(DATA_BOOT)-log-$(KERNEL_LOG)
 
 $(BUILD)/%.S.o: src/%.S
 	@mkdir -p $(dir $@)
@@ -236,7 +238,7 @@ run: $(BIN) $(DISK)
 
 ## 在当前宿主终端直接操作 Cairn，使用独立构建目录和测试盘。
 shell:
-	@$(MAKE) --no-print-directory BUILD=build/shell FAST=1 N3_SERIAL=2 shell-run
+	@$(MAKE) --silent --no-print-directory BUILD=build/shell FAST=1 N3_SERIAL=2 shell-run
 
 shell-run: $(BIN) $(DISK)
 	@test "$(N3_SERIAL)" = "2"
@@ -292,7 +294,7 @@ test-l1:
 
 ## L2 端到端：QEMU 启动 + 串口匹配
 test-l2: $(BIN)
-	@test "$(N3_SERIAL)" = "0" && test "$(DATA_BOOT)" = "0" || { echo "make test needs the selftest boot profile"; exit 1; }
+	@test "$(N3_SERIAL)" = "0" && test "$(DATA_BOOT)" = "0" && test "$(KERNEL_LOG)" = "1" || { echo "make test needs the selftest boot profile"; exit 1; }
 	@echo "=== L2（QEMU 端到端）==="
 	@disk=$$(mktemp "$(BUILD)/test-disk.XXXXXX") || exit 1; \
 	trap 'rm -f "$$disk"' EXIT; \

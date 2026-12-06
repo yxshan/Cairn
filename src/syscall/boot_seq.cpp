@@ -60,15 +60,22 @@ namespace {
 using lib::u64;
 using lib::usize;
 
+void report_console_panic() noexcept
+{
+    on_panic();
+    // 日常终端关闭例行诊断，panic 原因仍须在结构化记录之后输出。
+    lib::set_console_sink(&arch::console_putc);
+}
+
 } // namespace
 
 void install_effects() noexcept
 {
-    lib::set_console_sink(&arch::console_putc);
+    lib::set_console_sink(CAIRN_KERNEL_LOG == 1 ? &arch::console_putc : nullptr);
     lib::set_halt_sink(&arch::halt);
     //  崩溃路径的机器可读出口（L2）：panic 时先落地 panic_rec 并走 emerg_wr，
-    // 再走控制台。装的是组合根的 on_panic，lib 因此不认识 dev 与 arch。
-    lib::set_panic_sink(&on_panic);
+    // 再走控制台。由组合根绑定两个出口，lib 因此不认识 dev 与 arch。
+    lib::set_panic_sink(&report_console_panic);
 
     //  结构化事件通道（L3）：探测 virtio-serial 的 emerg_wr 出口，并立刻记一条引导事件。
     // b 位记探测结果 —— 设备不在场时事件仍然进环形缓冲，只是不会流出内核。
@@ -232,14 +239,16 @@ static void run_selftests_io_proc() noexcept
 [[maybe_unused]] static void mount_interactive_data() noexcept
 {
     if (!dev::init()) {
-        lib::puts("[data] mount rejected: missing or multiple block devices\n");
+        arch::console_write("[data] mount rejected: missing or multiple block devices\n");
         return;
     }
     if (const char* reason = fs::mount_data(); reason != nullptr) {
-        lib::kprintf("[data] mount rejected: %s\n", reason);
+        arch::console_write("[data] mount rejected: ");
+        arch::console_write(reason);
+        arch::console_write("\n");
         return;
     }
-    lib::puts("[data] mounted /data\n");
+    arch::console_write("[data] mounted /data\n");
 }
 
 [[maybe_unused]] static void run_interactive_shell() noexcept
@@ -253,12 +262,14 @@ static void run_selftests_io_proc() noexcept
     sched::set_preempt(false);
     dev::console_set_input(dev::Console_input::Disabled);
     if (!result.ok) { lib::panic("shell could not run"); }
+    lib::set_console_sink(&arch::console_putc);
     lib::kprintf("[cairn] shell exited (%u)\n", result.exit_code);
     (void)arch::sbi_call(arch::Sbi_eid_srst, 0, 0, 0);
     arch::halt();
 }
 
 static_assert(CAIRN_DATA_BOOT == 0 || (CAIRN_DATA_BOOT == 1 && CAIRN_N3_SERIAL == 2));
+static_assert(CAIRN_KERNEL_LOG == 0 || CAIRN_KERNEL_LOG == 1);
 
 extern "C" void kernel_main() noexcept
 {

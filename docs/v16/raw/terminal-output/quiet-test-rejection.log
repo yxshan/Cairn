@@ -1,0 +1,1 @@
+N3.2: unexpected kernel diagnostics: [b'[m0] v1 kernel: boot ok', b'[m0] sbi spec = 0x3000000', b'[m0] pc = 0xffffffe08020dfa8']

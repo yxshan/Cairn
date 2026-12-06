@@ -23,7 +23,7 @@ namespace kernel::arch {
 /**
  * @brief 逐字符输出。
  * @param[in] c 要输出的字符。
- * @pre sink 已安装；未安装时输出静默丢弃（原因见 `lib/console.hpp` 的边界说明）。
+ * @note 直接向控制台发送字符，可用作 `lib` 的 sink，也可输出用户态字节。
  */
 void console_putc(char c) noexcept;
 
